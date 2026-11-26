@@ -27,6 +27,12 @@ class CellDeformation(nn.Module):
     variable. S turns with the crystal like a stress, so the parameters of the
     deformed cell do not depend on its orientation.
 
+    With a ``schedule``, S is first multiplied by sigma(t), the noise level of that
+    schedule at the structure's time: the head then predicts the strain in units
+    of the noise, and a small t asks for a small correction. Without it, the loss
+    of a diffusion model's cell is decided at the smallest times, where the weight
+    of an error is largest.
+
     References:
 
     .. [#geode1] Lou, Ganose:
@@ -34,24 +40,42 @@ class CellDeformation(nn.Module):
        arXiv 2610.01898. 2026.
     """
 
-    def __init__(self, view, strain_key: str, output_key: str = "cell_x0"):
+    def __init__(
+        self,
+        view,
+        strain_key: str,
+        output_key: str = "cell_x0",
+        schedule=None,
+        time_key: str = properties.t,
+    ):
         """
         Args:
             view: reads the output from a batch with the deformed cell
                 (``view.read(batch)``, from ``cell`` and ``n_atoms``)
             strain_key: the key of the predicted strain, shape (n_structures, 3, 3)
             output_key: the key under which the output is stored
+            schedule: the noise schedule of the cell (its ``sigma(t)`` is read);
+                None leaves the strain as predicted
+            time_key: input key of the time per atom, the same for all atoms of
+                a structure; only read with a schedule
         """
         super().__init__()
         self.view = view
         self.strain_key = strain_key
         self.output_key = output_key
+        self.schedule = schedule
+        self.time_key = time_key
         self.model_outputs = [output_key]
 
     def forward(self, inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         cell = inputs[properties.cell].view(-1, 3, 3)
+        strain = inputs[self.strain_key]
+        if self.schedule is not None:
+            t = inputs[self.time_key]  # one time per structure: any atom's
+            t = t.new_zeros(cell.shape[0]).scatter(0, inputs[properties.idx_m], t)
+            strain = strain * self.schedule.sigma(t)[:, None, None]
         eye = torch.eye(3, dtype=cell.dtype, device=cell.device)
-        deformed = cell @ (eye - inputs[self.strain_key]).transpose(-1, -2)
+        deformed = cell @ (eye - strain).transpose(-1, -2)
         inputs[self.output_key] = self.view.read(
             {properties.cell: deformed, properties.n_atoms: inputs[properties.n_atoms]}
         )

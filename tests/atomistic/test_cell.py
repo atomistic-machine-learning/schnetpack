@@ -94,3 +94,22 @@ def test_an_empty_structure_of_a_padded_batch_keeps_its_cell():
     out = head()(batch)["cell_x0"]
     assert out.shape == (2, 6) and torch.isfinite(out).all()
     torch.testing.assert_close(out[1:], VIEW.read(batch)[1:])
+
+
+def test_with_a_schedule_the_strain_counts_in_units_of_the_noise():
+    from schnetpack.generative import VPCosine
+
+    batch = features(
+        [strained(bulk("Si", "diamond", a=5.43)), bulk("Cu", "fcc", a=3.6)]
+    )
+    schedule = VPCosine(kappa=0.008, t_min=1e-3)
+    t = torch.tensor([0.2, 0.7], dtype=torch.float64)
+    batch[properties.t] = t[batch[properties.idx_m]]
+    deform = CellDeformation(VIEW, strain_key="strain_hat", schedule=schedule)
+    out = deform(head()[0](batch))
+    strain = out["strain_hat"] * schedule.sigma(t)[:, None, None]
+    cell = batch[properties.cell].view(-1, 3, 3)
+    deformed = cell - torch.einsum("sab,svb->sva", strain, cell)
+    expected = VIEW.read({**batch, properties.cell: deformed})
+    torch.testing.assert_close(out["cell_x0"], expected)
+    assert (expected - VIEW.read(batch)).abs().max() > 1e-3
