@@ -27,11 +27,12 @@ class CellDeformation(nn.Module):
     variable. S turns with the crystal like a stress, so the parameters of the
     deformed cell do not depend on its orientation.
 
-    With a ``schedule``, S is first multiplied by sigma(t), the noise level of that
-    schedule at the structure's time: the head then predicts the strain in units
-    of the noise, and a small t asks for a small correction. Without it, the loss
-    of a diffusion model's cell is decided at the smallest times, where the weight
-    of an error is largest.
+    With a ``schedule``, S is first multiplied by b(t), the share of the prior
+    draw in x_t = a x0 + b x1 at the structure's time (sigma(t) of a diffusion
+    schedule with a unit prior, t of flow matching): the head then predicts the
+    strain in units of the noise, and a small t asks for a small correction.
+    Without it, the loss of a generative model's cell is decided at the smallest
+    times, where the weight of an error is largest.
 
     References:
 
@@ -54,8 +55,8 @@ class CellDeformation(nn.Module):
                 (``view.read(batch)``, from ``cell`` and ``n_atoms``)
             strain_key: the key of the predicted strain, shape (n_structures, 3, 3)
             output_key: the key under which the output is stored
-            schedule: the noise schedule of the cell (its ``sigma(t)`` is read);
-                None leaves the strain as predicted
+            schedule: the schedule of the cell (its ``b(t)`` is read); None
+                leaves the strain as predicted
             time_key: input key of the time per atom, the same for all atoms of
                 a structure; only read with a schedule
         """
@@ -73,7 +74,7 @@ class CellDeformation(nn.Module):
         if self.schedule is not None:
             t = inputs[self.time_key]  # one time per structure: any atom's
             t = t.new_zeros(cell.shape[0]).scatter(0, inputs[properties.idx_m], t)
-            strain = strain * self.schedule.sigma(t)[:, None, None]
+            strain = strain * self.schedule.b(t)[:, None, None]
         eye = torch.eye(3, dtype=cell.dtype, device=cell.device)
         deformed = cell @ (eye - strain).transpose(-1, -2)
         inputs[self.output_key] = self.view.read(
