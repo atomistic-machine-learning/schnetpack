@@ -38,6 +38,7 @@ from schnetpack.generative import (
     MaskNoising,
     PeriodicGaussianInterpolant,
     PeriodicPositions,
+    PseudoForceParametrization,
     Variable,
     VelocityParametrization,
     VPCosine,
@@ -730,10 +731,13 @@ def test_updates_must_fit_the_noising():
         SDEUpdate(flow)
     with pytest.raises(TypeError, match="Gaussian interpolant"):
         Sampler(calculator, [AncestralUpdate(flow)], [flow])
-    # a head that is no velocity reaches it through the score
+    # an x0 head gives the velocity on any interpolant
     denoised = dataclasses.replace(flow, parametrization=X0Parametrization())
+    Sampler(calculator, [ODEUpdate(denoised)], [denoised])
+    # a pseudo force reaches it through the score
+    force = dataclasses.replace(flow, parametrization=PseudoForceParametrization())
     with pytest.raises(TypeError, match="through the score"):
-        Sampler(calculator, [ODEUpdate(denoised)], [denoised])
+        Sampler(calculator, [ODEUpdate(force)], [force])
 
     class Swap(ForwardNoising):
         schedule = VP()
