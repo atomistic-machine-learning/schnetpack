@@ -153,6 +153,7 @@ class PaiNN(nn.Module):
         nuclear_embedding: nn.Module | None = None,
         electronic_embeddings: list | None = None,
         banded_filter: bool = False,
+        layer_norm: bool = False,
     ):
         """
         Args:
@@ -182,6 +183,12 @@ class PaiNN(nn.Module):
                 evenly spaced, non-trainable ``GaussianRBF``; runs on CUDA with
                 Triton, and densely where the distances need a gradient (forces),
                 on CPU and under TorchScript.
+            layer_norm: normalize the features of every atom after each interaction
+                block (:class:`schnetpack.nn.SO3LayerNorm` with the scalars as l = 0
+                and the vectors as l = 1). Without it nothing bounds them: the
+                messages are sums over the neighbors, so on structures far from the
+                training data (many neighbors, the noisy structures of a generative
+                model) they can grow from block to block.
         """
         super().__init__()
 
@@ -243,6 +250,18 @@ class PaiNN(nn.Module):
             self.n_interactions,
             shared_interactions,
         )
+        self.layer_norm = layer_norm
+        self.norms = snn.replicate_module(
+            lambda: snn.SO3LayerNorm(n_atom_basis, 1) if layer_norm else nn.Identity(),
+            self.n_interactions,
+            shared_interactions,
+        )
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        if "norms" not in self._modules:  # a model pickled before the option
+            self.layer_norm = False
+            self.norms = nn.ModuleList([nn.Identity() for _ in self.interactions])
 
     @torch.jit.unused
     def _filters(self, d_ij: torch.Tensor) -> torch.Tensor:
@@ -300,9 +319,14 @@ class PaiNN(nn.Module):
         # compute interaction blocks and update atomic embeddings
         qs = q.shape
         mu = torch.zeros((qs[0], 3, qs[2]), device=q.device, dtype=q.dtype)
-        for i, (interaction, mixing) in enumerate(zip(self.interactions, self.mixing)):
+        for i, (interaction, mixing, norm) in enumerate(
+            zip(self.interactions, self.mixing, self.norms)
+        ):
             q, mu = interaction(q, mu, filter_list[i], dir_ij, idx_i, idx_j, n_atoms)
             q, mu = mixing(q, mu)
+            if self.layer_norm:
+                x = norm(torch.cat([q, mu], dim=1))
+                q, mu = x[:, :1], x[:, 1:]
         q = q.squeeze(1)
 
         # collect results

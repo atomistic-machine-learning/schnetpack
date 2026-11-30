@@ -103,6 +103,7 @@ class SchNet(nn.Module):
         activation: Callable | nn.Module = shifted_softplus,
         nuclear_embedding: nn.Module | None = None,
         electronic_embeddings: list | None = None,
+        layer_norm: bool = False,
     ):
         """
         Args:
@@ -118,6 +119,11 @@ class SchNet(nn.Module):
             nuclear_embedding: custom nuclear embedding (e.g. spk.nn.embeddings.NuclearEmbedding)
             electronic_embeddings: list of electronic embeddings. E.g. for spin and
                 charge (see spk.nn.embeddings.ElectronicEmbedding)
+            layer_norm: normalize the features of every atom after each interaction
+                block (:class:`torch.nn.LayerNorm`). Without it nothing bounds them:
+                the messages are sums over the neighbors, so on structures far from
+                the training data (many neighbors, the noisy structures of a
+                generative model) they can grow from block to block.
         """
         super().__init__()
         self.n_atom_basis = n_atom_basis
@@ -148,6 +154,16 @@ class SchNet(nn.Module):
             n_interactions,
             shared_interactions,
         )
+        self.norms = snn.replicate_module(
+            lambda: nn.LayerNorm(n_atom_basis) if layer_norm else nn.Identity(),
+            n_interactions,
+            shared_interactions,
+        )
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        if "norms" not in self._modules:  # a model pickled before the option
+            self.norms = nn.ModuleList([nn.Identity() for _ in self.interactions])
 
     def forward(self, inputs: dict[str, torch.Tensor]):
         # get tensors from input dictionary
@@ -167,9 +183,9 @@ class SchNet(nn.Module):
             x = x + embedding(x, inputs)
 
         # compute interaction blocks and update atomic embeddings
-        for interaction in self.interactions:
+        for interaction, norm in zip(self.interactions, self.norms):
             v = interaction(x, f_ij, idx_i, idx_j, rcut_ij)
-            x = x + v
+            x = norm(x + v)
 
         # collect results
         inputs["scalar_representation"] = x
