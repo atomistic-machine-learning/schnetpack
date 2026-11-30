@@ -35,7 +35,7 @@ from schnetpack.generative.priors import (
     UniformCellPrior,
 )
 from schnetpack.generative.schedules import GaussianSchedule, Schedule
-from schnetpack.utils.cell import atom_cells, minimum_image, wrap
+from schnetpack.utils.cell import atom_cells, minimum_image, structure_index, wrap
 
 __all__ = [
     "expand_t",
@@ -257,13 +257,28 @@ class PeriodicGaussianInterpolant(GaussianInterpolant):
     target is linear in x1, so the eps target becomes GEODE's wrapped-normal
     one (its Eq. 6) and the eps, score and x0 conversions stay as they are.
     Theory: ``docs_new/generation/new_variables.md`` §5.4.
+
+    The noise shifts all atoms of a structure by its mean, and a network that
+    sees relative positions cannot tell that shift. With ``center_target`` the
+    mean over each structure's atoms is taken out of the effective endpoint, and
+    so out of every target: for the eps target at small noise, eps minus its mean
+    over the structure. The noisy positions and the best translation-invariant
+    network stay the same; the part of the loss that no such network can reduce
+    (3 / n_atoms per structure for the eps target) is gone.
     """
 
-    def __init__(self, schedule: GaussianSchedule, n_images: int = 3):
+    def __init__(
+        self,
+        schedule: GaussianSchedule,
+        n_images: int = 3,
+        center_target: bool = False,
+    ):
         """
         Args:
             schedule: a variance-exploding schedule, a(t) = 1
             n_images: the image box spans this many cells on every side
+            center_target: take each structure's mean out of the effective
+                endpoint
 
         Raises:
             ValueError: if the schedule contracts towards an origin
@@ -280,6 +295,7 @@ class PeriodicGaussianInterpolant(GaussianInterpolant):
         )
         r = torch.arange(-n_images, n_images + 1)
         self.images = torch.cartesian_prod(r, r, r)  # (K, 3) cell shifts
+        self.center_target = center_target
 
     def perturb(self, x0, t=None, batch=None, groups=None):
         """
@@ -299,7 +315,10 @@ class PeriodicGaussianInterpolant(GaussianInterpolant):
         x_t, x0, _, t = super().perturb(x0, t, batch)
         cells = atom_cells(batch)
         x_t = wrap(x_t, cells)
-        return x_t, x0, self.effective_x1(x_t, x0, cells, t), t
+        x1 = self.effective_x1(x_t, x0, cells, t)
+        if self.center_target:
+            x1 = GaussianPrior.center(x1, structure_index(batch))
+        return x_t, x0, x1, t
 
     def effective_x1(
         self, x_t: torch.Tensor, x0: torch.Tensor, cells: torch.Tensor, t: torch.Tensor

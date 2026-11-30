@@ -2,8 +2,8 @@ import torch
 
 from schnetpack.objectives import (
     ModelOutput,
-    calculate_padded_loss,
     extract_targets,
+    padded_loss_terms,
     predict_without_postprocessing,
 )
 
@@ -68,6 +68,9 @@ class GraphStep:
         #: the last step's batch, predictions and targets: tensors of the graph,
         #: overwritten by the next step
         self.batch = self.pred = self.targets = None
+        #: the weighted loss of each output at the last step, in the order of
+        #: ``outputs`` (their sum is the step's loss); a tensor of the graph
+        self.terms: torch.Tensor | None = None
 
     def _parameters(self) -> list[torch.Tensor]:
         return [p for group in self.optimizer.param_groups for p in group["params"]]
@@ -76,9 +79,10 @@ class GraphStep:
         batch = dict(self._input)  # the model writes its outputs into it
         targets = extract_targets(self.outputs, batch)
         pred = predict_without_postprocessing(self.potential, batch)
-        loss = calculate_padded_loss(self.outputs, pred, targets, batch)
+        terms = padded_loss_terms(self.outputs, pred, targets, batch)
+        loss = terms.sum()
         loss.backward()
-        return loss, pred, targets, batch
+        return loss, terms, pred, targets, batch
 
     def _record(self, batch):
         device = self._parameters()[0].device
@@ -102,7 +106,9 @@ class GraphStep:
         if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
             torch.autograd.graph.set_override_stale_capture_stream(True)
         with torch.cuda.graph(self.graph, stream=side):
-            self._loss, self.pred, self.targets, self.batch = self._forward_backward()
+            self._loss, self.terms, self.pred, self.targets, self.batch = (
+                self._forward_backward()
+            )
 
     def __call__(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
         """

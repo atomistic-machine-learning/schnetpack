@@ -23,6 +23,7 @@ __all__ = [
     "SO3Convolution",
     "SO3GatedNonlinearity",
     "SO3ParametricGatedNonlinearity",
+    "SO3LayerNorm",
 ]
 
 
@@ -460,3 +461,50 @@ class SO3GatedNonlinearity(nn.Module):
         s0 = x[:, 0, :]
         y = x * torch.sigmoid(s0[:, None, :])
         return y
+
+
+@register
+class SO3LayerNorm(nn.Module):
+    r"""
+    Layer normalization of SO3 features, per atom.
+
+    The scalars (l=0) pass through :class:`torch.nn.LayerNorm`. For each
+    l >= 1, the features are divided by their root mean square over m and the
+    features, and multiplied by a learned weight per feature:
+
+    .. math::
+
+        y_{i,(l,m),f} = w_{l,f} \, x_{i,(l,m),f} \Big/
+            \sqrt{\mathrm{mean}_{m,f} \, x_{i,(l,m),f}^2 + \epsilon}
+
+    The root mean square of an l block does not change when the structure
+    turns, so the layer is equivariant. Whatever the size of its input, the
+    output is of the size of the weights.
+    """
+
+    def __init__(self, n_atom_basis: int, lmax: int, eps: float = 1e-5):
+        """
+        Args:
+            n_atom_basis: number of features per atom and angular momentum
+            lmax: maximum angular momentum
+            eps: added to the mean square, for features that vanish
+        """
+        super().__init__()
+        self.lmax = lmax
+        self.eps = eps
+        self.scalar = nn.LayerNorm(n_atom_basis, eps=eps)
+        self.weight = nn.Parameter(torch.ones(lmax, n_atom_basis))  # row l - 1
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Args:
+            x: atom-wise SO3 features, shape: [n_atoms, (l_max+1)^2, n_features]
+        """
+        blocks = [self.scalar(x[:, 0]).unsqueeze(1)]
+        for l in range(1, self.lmax + 1):  # noqa: E741
+            block = x[:, l * l : (l + 1) * (l + 1)]
+            mean_square = block.pow(2).mean(dim=[1, 2], keepdim=True)
+            blocks.append(
+                block / torch.sqrt(mean_square + self.eps) * self.weight[l - 1]
+            )
+        return torch.cat(blocks, dim=1)

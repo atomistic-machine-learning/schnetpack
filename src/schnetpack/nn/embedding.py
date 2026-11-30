@@ -9,9 +9,14 @@ import torch.nn.functional as F
 import schnetpack.properties as properties
 from schnetpack.model_format import register
 from schnetpack.nn.activations import shifted_softplus
-from schnetpack.nn.blocks import ResidualMLP
+from schnetpack.nn.blocks import ResidualMLP, build_mlp
 
-__all__ = ["NuclearEmbedding", "ElectronicEmbedding", "ConditionEmbedding"]
+__all__ = [
+    "NuclearEmbedding",
+    "ElectronicEmbedding",
+    "ConditionEmbedding",
+    "TimeEmbedding",
+]
 
 
 """
@@ -408,3 +413,47 @@ class ConditionEmbedding(nn.Module):
         value = torch.where(given, (value - self.mean) / self.std, 0.0)
         condition = torch.cat([value, given.to(value.dtype)], dim=-1)
         return self.linear(condition)[inputs[properties.idx_m]]
+
+
+@register
+class TimeEmbedding(nn.Module):
+    """
+    Embeds a scalar per atom of the batch, e.g. the diffusion time of a generative
+    model, with a small MLP. Pass it in the ``electronic_embeddings`` of a
+    representation (SchNet, PaiNN, SO3net): it is added to the atoms' embeddings, so
+    the interactions and every head see it.
+
+    :class:`~schnetpack.model.TimeConditioning` instead adds the time to the scalar
+    features after the representation, which the interactions and the heads that
+    read other features (e.g. :class:`~schnetpack.model.AtomwiseTensor`) do not see.
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        key: str = properties.t,
+        n_hidden: int | None = None,
+        n_layers: int = 2,
+        activation: Callable = F.silu,
+    ):
+        """
+        Args:
+            num_features: dimension of the embedding
+            key: input key holding the scalar, one per atom
+            n_hidden: number of hidden units of the MLP (default: num_features)
+            n_layers: number of layers of the MLP
+            activation: activation function of the MLP
+        """
+        super().__init__()
+        self.key = key
+        self.net = build_mlp(
+            1, num_features, n_hidden or num_features, n_layers, activation
+        )
+
+    def forward(self, input_embedding, inputs) -> torch.Tensor:
+        """
+        Args:
+            input_embedding: the embedding so far (its dtype is used)
+            inputs: spk style input dictionary
+        """
+        return self.net(inputs[self.key].to(input_embedding.dtype).unsqueeze(-1))

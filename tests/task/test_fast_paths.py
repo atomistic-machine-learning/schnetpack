@@ -32,6 +32,7 @@ from schnetpack.lightning import (
 from schnetpack.objectives import (
     calculate_padded_loss,
     extract_targets,
+    padded_loss_terms,
     predict_without_postprocessing,
 )
 from schnetpack.train import EMA, GraphStep
@@ -60,6 +61,13 @@ def test_padded_loss_is_the_loss_of_the_real_rows():
         pred["energy"][:3], targets["E"][:3]
     ) + 0.7 * torch.nn.functional.l1_loss(pred["forces"][:7], targets["F"][:7])
     torch.testing.assert_close(loss, expected)
+    # the same loss, output by output
+    terms = padded_loss_terms(outputs, pred, targets, batch)
+    energy_term = 0.3 * torch.nn.functional.mse_loss(
+        pred["energy"][:3], targets["E"][:3]
+    )
+    torch.testing.assert_close(terms[0], energy_term)
+    torch.testing.assert_close(terms.sum(), expected)
 
     # any elementwise loss with mean reduction, and loss masks on top of the padding
     targets["considered"] = torch.tensor([1, 0, 1, 1, 0, 1, 1, 1, 1, 1])
@@ -333,6 +341,7 @@ def test_graph_step_matches_eager_steps(tmp_path):
         loss = step(batch)
         ref = padded_step(eager, outputs, eager_optimizer, dict(batch), 1.0)
         torch.testing.assert_close(loss, ref, rtol=1e-4, atol=1e-6)
+        torch.testing.assert_close(step.terms.sum(), loss)
     for a, b in zip(model.parameters(), eager.parameters()):
         torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-6)
     assert float(step.keep) == 1.0 and int(step.skipped) == 0

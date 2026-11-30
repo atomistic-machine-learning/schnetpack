@@ -37,6 +37,7 @@ class SO3net(nn.Module):
         nuclear_embedding: nn.Module | None = None,
         electronic_embeddings: list | None = None,
         fused_kernel: bool = False,
+        layer_norm: bool = False,
     ):
         """
         Args:
@@ -56,6 +57,12 @@ class SO3net(nn.Module):
                 one kernel (:class:`schnetpack.nn.SO3Convolution`): the same results,
                 2-4x faster to train energies from lmax 2 and forces from lmax 3, about
                 even for forces at lmax 2, no gain at lmax 1.
+            layer_norm: normalize the features of every atom after each interaction
+                block (:class:`schnetpack.nn.SO3LayerNorm`). Without it nothing
+                bounds them: the messages are sums over the neighbors and each block
+                multiplies features with features, so on structures far from the
+                training data (many neighbors, the noisy structures of a generative
+                model) they can grow from block to block without limit.
         """
         super().__init__()
 
@@ -113,6 +120,20 @@ class SO3net(nn.Module):
             shared_interactions,
         )
         self.so3product = so3.SO3TensorProduct(lmax)
+        self.norms = snn.replicate_module(
+            lambda: (
+                so3.SO3LayerNorm(n_atom_basis, lmax) if layer_norm else nn.Identity()
+            ),
+            self.n_interactions,
+            shared_interactions,
+        )
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        if "norms" not in self._modules:  # a model pickled before the option
+            self.norms = nn.ModuleList(
+                [nn.Identity() for _ in range(self.n_interactions)]
+            )
 
     @torch.jit.unused
     def _kernel_pairs(
@@ -169,8 +190,13 @@ class SO3net(nn.Module):
 
         # compute interaction blocks and update atomic embeddings
         x = so3.scalar2rsh(x0, int(self.lmax))
-        for so3conv, mixing1, mixing2, gating, mixing3 in zip(
-            self.so3convs, self.mixings1, self.mixings2, self.gatings, self.mixings3
+        for so3conv, mixing1, mixing2, gating, mixing3, norm in zip(
+            self.so3convs,
+            self.mixings1,
+            self.mixings2,
+            self.gatings,
+            self.mixings3,
+            self.norms,
         ):
             dx = so3conv(x, radial_ij, Yij, cutoff_ij, idx_i, idx_j, pairs)
             ddx = mixing1(dx)
@@ -178,7 +204,7 @@ class SO3net(nn.Module):
             dx = mixing2(dx)
             dx = gating(dx)
             dx = mixing3(dx)
-            x = x + dx
+            x = norm(x + dx)
 
         # collect results
         inputs["scalar_representation"] = x[:, 0]

@@ -1,5 +1,6 @@
 from .aggregation import *
 from .atomwise import *
+from .cell import *
 from .conditioning import *
 from .distances import *
 from .electrostatic import *

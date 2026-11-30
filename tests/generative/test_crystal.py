@@ -423,6 +423,27 @@ def test_wrapped_eps_target_is_the_noise_while_it_is_small():
     )
 
 
+@pytest.mark.parametrize("sigma", [0.05, 1.0])
+def test_centered_position_target_drops_each_structures_mean(sigma):
+    schedule = VE(sigma_min=0.01, sigma_max=10.0)
+    batch, _ = batch_of(random_cells(3), [5, 1, 8])
+    idx_m = batch[properties.idx_m]
+    t = ve_time(schedule, sigma).expand(14)
+    draws = []
+    for center_target in (False, True):
+        torch.manual_seed(0)
+        noising = PeriodicGaussianInterpolant(schedule, center_target=center_target)
+        x_t, _, x1, _ = noising.perturb(batch[properties.R], t, batch=batch)
+        draws.append((x_t, x1))
+    (x_t, x1), (x_t_centered, x1_centered) = draws
+    # the same noisy crystal; the target loses the mean of its structure's atoms
+    torch.testing.assert_close(x_t_centered, x_t)
+    means = torch.stack([x1[idx_m == m].mean(0) for m in range(3)])
+    torch.testing.assert_close(x1_centered, x1 - means[idx_m])
+    # a structure of one atom has nothing left to predict
+    torch.testing.assert_close(x1_centered[5], torch.zeros(3, dtype=torch.float64))
+
+
 def test_uniform_cell_prior_fills_each_cell():
     torch.manual_seed(0)
     cells = random_cells(2)
