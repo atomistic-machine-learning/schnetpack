@@ -17,7 +17,8 @@ The hooks are built with float64 as torch's default dtype, so their constants (k
 time constants, pressures) carry no float32 rounding a float64 port would not have.
 
 Where a known md bug touches a case, the case's ``note`` says how the fixed code
-reproduces it. The other cases avoid the bugs: the GLE matrices are symmetric, and
+reproduces it, and an ``md_patch`` makes md behave as the fixed code where the bug
+cannot be avoided. The other cases avoid the bugs: the GLE matrices are symmetric, and
 PILE-G runs on one structure.
 """
 
@@ -25,6 +26,7 @@ import json
 import pathlib
 
 import numpy as np
+import scipy.linalg
 import torch
 from ase import Atoms, units
 from ase.build import bulk, molecule
@@ -38,6 +40,7 @@ from schnetpack import units as spk_units
 from schnetpack.md import Simulator, System
 from schnetpack.md.calculators import LJCalculator, MDCalculator
 from schnetpack.md.neighborlist_md import NeighborListMD
+from schnetpack.md.utils import load_gle_matrices
 
 REFERENCE_DIR = pathlib.Path(__file__).parents[1] / "testdata" / "md_reference"
 
@@ -59,6 +62,13 @@ GLE_A = np.array([[40.0, 60.0, 20.0], [60.0, 400.0, 0.0], [20.0, 0.0, 150.0]])
 # PIGLET: one A and one C (K) per normal mode of a 4-bead ring polymer at 300 K
 PIGLET_A = [f * GLE_A for f in (1.0, 2.0, 3.0, 4.0)]
 PIGLET_C = [1200.0 * np.eye(3)] * 4
+
+
+GLE_NOTE = (
+    "md starts the auxiliary GLE momenta from randn c2, without the mass and with c2 "
+    "for sqrtm(C): md_patch gle_stationary_start starts them, as the fixed thermostat "
+    "does, from their stationary distribution, covariance m C"
+)
 
 
 def structures(system: str) -> list[Atoms]:
@@ -103,7 +113,8 @@ def _classical(system: str) -> dict[str, dict]:
         "berendsen": (
             "md's Berendsen applies the full time step in each of its two calls per step:"
             f" the fixed thermostat reproduces this run with time_constant {tau}"
-        )
+        ),
+        "gle": GLE_NOTE,
     }
     return {
         f"{system}_{kind}": dict(
@@ -113,6 +124,7 @@ def _classical(system: str) -> dict[str, dict]:
             thermostat=thermostat,
             barostat=None,
             note=notes.get(kind, ""),
+            **({"md_patch": "gle_stationary_start"} if kind == "gle" else {}),
         )
         for kind, thermostat in thermostats.items()
     }
@@ -145,7 +157,9 @@ def _ring_polymer() -> dict[str, dict]:
         "rpmd_pile_global": (
             "one structure: md takes the extra noise term of the centroid's velocity "
             "rescaling from the first structure for every structure"
-        )
+        ),
+        "rpmd_gle": GLE_NOTE,
+        "rpmd_piglet": GLE_NOTE,
     }
     return {
         f"methanol_{kind}": dict(
@@ -157,6 +171,7 @@ def _ring_polymer() -> dict[str, dict]:
             thermostat=thermostat,
             barostat=None,
             note=notes.get(kind, ""),
+            **({"md_patch": "gle_stationary_start"} if "gle" in kind else {}),
         )
         for kind, thermostat in thermostats.items()
     }
@@ -380,6 +395,25 @@ class _ExactPileDrift:
         return torch.where(x == 0, 1.0, torch.sinh(x) / x) * torch.exp(x)
 
 
+def _stationary_gle_start(thermostat, simulator) -> torch.Tensor:
+    """
+    Stands in for md's start of the auxiliary GLE momenta, randn c2 (no mass factor, and
+    c2 c2^T = C - c1 C c1^T instead of C): a draw from their stationary distribution,
+    sqrt(m) randn sqrtm(C), with C per normal mode as md builds it.
+    """
+    a, c = load_gle_matrices(thermostat.gle_file)
+    n_modes, n_dof = a.shape[0], a.shape[-1]
+    if c is None:
+        kt = thermostat.temperature_bath.item() * spk_units.kB
+        if simulator.integrator.ring_polymer:
+            kt *= simulator.system.n_replicas
+        c = [np.eye(n_dof) * kt] * n_modes
+    root = torch.as_tensor(np.stack([scipy.linalg.sqrtm(ci).real for ci in c]))
+    root = root[0] if n_modes == 1 else root[:, None]
+    noise = torch.randn(*simulator.system.momenta.shape, n_dof)
+    return noise @ root * thermostat.thermostat_factor
+
+
 def _hook(spec: dict | None):
     if spec is None:
         return None
@@ -390,11 +424,14 @@ def _hook(spec: dict | None):
     return cls(**spec)
 
 
-def run_md(case: dict, start: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+def run_md(
+    case: dict, start: dict[str, np.ndarray], extra_hooks: tuple = ()
+) -> dict[str, np.ndarray]:
     """
     Run a case with today's md from frame 0 of ``start``; returns the recorded frames
     (positions, momenta, cells, energy) in ASE units, stacked over frames. Runs on one
-    cpu thread, which is faster for these small tensors.
+    cpu thread, which is faster for these small tensors. ``extra_hooks`` run after the
+    recorder.
     """
     default_dtype, n_threads = torch.get_default_dtype(), torch.get_num_threads()
     torch.set_default_dtype(torch.float64)
@@ -415,13 +452,17 @@ def run_md(case: dict, start: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         integrator = integrator_cls(**spec)
         if case.get("md_patch") == "exact_pile_drift":
             barostat.sinhdx = _ExactPileDrift()
+        if case.get("md_patch") == "gle_stationary_start":
+            thermostat._init_thermostat_momenta = lambda simulator: (
+                _stationary_gle_start(thermostat, simulator)
+            )
 
         recorder = _Recorder(case["record_every"])
         simulator = Simulator(
             system,
             integrator,
             calculator(case["system"]),
-            hooks + [recorder],
+            hooks + [recorder, *extra_hooks],
             progress=False,
         )
         torch.manual_seed(case["seed"])
@@ -456,11 +497,46 @@ def load(name: str) -> tuple[dict, dict[str, np.ndarray]]:
     return case, frames
 
 
-def main():
+#: a trajectory file of today's md: the first 40 steps of methanol_nve, every step
+V2_TRAJECTORY = REFERENCE_DIR / "v2_methanol_nve.h5"
+
+
+def write_v2_trajectory() -> None:
+    """
+    Write :data:`V2_TRAJECTORY` with md's FileLogger (float32; molecules with
+    velocities, and the energy and forces in md's units, kJ/mol and kJ/mol/nm). Entry k
+    is the state after k + 1 steps, so entries 19 and 39 are frames 1 and 2 of the
+    methanol_nve reference.
+    """
+    from schnetpack.md.simulation_hooks import (
+        FileLogger,
+        MoleculeStream,
+        PropertyStream,
+    )
+
+    V2_TRAJECTORY.unlink(missing_ok=True)
+    case = {**CASES["methanol_nve"], "n_steps": 40}
+    logger = FileLogger(
+        str(V2_TRAJECTORY),
+        buffer_size=10,
+        data_streams=[
+            MoleculeStream(store_velocities=True),
+            PropertyStream([properties.energy, properties.forces]),
+        ],
+    )
+    run_md(case, initial_state(case), extra_hooks=(logger,))
+
+
+def main(names: list[str] | None = None):
+    """Write the GLE files and the reference file of every case, or of ``names``."""
     REFERENCE_DIR.mkdir(exist_ok=True)
     write_gle_file(REFERENCE_DIR / "gle.txt", [GLE_A])
     write_gle_file(REFERENCE_DIR / "piglet.txt", PIGLET_A, PIGLET_C)
+    if not names or "v2_trajectory" in names:
+        write_v2_trajectory()
     for name, case in CASES.items():
+        if names and name not in names:
+            continue
         frames = run_md(case, initial_state(case))
         np.savez_compressed(
             REFERENCE_DIR / f"{name}.npz", case=json.dumps(case), **frames
@@ -469,4 +545,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    main(sys.argv[1:])

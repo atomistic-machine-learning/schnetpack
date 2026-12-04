@@ -63,7 +63,7 @@ fixed_atoms: Final[str] = "_fixed_atoms"  #: per-atom bool mask of atoms held in
 R_reference: Final[str] = position + "_reference"  #: positions fixed atoms are held at
 #: momenta per atom, in the units of ``ase.Atoms.get_momenta()`` (amu Angstrom per
 #: ASE time unit)
-momenta: Final[str] = "momenta"
+momenta: Final[str] = "_momenta"
 
 ## chemical properties
 energy: Final[str] = "energy"

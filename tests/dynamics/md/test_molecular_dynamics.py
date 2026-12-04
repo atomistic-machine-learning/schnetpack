@@ -1,0 +1,361 @@
+"""
+MolecularDynamics: what reaches the model, how often it is called, continuing a run,
+fixed atoms, the hooks of a run, and the analytic behaviour of the thermostats.
+"""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms, units
+from ase.build import molecule
+
+from schnetpack import properties
+from schnetpack.dynamics import (
+    BerendsenThermostat,
+    Checkpoint,
+    ForceCalculator,
+    GLEThermostat,
+    LangevinThermostat,
+    MolecularDynamics,
+    NHCThermostat,
+    RemoveCOMMotion,
+    WrapPositions,
+    load_checkpoint,
+    maxwell_boltzmann,
+    remove_rotation,
+    remove_translation,
+    temperature,
+)
+from schnetpack.interfaces.ase_interface import atoms_to_batch
+from tests.dynamics.md.reference_cases import calculator, start_batch
+from tests.md.reference_runs import (
+    REFERENCE_DIR,
+    SPRING_CONSTANT,
+    HarmonicPairs,
+    load,
+    structures,
+    write_gle_file,
+)
+
+T = 300.0
+
+# a GLE drift matrix (1/ps) whose symmetric part is positive definite but which is not
+# normal (A A^T != A^T A)
+GLE_A_NON_NORMAL = 300.0 * (
+    np.array(
+        [
+            [1.0, 0.3, 0.0, 0.2],
+            [0.3, 2.0, 0.4, 0.0],
+            [0.0, 0.4, 1.5, 0.3],
+            [0.2, 0.0, 0.3, 0.8],
+        ]
+    )
+    + np.array(
+        [
+            [0.0, 1.5, -0.7, 0.4],
+            [-1.5, 0.0, 0.9, -1.2],
+            [0.7, -0.9, 0.0, 1.0],
+            [-0.4, 1.2, -1.0, 0.0],
+        ]
+    )
+)
+
+
+@pytest.fixture(autouse=True)
+def one_thread():
+    """One cpu thread, faster for these small tensors."""
+    n_threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    torch.manual_seed(0)
+    yield
+    torch.set_num_threads(n_threads)
+
+
+class Spy(torch.nn.Module):
+    """The springs of methanol, recording the keys of every call and adding a dipole."""
+
+    def __init__(self):
+        super().__init__()
+        self.springs = HarmonicPairs(
+            structures("methanol")[0].positions, SPRING_CONSTANT
+        )
+        self.calls = []
+
+    def forward(self, inputs):
+        self.calls.append(set(inputs))
+        outputs = self.springs(inputs)
+        n_structures = len(inputs[properties.n_atoms])
+        dipole = inputs[properties.R].new_zeros(n_structures, 3)
+        return {**outputs, properties.dipole_moment: dipole}
+
+
+def methanol(n: int = 1) -> dict:
+    """``n`` methanol molecules at 300 K, float64."""
+    batch = atoms_to_batch(structures("methanol") * n, dtype=torch.float64)
+    return maxwell_boltzmann(batch, T, generator=torch.Generator().manual_seed(1))
+
+
+def free_particles(n_atoms: int) -> dict:
+    """Argon atoms that feel no force, at 300 K."""
+    rng = np.random.default_rng(0)
+    atoms = Atoms("Ar" * n_atoms, positions=rng.uniform(0, 50, (n_atoms, 3)))
+    batch = atoms_to_batch([atoms], dtype=torch.float64)
+    return maxwell_boltzmann(batch, T, generator=torch.Generator().manual_seed(1))
+
+
+def no_forces(inputs):
+    positions = inputs[properties.R]
+    n_structures = len(inputs[properties.n_atoms])
+    return {
+        properties.energy: positions.new_zeros(n_structures),
+        properties.forces: torch.zeros_like(positions),
+    }
+
+
+def test_the_model_sees_only_the_structures():
+    spy = Spy()
+    md = MolecularDynamics(
+        ForceCalculator(spy, dtype=torch.float64),
+        0.5,
+        thermostat=NHCThermostat(T, 20.0),
+        outputs=[properties.dipole_moment],
+        seed=0,
+    )
+
+    md.run(md.run(methanol(), 3), 3)
+
+    seen = set.union(*spy.calls)
+    assert seen <= set(atoms_to_batch(structures("methanol")))
+    assert not seen & md.state_keys
+
+
+@pytest.mark.parametrize("system", ["methanol", "argon"])
+def test_one_model_call_per_step(system):
+    calc = calculator(system)
+    calls = []
+    calc.model.register_forward_pre_hook(lambda module, args: calls.append(1))
+    case, frames = load(f"{system}_langevin")
+    md = MolecularDynamics(
+        calc,
+        case["integrator"]["time_step"],
+        thermostat=LangevinThermostat(T, 100.0),
+        outputs=[properties.energy],
+        seed=0,
+    )
+
+    final = md.run(start_batch(case, frames), 5)
+
+    assert len(calls) == 5 + 1
+    if system == "argon":
+        assert final[properties.stress].shape == (2, 3, 3)
+
+
+@pytest.mark.parametrize(
+    "thermostat",
+    [
+        lambda: LangevinThermostat(T, 50.0),
+        lambda: NHCThermostat(T, 20.0, massive=True),
+        lambda: GLEThermostat(T, str(REFERENCE_DIR / "gle.txt")),
+    ],
+    ids=["langevin", "nhc_massive", "gle"],
+)
+def test_two_runs_are_one_run(thermostat):
+    def run(*n_steps):
+        batch = methanol(2)
+        for n in n_steps:
+            md = MolecularDynamics(
+                calculator("methanol"), 0.5, thermostat=thermostat(), seed=0
+            )
+            batch = md.run(batch, n)
+        return batch
+
+    once, twice = run(20), run(12, 8)
+
+    for key in (properties.R, properties.momenta, MolecularDynamics.step_key):
+        torch.testing.assert_close(twice[key], once[key], rtol=0, atol=0)
+
+
+def test_a_checkpoint_continues_the_run(tmp_path):
+    path = str(tmp_path / "checkpoint.pt")
+    thermostat = GLEThermostat(T, str(REFERENCE_DIR / "gle.txt"))
+    md = MolecularDynamics(calculator("methanol"), 0.5, thermostat=thermostat, seed=0)
+    straight = md.run(methanol(), 20)
+
+    MolecularDynamics(
+        calculator("methanol"),
+        0.5,
+        thermostat=thermostat,
+        hooks=[Checkpoint(path, every_n_steps=5)],
+        seed=0,
+    ).run(methanol(), 12)
+    resumed = md.run(load_checkpoint(path), 8)
+
+    torch.testing.assert_close(resumed[properties.R], straight[properties.R])
+    structures_only = load_checkpoint(path, extended=False)
+    assert set(structures_only) == set(methanol()) | {properties.momenta}
+
+
+def test_fixed_atoms_stay_where_they_are():
+    batch = methanol()
+    fixed = torch.tensor([True, True, False, False, False, False])
+    batch = maxwell_boltzmann({**batch, properties.fixed_atoms: fixed}, T)
+    md = MolecularDynamics(
+        calculator("methanol"), 0.5, thermostat=LangevinThermostat(T, 20.0), seed=0
+    )
+
+    final = md.run(batch, 20)
+
+    torch.testing.assert_close(final[properties.R][:2], batch[properties.R][:2])
+    assert (final[properties.momenta][:2] == 0).all()
+    assert (final[properties.R][2:] != batch[properties.R][2:]).all()
+
+
+def test_wrap_positions_moves_atoms_into_the_cell_without_changing_the_energy():
+    case, frames = load("argon_nve")
+    batch = start_batch(case, frames)
+    shift = torch.tensor([[7.0, -11.0, 23.0]], dtype=torch.float64)
+    calc = calculator("argon")
+    md = MolecularDynamics(calc, 2.0, hooks=[WrapPositions()])
+
+    final = md.run({**batch, properties.R: batch[properties.R] + shift}, 1)
+    direct = MolecularDynamics(calculator("argon"), 2.0).run(batch, 1)
+
+    cells = final[properties.cell][final[properties.idx_m]]
+    frac = (final[properties.R][:, None] @ torch.linalg.inv(cells))[:, 0]
+    assert ((frac >= -1e-6) & (frac < 1)).all()
+    torch.testing.assert_close(final[properties.energy], direct[properties.energy])
+
+
+def test_maxwell_boltzmann_draws_the_temperature():
+    batch = free_particles(3000)
+    args = (batch[properties.idx_m], batch[properties.n_atoms])
+
+    drawn = maxwell_boltzmann(batch, T)
+    exact = maxwell_boltzmann(batch, [T], exact=True, remove_rotation=True)
+
+    masses = drawn[properties.masses]
+    assert temperature(drawn[properties.momenta], masses, *args).item() == (
+        pytest.approx(T, rel=0.05)
+    )
+    assert temperature(exact[properties.momenta], masses, *args).item() == (
+        pytest.approx(T, rel=1e-12)
+    )
+    total = exact[properties.momenta].sum(0)
+    torch.testing.assert_close(total, torch.zeros_like(total))
+    unrotated = remove_rotation(
+        batch[properties.R], exact[properties.momenta], masses, args[0], 1
+    )
+    torch.testing.assert_close(unrotated, exact[properties.momenta])
+
+
+def test_remove_translation_removes_only_the_center_of_mass_motion():
+    batch = methanol(2)
+    masses, idx_m = batch[properties.masses], batch[properties.idx_m]
+    momenta = masses[:, None] * torch.randn_like(batch[properties.R])
+    total = torch.zeros(2, 3, dtype=momenta.dtype).index_add_(0, idx_m, momenta)
+    mass = torch.zeros(2, dtype=momenta.dtype).index_add_(0, idx_m, masses)
+
+    removed = remove_translation(momenta, masses, idx_m, 2)
+
+    remaining = torch.zeros_like(total).index_add_(0, idx_m, removed)
+    torch.testing.assert_close(remaining, torch.zeros_like(remaining))
+    kinetic = ((momenta**2).sum(-1) / masses).sum() / 2
+    expected = kinetic - ((total**2).sum(-1) / mass).sum() / 2
+    assert ((removed**2).sum(-1) / masses).sum() / 2 == pytest.approx(expected.item())
+
+
+def test_remove_com_motion_hook():
+    batch = methanol(2)
+    pushed = batch[properties.momenta] + batch[properties.masses][:, None]
+    hook = RemoveCOMMotion(every_n_steps=2, remove_rotation=True)
+
+    kept = hook.after_step({**batch, properties.momenta: pushed}, 1, 2)
+    removed = hook.after_step({**batch, properties.momenta: pushed}, 2, 2)
+
+    assert kept[properties.momenta] is pushed
+    total = torch.zeros(2, 3, dtype=pushed.dtype).index_add_(
+        0, batch[properties.idx_m], removed[properties.momenta]
+    )
+    torch.testing.assert_close(total, torch.zeros_like(total))
+
+
+@pytest.mark.parametrize("thermostat", ["langevin", "gle", "gle_non_normal"])
+def test_thermostat_keeps_free_particles_at_the_bath_temperature(thermostat, tmp_path):
+    if thermostat == "langevin":
+        thermostat = LangevinThermostat(T, time_constant=50.0)
+    elif thermostat == "gle":
+        thermostat = GLEThermostat(T, str(REFERENCE_DIR / "gle.txt"))
+    else:
+        write_gle_file(tmp_path / "gle.txt", [GLE_A_NON_NORMAL])
+        thermostat = GLEThermostat(T, str(tmp_path / "gle.txt"))
+    batch = free_particles(2000)
+    values = []
+
+    def record(batch):
+        momenta, masses = batch[properties.momenta], batch[properties.masses]
+        values.append(((momenta**2).mean(-1) / masses).mean().item() / (units.kB * T))
+        return batch
+
+    md = MolecularDynamics(no_forces, 1.0, thermostat=thermostat, seed=0)
+    for _ in range(50):
+        batch = record(md.run(batch, 10))
+
+    assert np.mean(values[1:]) == pytest.approx(1.0, abs=0.03)
+
+
+def test_berendsen_relaxes_the_temperature_with_its_time_constant():
+    batch = free_particles(10)
+    args = (
+        batch[properties.masses],
+        batch[properties.idx_m],
+        batch[properties.n_atoms],
+    )
+    start = temperature(batch[properties.momenta], *args)
+    batch[properties.momenta] = batch[properties.momenta] * torch.sqrt(2.0 * T / start)
+    tau, n_steps = 100.0, 100  # time step 1 fs
+    md = MolecularDynamics(no_forces, 1.0, thermostat=BerendsenThermostat(T, tau))
+
+    final = md.run(batch, n_steps)
+
+    # dT/dt = (T_bath - T) / tau
+    expected = T + T * np.exp(-n_steps / tau)
+    assert temperature(final[properties.momenta], *args).item() == pytest.approx(
+        expected, abs=1.0
+    )
+
+
+def test_nve_conserves_the_energy():
+    """Over 500 steps of argon the total energy stays within 1e-3 of the kinetic."""
+    case, frames = load("argon_nve")
+    md = MolecularDynamics(calculator("argon"), case["integrator"]["time_step"])
+    batch = start_batch(case, frames)
+    energies = []
+
+    def total(batch):
+        momenta, masses = batch[properties.momenta], batch[properties.masses]
+        kinetic = ((momenta**2).sum(-1) / masses).sum() / 2
+        return (kinetic + batch[properties.energy].sum()).item(), kinetic.item()
+
+    for _ in range(50):
+        batch = md.run(batch, 10)
+        energies.append(total(batch)[0])
+    start, kinetic = total(md.run(start_batch(case, frames), 0))
+
+    assert np.abs(np.array(energies) - start).max() < 1e-3 * kinetic
+
+
+def test_molecular_dynamics_needs_a_physical_force():
+    calc = ForceCalculator(no_forces, kind="pseudo")
+    with pytest.raises(TypeError, match="physical"):
+        MolecularDynamics(calc, 1.0)
+
+
+def test_masses_default_to_the_elements():
+    batch = atoms_to_batch([molecule("H2O")], dtype=torch.float64)
+    del batch[properties.masses]
+
+    final = MolecularDynamics(no_forces, 1.0).run(batch, 1)
+
+    np.testing.assert_allclose(
+        final[properties.masses].numpy(), molecule("H2O").get_masses()
+    )

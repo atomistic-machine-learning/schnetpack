@@ -21,6 +21,8 @@ Three layers, and the split between them is what the sub-packages name:
   model on SchNetPack batches, and ``load_mace`` for its archives.
 - :mod:`~schnetpack.model.ensemble` — ``NNEnsemble``, several models run on one
   batch, with every prediction stacked along a leading model axis.
+- :mod:`~schnetpack.model.lennard_jones` — ``LJModel``, a Lennard-Jones potential
+  with a smooth cutoff, for testing dynamics.
 
 Every public name is re-exported here, so ``spk.model.PaiNN`` and
 ``spk.model.Atomwise`` both work and the sub-package path is only needed when it
@@ -35,6 +37,7 @@ from schnetpack.model.atomistic import *
 from schnetpack.model.base import *
 from schnetpack.model.compile import *
 from schnetpack.model.ensemble import *
+from schnetpack.model.lennard_jones import *
 from schnetpack.model.mace import *
 from schnetpack.model.representation import *
 from schnetpack.model.utils import *
