@@ -2,8 +2,6 @@ import logging
 import os
 import random
 import shutil
-import tempfile
-import uuid
 from datetime import datetime
 
 import hydra
@@ -12,6 +10,7 @@ from ase.io import read
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf, open_dict
 
+import schnetpack.cli  # noqa: F401  registers the config resolvers uuid and tmpdir
 import schnetpack.md
 from schnetpack.md.utils import MDConfigMerger, get_npt_integrator, is_rpmd_integrator
 from schnetpack.utils import int2precision, str2class
@@ -19,15 +18,12 @@ from schnetpack.utils.script import print_config, seed_everything
 
 log = logging.getLogger(__name__)
 
-OmegaConf.register_new_resolver("uuid", lambda x: str(uuid.uuid1()), use_cache=True)
-OmegaConf.register_new_resolver("tmpdir", tempfile.mkdtemp, use_cache=True)
-
 
 class MDSetupError(Exception):
     pass
 
 
-@hydra.main(config_path="md_configs", config_name="config")
+@hydra.main(config_path="md_configs", config_name="config", version_base="1.2")
 def simulate(config: DictConfig):
     """
     General training routine for all models defined by the provided hydra configs.

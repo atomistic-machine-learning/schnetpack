@@ -851,8 +851,8 @@ class NHCBarostatAnisotropic(NHCBarostatIsotropic):
             system (schnetpack.md.System): System class containing all molecules and their
                              replicas.
         """
-        eigval_b_velocities, eigvec_b_velocities = torch.symeig(
-            self.b_velocities_cell, eigenvectors=True
+        eigval_b_velocities, eigvec_b_velocities = torch.linalg.eigh(
+            self.b_velocities_cell, UPLO="U"
         )
 
         scaled_velocity = eigval_b_velocities * self.time_step
@@ -892,8 +892,8 @@ class NHCBarostatAnisotropic(NHCBarostatIsotropic):
             system (schnetpack.md.System): System class containing all molecules and their
                              replicas.
         """
-        eigval_b_velocities, eigvec_b_velocities = torch.symeig(
-            self.b_velocities_cell, eigenvectors=True
+        eigval_b_velocities, eigvec_b_velocities = torch.linalg.eigh(
+            self.b_velocities_cell, UPLO="U"
         )
         # Trace of matrix is sum of eigenvalues
         trace_b_velocities = torch.sum(eigval_b_velocities, dim=2, keepdim=True)

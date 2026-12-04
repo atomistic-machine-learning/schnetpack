@@ -175,7 +175,9 @@ class RingPolymer(Integrator):
         omega_normal = (
             2.0
             * self.omega
-            * torch.sin(torch.arange(self.n_beads).float() * np.pi / self.n_beads)
+            * torch.sin(
+                torch.arange(self.n_beads, dtype=torch.float64) * np.pi / self.n_beads
+            )
         )
 
         # Compute basic terms
@@ -184,7 +186,7 @@ class RingPolymer(Integrator):
         sin_dt = torch.sin(omega_dt)
 
         # Initialize the propagator
-        propagator = torch.zeros(self.n_beads, 2, 2)
+        propagator = torch.zeros(self.n_beads, 2, 2, dtype=torch.float64)
 
         # Define the propagator elements, the central normal mode is treated
         # special
