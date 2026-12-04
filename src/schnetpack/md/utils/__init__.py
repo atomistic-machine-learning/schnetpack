@@ -1,90 +1,9 @@
-from typing import Optional
-
 import torch
 import torch.nn as nn
-
-from schnetpack import properties
-from schnetpack.model import AtomisticModel, Forces, Response, Strain
 
 from .md_config import *
 from .normal_model_transformation import *
 from .thermostat_utils import *
-
-
-class CalculatorError(Exception):
-    pass
-
-
-def activate_model_stress(model: AtomisticModel, stress_key: str) -> AtomisticModel:
-    """
-    Utility function for activating computation of stress in models not explicitly trained on the stress tensor.
-    Used for e.g. simulations under constant pressure and in cells.
-
-    Args:
-        model (AtomisticTask): loaded schnetpack model for which stress computation should be activated.
-        stress_key (str): name of stress tensor in model.
-
-    Returns:
-        model (AtomisticTask): schnetpack model with activated stress tensor.
-    """
-    # a model that returns the stress already (e.g. `MaceModel(stress_key=...)`)
-    if stress_key in model.model_outputs:
-        return model
-
-    stress = False
-
-    # Check if a module suitable for stress computation is present
-    for module in model.output_modules:
-        if isinstance(module, Forces) or isinstance(module, Response):
-            # for `Forces` module
-            if hasattr(module, "calc_stress"):
-                # activate internal stress computation flag
-                module.calc_stress = True
-
-                # append stress label to output list and update required derivatives in the module
-                module.model_outputs.append(stress_key)
-                module.required_derivatives.append(properties.strain)
-
-                # if not set in the model, also update output list and required derivatives so that:
-                #   a) required derivatives are computed and
-                #   b) property is added to the model outputs
-                if stress_key not in model.model_outputs:
-                    model.model_outputs.append(stress_key)
-                    model.required_derivatives.append(properties.strain)
-
-                stress = True
-
-            # for `Response` module
-            if hasattr(module, "basic_derivatives"):
-                # activate internal stress computation flag
-                module.calc_stress = True
-                module.basic_derivatives["dEds"] = properties.strain
-                module.derivative_instructions["dEds"] = True
-                module.basic_derivatives["dEds"] = properties.strain
-
-                module.map_properties[properties.stress] = properties.stress
-
-                # append stress label to output list and update required derivatives in the module
-                module.model_outputs.append(stress_key)
-                module.required_derivatives.append(properties.strain)
-
-                # if not set in the model, also update output list and required derivatives so that:
-                #   a) required derivatives are computed and
-                #   b) property is added to the model outputs
-                if stress_key not in model.model_outputs:
-                    model.model_outputs.append(stress_key)
-                    model.required_derivatives.append(properties.strain)
-
-                stress = True
-
-    # If stress computation has been enables, insert preprocessing for strain computation
-    if stress:
-        model.input_modules.insert(0, Strain())
-
-    if not stress:
-        raise CalculatorError("Failed to activate stress computation")
-
-    return model
 
 
 class UninitializedMixin(nn.modules.lazy.LazyModuleMixin):

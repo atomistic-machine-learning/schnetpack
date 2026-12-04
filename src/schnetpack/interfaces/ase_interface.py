@@ -36,9 +36,9 @@ from ase.vibrations import Vibrations
 
 from schnetpack import properties
 from schnetpack.data.loader import _atoms_collate_fn
-from schnetpack.md.utils import activate_model_stress
 from schnetpack.model.compile import CompiledPotential
 from schnetpack.model.ensemble import NNEnsemble
+from schnetpack.model.utils import activate_model_stress
 from schnetpack.model_format import load_model
 from schnetpack.transform import CastTo32, CastTo64, Transform
 from schnetpack.uncertainty import AbsoluteUncertainty, Uncertainty
@@ -176,6 +176,10 @@ def atoms_to_batch(
     step. Use :class:`AtomsConverter` instead when the batch has to be complete right
     away, e.g. to call a model on it directly.
 
+    Besides the structures the batch holds the masses (``atoms.get_masses()``) and,
+    when any of the structures carries momenta, the momenta (``atoms.get_momenta()``,
+    zero for a structure without), as molecular dynamics starts from them.
+
     Args:
         atoms: a list of ase structures, or a single one.
         device: device the batch is placed on.
@@ -183,7 +187,7 @@ def atoms_to_batch(
 
     Returns:
         dict[str, torch.Tensor]: input batch holding positions, atomic numbers, cells,
-        pbc and the atom counts.
+        pbc, the atom counts, masses and, if given, momenta.
     """
     if isinstance(atoms, Atoms):
         atoms = [atoms]
@@ -192,9 +196,15 @@ def atoms_to_batch(
     if dtype not in (torch.float32, torch.float64):
         raise AtomsConverterError(f"Unrecognized precision {dtype}")
 
-    inputs = _atoms_collate_fn(
-        [cast(_atoms_to_inputs(at, at_idx)) for at_idx, at in enumerate(atoms)]
-    )
+    with_momenta = any(at.has("momenta") for at in atoms)
+    structures = []
+    for at_idx, at in enumerate(atoms):
+        inputs = _atoms_to_inputs(at, at_idx)
+        inputs[properties.masses] = torch.from_numpy(at.get_masses())
+        if with_momenta:
+            inputs[properties.momenta] = torch.from_numpy(at.get_momenta())
+        structures.append(cast(inputs))
+    inputs = _atoms_collate_fn(structures)
     return {key: value.to(device) for key, value in inputs.items()}
 
 
@@ -207,7 +217,10 @@ def batch_to_atoms(inputs: dict[str, torch.Tensor]) -> list[Atoms]:
 
     Args:
         inputs: input batch. Only positions, atomic numbers, cells, pbc and the atom
-            counts are read, so a batch straight out of an optimizer works.
+            counts are read, so a batch straight out of an optimizer works; masses
+            and momenta too when the batch holds them. Masses are set only where
+            they differ from ase's defaults for the elements, so that a file
+            written from the structures has no masses column for them.
 
     Returns:
         list(ase.Atoms): one structure per entry of the batch, in batch order.
@@ -218,17 +231,31 @@ def batch_to_atoms(inputs: dict[str, torch.Tensor]) -> list[Atoms]:
     cells = inputs[properties.cell].detach().cpu().numpy().reshape(-1, 3, 3)
     pbc = inputs[properties.pbc].detach().cpu().numpy().reshape(-1, 3)
 
+    masses, momenta = (
+        inputs[key].detach().cpu().numpy() if key in inputs else None
+        for key in (properties.masses, properties.momenta)
+    )
+
     # split rather than slice by a fixed width, so ragged batches work too
     offsets = np.pad(np.cumsum(n_atoms.numpy()), (1, 0))
-    return [
-        Atoms(
-            positions=positions[offsets[idx] : offsets[idx + 1]],
-            numbers=atomic_numbers[offsets[idx] : offsets[idx + 1]],
+    structures = []
+    for idx in range(len(n_atoms)):
+        atoms_slice = slice(offsets[idx], offsets[idx + 1])
+        atoms = Atoms(
+            positions=positions[atoms_slice],
+            numbers=atomic_numbers[atoms_slice],
             cell=cells[idx],
             pbc=pbc[idx],
         )
-        for idx in range(len(n_atoms))
-    ]
+        # float32 masses round the defaults by up to 6e-8
+        if masses is not None and not np.allclose(
+            masses[atoms_slice], atoms.get_masses(), rtol=1e-6, atol=0.0
+        ):
+            atoms.set_masses(masses[atoms_slice])
+        if momenta is not None:
+            atoms.set_momenta(momenta[atoms_slice])
+        structures.append(atoms)
+    return structures
 
 
 class SpkCalculatorError(Exception):

@@ -16,8 +16,8 @@ import torch
 
 from schnetpack.md.calculators.base_calculator import MDCalculator, MDCalculatorError
 from schnetpack.md.calculators.ensemble_calculator import EnsembleCalculator
-from schnetpack.md.utils import activate_model_stress
 from schnetpack.model.compile import CompiledPotential
+from schnetpack.model.utils import activate_model_stress
 
 log = logging.getLogger(__name__)
 

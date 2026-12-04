@@ -1,24 +1,22 @@
 """
 What every driver shares: the calculator, the starting structures and
-their prior, the moved key, the hooks and the batch contract.
+their prior, the hooks and the batch contract.
 
 The structure is the batch dict used by datasets, transforms and models. A
-driver moves one key and carries everything else along; inference goes
-through a :class:`~schnetpack.dynamics.calculator.Calculator`, which works on
-a copy, so derived keys never land in the driver's batch. Details:
+driver moves the keys of its state and carries everything else along;
+inference goes through a :class:`~schnetpack.dynamics.calculator.Calculator`,
+which works on a copy, so derived keys never land in the driver's batch. Details:
 ``docs_new/sampling.md`` §7.
 """
 
 import abc
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
-from schnetpack import properties
 from schnetpack.dynamics.calculator import Calculator
 from schnetpack.dynamics.guidance import Guidance
 from schnetpack.dynamics.hooks import Hook
 from schnetpack.dynamics.structures import StructureProvider
-from schnetpack.generative.priors import Prior
 
 __all__ = ["Dynamics"]
 
@@ -29,13 +27,16 @@ class Dynamics(abc.ABC):
 
     Every driver writes its loop as
 
+        self.start_run(batch)
         for i in range(n_steps):
             batch = self.before_step(batch, i, n_steps)
             batch = <one step>
             batch = self.after_step(batch, i + 1, n_steps)
+        self.end_run(batch)
 
     so hooks run in the same order everywhere, between full steps
-    only. Terms that change the field itself
+    only, and their ``end`` also runs when the loop stops early. Terms that
+    change the field itself
     (:class:`~schnetpack.dynamics.guidance.Guidance`) belong to the
     force calculator, which returns the guided force, or to a sampler's
     updates, which guide their own field. :meth:`sample` draws
@@ -48,9 +49,8 @@ class Dynamics(abc.ABC):
         self,
         calculator: Calculator,
         structures: StructureProvider | None = None,
-        prior: Prior | None = None,
-        hooks: Sequence = (),
-        key: str = properties.R,
+        prior: Callable[[dict], dict] | None = None,
+        hooks: Sequence[Hook] = (),
     ):
         """
         Args:
@@ -60,10 +60,11 @@ class Dynamics(abc.ABC):
             structures: source of the structures :meth:`sample` starts
                 from; without one, only :meth:`run` on given structures is
                 available
-            prior: redraws the structures' positions before :meth:`sample`
-                runs; without one they are run as provided
+            prior: batch -> batch that redraws the structures before
+                :meth:`sample` runs them, e.g. a
+                :class:`~schnetpack.generative.priors.Prior`; without one
+                they are run as provided
             hooks: run around every step, in order
-            key: batch key this driver moves
         """
         self.calculator = calculator
         self.structures = structures
@@ -78,7 +79,16 @@ class Dynamics(abc.ABC):
                 )
             if not isinstance(hook, Hook):
                 raise TypeError(f"{type(hook).__name__} is not a Hook")
-        self.key = key
+
+    def start_run(self, batch: dict) -> None:
+        """Run the hooks' ``start``, in order, before the first step."""
+        for hook in self.hooks:
+            hook.start(self, batch)
+
+    def end_run(self, batch: dict) -> None:
+        """Run the hooks' ``end``, in order, after the last step."""
+        for hook in self.hooks:
+            hook.end(self, batch)
 
     def before_step(self, batch: dict, step: int, n_steps: int) -> dict:
         """Run the hooks' ``before_step``, in order."""

@@ -16,14 +16,26 @@ __all__ = ["Hook", "FreezeScaffold"]
 
 class Hook:
     """
-    Base class of the hooks; both methods default to identity.
+    Base class of the hooks; every method defaults to doing nothing.
 
-    They receive the current batch, the step counter and the number of
-    steps, and return the, possibly new, batch. Which keys a hook edits is
-    its own configuration. ``step`` counts completed steps: ``before_step``
-    sees the index of the step about to run, ``after_step`` the count
-    including it. Return a new dict rather than editing in place.
+    ``before_step`` and ``after_step`` receive the current batch, the step
+    counter and the number of steps, and return the, possibly new, batch.
+    Which keys a hook edits is its own configuration. ``step`` counts
+    completed steps: ``before_step`` sees the index of the step about to
+    run, ``after_step`` the count including it. Return a new dict rather
+    than editing in place.
+
+    ``start`` and ``end`` run once per run, before the first step and after
+    the last, also when a driver stops early. They receive the driver, so a
+    hook can read its settings (a writer its time step), and the batch, but
+    return nothing: they open and close what the hook keeps, such as files.
     """
+
+    def start(self, dynamics, batch) -> None:
+        """Called once before the first step of a run."""
+
+    def end(self, dynamics, batch) -> None:
+        """Called once after the last step of a run, with the final batch."""
 
     def before_step(self, batch, step: int, n_steps: int):
         """Edit the batch before the step: what the model will see."""
