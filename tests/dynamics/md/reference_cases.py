@@ -19,6 +19,7 @@ from schnetpack.dynamics import (
     LangevinThermostat,
     MolecularDynamics,
     NHCThermostat,
+    ring_polymer,
 )
 from schnetpack.interfaces.ase_interface import atoms_to_batch
 from schnetpack.model import LJModel
@@ -61,9 +62,20 @@ def thermostat(spec: dict | None):
         return BerendsenThermostat(spec["temperature_bath"], spec["time_constant"] / 2)
     if cls == "LangevinThermostat":
         return LangevinThermostat(**spec)
+    if cls == "PILELocalThermostat":
+        return LangevinThermostat(**spec, centroid="local")
+    if cls == "PILEGlobalThermostat":
+        return LangevinThermostat(**spec, centroid="global")
+    if cls == "TRPMDThermostat":
+        return LangevinThermostat(
+            spec["temperature_bath"], centroid=None, damping=spec["damping_factor"]
+        )
     if cls == "NHCThermostat":
         return NHCThermostat(**spec)
-    if cls == "GLEThermostat":
+    if cls == "NHCRingPolymerThermostat":
+        centroid = "local" if spec.pop("local") else "global"
+        return NHCThermostat(**spec, centroid=centroid)
+    if cls in ("GLEThermostat", "RPMDGLEThermostat", "PIGLETThermostat"):
         return GLEThermostat(
             spec["temperature_bath"], str(REFERENCE_DIR / spec["gle_file"])
         )
@@ -99,6 +111,7 @@ class Recorder(Hook):
 def start_batch(case: dict, start: dict[str, np.ndarray]) -> dict:
     """The batch of frame 0 of a reference file."""
     batch = atoms_to_batch(structures(case["system"]), dtype=torch.float64)
+    batch = ring_polymer(batch, case["n_beads"])
     return {
         **batch,
         properties.R: torch.tensor(start["positions"][0].reshape(-1, 3)),
@@ -117,6 +130,8 @@ def run_port(case: dict, start: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
             calculator(case["system"]),
             case["integrator"]["time_step"],
             thermostat=thermostat(case["thermostat"]),
+            n_beads=case["n_beads"],
+            bead_temperature=case["integrator"].get("temperature"),
             hooks=[recorder],
             seed=case["seed"],
         )

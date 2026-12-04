@@ -4,13 +4,16 @@ Observables of a molecular dynamics batch: tensor in, one value per structure ou
 Momenta are in amu Angstrom per ASE time unit, masses in amu, energies in eV,
 stresses in eV/Angstrom^3 and cells in Angstrom, as in the batch of a
 :class:`~schnetpack.dynamics.md.MolecularDynamics` run. ``idx_m`` maps each atom
-to its structure.
+to its structure. For a ring polymer, pass the :func:`centroid` momenta and
+positions with the rows of one bead (the first ``n_atoms / n_beads`` entries of
+``idx_m``) to get the centroid's observables.
 """
 
 import torch
 from ase import units
 
 __all__ = [
+    "centroid",
     "kinetic_energy",
     "kinetic_tensor",
     "temperature",
@@ -21,9 +24,23 @@ __all__ = [
 ]
 
 
-def _per_structure(x: torch.Tensor, idx_m: torch.Tensor, n_structures: int):
+def per_structure(x: torch.Tensor, idx_m: torch.Tensor, n_structures: int):
     """Sum of the rows of ``x`` per structure."""
     return x.new_zeros(n_structures, *x.shape[1:]).index_add_(0, idx_m, x)
+
+
+def first_atoms(n_atoms: torch.Tensor) -> torch.Tensor:
+    """Index of the first atom of each structure."""
+    return torch.cumsum(n_atoms, 0) - n_atoms
+
+
+def centroid(x: torch.Tensor, n_beads: int) -> torch.Tensor:
+    """
+    The mean over the beads of a ring polymer, whose batch holds the beads as
+    bead-major copies of the structures: positions or momenta of the centroid,
+    the rows of one bead. The identity at one bead.
+    """
+    return x.view(n_beads, -1, *x.shape[1:]).mean(0)
 
 
 def kinetic_energy(
@@ -31,7 +48,7 @@ def kinetic_energy(
 ) -> torch.Tensor:
     """Kinetic energy per structure ``(n_structures,)``, in eV."""
     per_atom = 0.5 * (momenta**2).sum(-1) / masses
-    return _per_structure(per_atom, idx_m, n_structures)
+    return per_structure(per_atom, idx_m, n_structures)
 
 
 def kinetic_tensor(
@@ -42,7 +59,7 @@ def kinetic_tensor(
     in eV; its trace is the kinetic energy.
     """
     per_atom = 0.5 * momenta[:, :, None] * momenta[:, None, :] / masses[:, None, None]
-    return _per_structure(per_atom, idx_m, n_structures)
+    return per_structure(per_atom, idx_m, n_structures)
 
 
 def temperature(
@@ -59,7 +76,7 @@ def temperature(
     """
     n_free = n_atoms.to(momenta.dtype)
     if fixed is not None:
-        n_free = n_free - _per_structure(fixed.to(momenta.dtype), idx_m, len(n_atoms))
+        n_free = n_free - per_structure(fixed.to(momenta.dtype), idx_m, len(n_atoms))
     energy = kinetic_energy(momenta, masses, idx_m, len(n_atoms))
     return 2.0 / (3.0 * n_free * units.kB) * energy
 
@@ -111,8 +128,8 @@ def remove_translation(
     The momenta without the center-of-mass motion of each structure: each atom
     gives up m_i P / M, which removes the least kinetic energy.
     """
-    total = _per_structure(momenta, idx_m, n_structures)
-    mass = _per_structure(masses, idx_m, n_structures)
+    total = per_structure(momenta, idx_m, n_structures)
+    mass = per_structure(masses, idx_m, n_structures)
     return momenta - masses[:, None] * (total / mass[:, None])[idx_m]
 
 
@@ -129,17 +146,17 @@ def remove_rotation(
     inertia tensor I, so linear molecules and single atoms keep their momenta
     along the axes they cannot rotate about; each atom gives up m_i w x r_i.
     """
-    mass = _per_structure(masses, idx_m, n_structures)
-    center = _per_structure(masses[:, None] * positions, idx_m, n_structures)
+    mass = per_structure(masses, idx_m, n_structures)
+    center = per_structure(masses[:, None] * positions, idx_m, n_structures)
     r = positions - (center / mass[:, None])[idx_m]
     eye = torch.eye(3, dtype=r.dtype, device=r.device)
-    inertia = _per_structure(
+    inertia = per_structure(
         masses[:, None, None]
         * ((r**2).sum(-1)[:, None, None] * eye - r[:, :, None] * r[:, None, :]),
         idx_m,
         n_structures,
     )
-    angular_momentum = _per_structure(
+    angular_momentum = per_structure(
         torch.linalg.cross(r, momenta), idx_m, n_structures
     )
     omega = (torch.linalg.pinv(inertia) @ angular_momentum[:, :, None])[..., 0]

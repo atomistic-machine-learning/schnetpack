@@ -7,6 +7,13 @@ step. Its own state (chain velocities, auxiliary momenta) lives in the batch
 under the keys it lists in ``keys``, so a run continues, and is saved, with
 the batch. Noise comes from the driver's generator.
 
+For a ring polymer (``n_beads`` > 1) a thermostat gets the momenta in normal
+modes, mode-major as the beads are bead-major, and the bath of the beads, at
+n_beads times the temperature: the centroid (mode 0) and the internal modes,
+whose free frequencies are the driver's ``omega``, are thermostatted
+separately (Ceriotti, Parrinello, Markland, Manolopoulos, J. Chem. Phys. 133,
+124104 (2010)).
+
 Units are the batch's: momenta in amu Angstrom per ASE time unit, masses in
 amu, energies in eV. Temperatures are given in K and time constants in fs.
 """
@@ -17,7 +24,12 @@ import torch
 from ase import units
 
 from schnetpack import properties
-from schnetpack.dynamics.md.observables import kinetic_energy, temperature
+from schnetpack.dynamics.md.observables import (
+    first_atoms,
+    kinetic_energy,
+    per_structure,
+    temperature,
+)
 
 __all__ = [
     "Thermostat",
@@ -58,7 +70,7 @@ class Thermostat:
     #: batch keys of the thermostat's state
     keys: tuple[str, ...] = ()
 
-    def __init__(self, temperature_bath: float, time_constant: float):
+    def __init__(self, temperature_bath: float, time_constant: float | None):
         """
         Args:
             temperature_bath: temperature of the bath, in K
@@ -90,10 +102,13 @@ class BerendsenThermostat(Thermostat):
     """
     Berendsen velocity rescaling: the temperature of each structure relaxes to
     the bath's with the time constant. It does not sample the canonical
-    ensemble; use it to equilibrate.
+    ensemble; use it to equilibrate. Classical runs only.
 
     Berendsen, Postma, van Gunsteren, DiNola, Haak, J. Chem. Phys. 81, 3684 (1984).
     """
+
+    def __init__(self, temperature_bath: float, time_constant: float):
+        super().__init__(temperature_bath, time_constant)
 
     def half_step(self, batch, md):
         momenta, masses = batch[properties.momenta], batch[properties.masses]
@@ -113,25 +128,86 @@ class BerendsenThermostat(Thermostat):
 
 class LangevinThermostat(Thermostat):
     """
-    Langevin thermostat: friction 1/tau and the matching noise on every
-    degree of freedom, applied exactly over each half step,
-    p <- c1 p + sqrt(m kB T (1 - c1^2)) xi with c1 = exp(-dt / (2 tau)).
+    Langevin thermostat: friction gamma and the matching noise on every degree
+    of freedom, applied exactly over each half step,
+    p <- c1 p + sqrt(m kB T (1 - c1^2)) xi with c1 = exp(-gamma dt / 2).
 
-    Bussi, Parrinello, Phys. Rev. E 75, 056707 (2007).
+    At one bead gamma = 1/tau (Bussi, Parrinello, Phys. Rev. E 75, 056707
+    (2007)). On a ring polymer the internal modes get gamma = 2 omega_k, their
+    optimal damping, and the centroid
+
+    - ``centroid='local'``: gamma = 1/tau, PILE-L;
+    - ``centroid='global'``: a stochastic velocity rescaling of each
+      structure's centroid with time constant tau, PILE-G (Bussi, Donadio,
+      Parrinello, J. Chem. Phys. 126, 014101 (2007));
+    - ``centroid=None``: no thermostat, TRPMD (Rossi, Ceriotti, Manolopoulos,
+      J. Chem. Phys. 140, 234116 (2014)), usually with ``damping`` < 1.
+
+    ``damping`` scales every gamma.
     """
+
+    def __init__(
+        self,
+        temperature_bath: float,
+        time_constant: float | None = None,
+        centroid: str | None = "local",
+        damping: float = 1.0,
+    ):
+        """
+        Args:
+            temperature_bath: temperature of the bath, in K
+            time_constant: coupling time of the centroid, in fs; unused with
+                ``centroid=None``
+            centroid: ``'local'``, ``'global'`` or None, see above
+            damping: factor on the friction of every mode
+        """
+        if centroid not in ("local", "global", None):
+            raise ValueError(
+                f"centroid must be 'local', 'global' or None, got {centroid!r}"
+            )
+        if centroid is not None and time_constant is None:
+            raise ValueError(f"centroid={centroid!r} needs a time_constant")
+        super().__init__(temperature_bath, time_constant)
+        self.centroid = centroid
+        self.damping = damping
 
     def half_step(self, batch, md):
         momenta, masses = batch[properties.momenta], batch[properties.masses]
-        c1 = np.exp(-0.5 * md.dt / self.tau)
+        n = md.n_beads
+        gamma = 2.0 * np.asarray(md.omega, dtype=np.float64)
+        gamma[0] = 1.0 / self.tau if self.centroid is not None else 0.0
+        c1 = np.exp(-0.5 * md.dt * gamma * self.damping)
         c2 = np.sqrt(1.0 - c1**2)
+        c1, c2 = (
+            torch.as_tensor(c, dtype=momenta.dtype, device=momenta.device)[
+                :, None, None
+            ]
+            for c in (c1, c2)
+        )
         noise = torch.randn(
             momenta.shape,
             generator=md.generator,
             dtype=momenta.dtype,
             device=momenta.device,
         )
-        factor = torch.sqrt(masses * self.kt)[:, None]
-        return {**batch, properties.momenta: c1 * momenta + factor * c2 * noise}
+        p, xi = momenta.view(n, -1, 3), noise.view(n, -1, 3)
+        factor = torch.sqrt(masses * self.kt * n).view(n, -1, 1)
+        new = c1 * p + factor * c2 * xi
+        if self.centroid == "global":
+            new[0] = self._rescale(p[0], xi[0], masses.view(n, -1)[0], c1[0], batch, md)
+        return {**batch, properties.momenta: new.view(momenta.shape)}
+
+    def _rescale(self, p, xi, masses, c1, batch, md):
+        """Stochastic velocity rescaling of each structure's centroid momenta."""
+        n_structures = len(batch[properties.n_atoms]) // md.n_beads
+        idx_m = batch[properties.idx_m][: len(p)]
+        twice_kinetic = per_structure((p**2).sum(-1) / masses, idx_m, n_structures)
+        factor = (1.0 - c1[0]) * self.kt * md.n_beads / twice_kinetic
+        first = xi[first_atoms(batch[properties.n_atoms][:n_structures]), 0]
+        noise = per_structure((xi**2).sum(-1), idx_m, n_structures)
+        alpha_sq = c1[0] + noise * factor + 2.0 * first * torch.sqrt(c1[0] * factor)
+        sign = torch.sign(first + torch.sqrt(c1[0] / factor))
+        return (torch.sqrt(alpha_sq) * sign)[idx_m, None] * p
 
 
 def nhc_chain(
@@ -198,8 +274,14 @@ class NHCThermostat(Thermostat):
     The chain masses follow from the time constant, Q = n_dof kB T tau^2 for
     the first and kB T tau^2 for the others.
 
+    On a ring polymer every internal mode has its own chain, of masses
+    kB T_n / omega_k^2, and the centroid has one per degree of freedom
+    (``centroid='local'``) or one per structure (``'global'``), at the
+    frequency 1 / (2 tau); ``massive`` is unused there.
+
     Tobias, Martyna, Klein, J. Phys. Chem. 97, 12959 (1993); Martyna, Tuckerman,
-    Tobias, Klein, Mol. Phys. 87, 1117 (1996).
+    Tobias, Klein, Mol. Phys. 87, 1117 (1996); Ceriotti, Parrinello, Markland,
+    Manolopoulos, J. Chem. Phys. 133, 124104 (2010).
     """
 
     keys = ("_nhc_velocities", "_nhc_forces")
@@ -210,6 +292,7 @@ class NHCThermostat(Thermostat):
         time_constant: float,
         chain_length: int = 3,
         massive: bool = False,
+        centroid: str = "local",
         multi_step: int = 2,
         integration_order: int = 3,
     ):
@@ -218,7 +301,10 @@ class NHCThermostat(Thermostat):
             temperature_bath: temperature of the bath, in K
             time_constant: coupling time, in fs
             chain_length: thermostats per chain
-            massive: one chain per degree of freedom instead of per structure
+            massive: one chain per degree of freedom instead of per structure,
+                at one bead
+            centroid: ``'local'`` or ``'global'``, the centroid's chains on a
+                ring polymer
             multi_step: substep sweeps per half step
             integration_order: order of the Yoshida-Suzuki scheme, 1, 3, 5 or 7
         """
@@ -228,52 +314,87 @@ class NHCThermostat(Thermostat):
                 f"integration_order must be one of {sorted(YOSHIDA_SUZUKI)}, "
                 f"got {integration_order}"
             )
+        if centroid not in ("local", "global"):
+            raise ValueError(f"centroid must be 'local' or 'global', got {centroid!r}")
         self.chain_length = chain_length
         self.massive = massive
+        self.centroid = centroid
         self.multi_step = multi_step
         self.integration_order = integration_order
 
-    def _degrees_of_freedom(self, batch) -> torch.Tensor:
-        """Degrees of freedom each chain is coupled to."""
+    def _chains(self, batch, md) -> tuple[torch.Tensor, torch.Tensor, float]:
+        """Degrees of freedom of each chain, the chain masses, and kB T."""
         positions = batch[properties.R]
-        if self.massive:
-            return positions.new_ones(positions.shape)
-        return 3.0 * batch[properties.n_atoms].to(positions.dtype)
+        dtype, device = positions.dtype, positions.device
+        if md.n_beads == 1:
+            kt = self.kt
+            if self.massive:
+                dof = positions.new_ones(positions.shape)
+            else:
+                dof = 3.0 * batch[properties.n_atoms].to(dtype)
+            masses = torch.full(
+                (*dof.shape, self.chain_length),
+                kt * self.tau**2,
+                dtype=dtype,
+                device=device,
+            )
+            masses[..., 0] = dof * kt * self.tau**2
+            return dof, masses, kt
+        n = md.n_beads
+        kt = self.kt * n
+        frequencies = np.array(md.omega, dtype=np.float64)
+        frequencies[0] = 0.5 / self.tau
+        q = torch.as_tensor(kt / frequencies**2, dtype=dtype, device=device)
+        dof = positions.new_ones(positions.shape)
+        masses = q.repeat_interleave(len(positions) // n)[:, None, None]
+        masses = masses.expand(*dof.shape, self.chain_length).clone()
+        if self.centroid == "global":
+            factor = self._centroid_dof(batch, md)
+            masses[: len(factor), :, 0] *= factor
+            dof[: len(factor)] *= factor
+        return dof, masses, kt
 
-    def _masses(self, dof: torch.Tensor) -> torch.Tensor:
-        q = self.kt * self.tau**2
-        masses = torch.full((*dof.shape, self.chain_length), q, dtype=dof.dtype)
-        masses = masses.to(dof.device)
-        masses[..., 0] = dof * q
-        return masses
+    @staticmethod
+    def _centroid_dof(batch, md) -> torch.Tensor:
+        """3 N of its structure for every centroid degree of freedom."""
+        n_atoms = batch[properties.n_atoms]
+        rows = len(batch[properties.R]) // md.n_beads
+        idx_m = batch[properties.idx_m][:rows]
+        return 3.0 * n_atoms[idx_m].to(batch[properties.R].dtype)[:, None]
 
     def init(self, batch, md):
         if all(key in batch for key in self.keys):
             return batch
-        dof = self._degrees_of_freedom(batch)
+        dof, _, _ = self._chains(batch, md)
         zeros = dof.new_zeros((*dof.shape, self.chain_length))
         return {**batch, self.keys[0]: zeros, self.keys[1]: zeros.clone()}
 
     def half_step(self, batch, md):
         momenta, masses = batch[properties.momenta], batch[properties.masses]
         idx_m = batch[properties.idx_m]
-        dof = self._degrees_of_freedom(batch)
-        if self.massive:
-            kinetic = momenta**2 / masses[:, None]
-        else:
+        dof, chain_masses, kt = self._chains(batch, md)
+        if md.n_beads == 1 and not self.massive:
             kinetic = 2.0 * kinetic_energy(momenta, masses, idx_m, len(dof))
+        else:
+            kinetic = momenta**2 / masses[:, None]
+        if md.n_beads > 1 and self.centroid == "global":
+            rows = len(momenta) // md.n_beads
+            n_structures = len(batch[properties.n_atoms]) // md.n_beads
+            total = per_structure(kinetic[:rows].sum(-1), idx_m[:rows], n_structures)
+            kinetic = kinetic.clone()
+            kinetic[:rows] = total[idx_m[:rows], None]
         weights = YOSHIDA_SUZUKI[self.integration_order]
         scaling, v, f = nhc_chain(
             batch[self.keys[0]],
             batch[self.keys[1]],
-            self._masses(dof),
+            chain_masses,
             kinetic,
-            dof * self.kt,
-            self.kt,
+            dof * kt,
+            kt,
             [md.dt * w / self.multi_step for w in weights],
             self.multi_step,
         )
-        if not self.massive:
+        if md.n_beads == 1 and not self.massive:
             scaling = scaling[idx_m, None]
         return {
             **batch,
@@ -350,7 +471,11 @@ class GLEThermostat(Thermostat):
 
     with c1 = exp(-A dt/2) and c2 c2^T = C - c1^T C c1, so (p, s) stays
     distributed with covariance m C for any A. Without a C in the file,
-    C = kB T.
+    C = kB T (kB T_n for a ring polymer).
+
+    A file with one matrix set thermostats every normal mode of a ring polymer
+    with it (PI-GLE); a file with one set per normal mode gives PIGLET
+    (Uhl, Marx, Ceriotti, J. Chem. Phys. 145, 054101 (2016)).
 
     Ceriotti, Bussi, Parrinello, J. Chem. Theory Comput. 6, 1170 (2010).
     """
@@ -368,44 +493,53 @@ class GLEThermostat(Thermostat):
                 stationary distribution for a free particle, covariance m C,
                 instead of zero
         """
-        super().__init__(temperature_bath, time_constant=0.0)
+        super().__init__(temperature_bath, time_constant=None)
         self.gle_file = gle_file
         self.free_particle_limit = free_particle_limit
 
     def _matrices(self, md) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """c1, c2 and C."""
+        """c1, c2 and sqrtm(C), each (n_sets, s + 1, s + 1)."""
         a, c = read_gle_file(self.gle_file)
-        if a.shape[0] > 1:
+        if a.shape[0] not in (1, md.n_beads):
             raise ValueError(
-                f"{self.gle_file} holds {a.shape[0]} matrix sets, one per normal "
-                "mode: a PIGLET file needs a ring polymer"
+                f"{self.gle_file} holds {a.shape[0]} matrix sets: one, or one per "
+                f"normal mode of the ring polymer ({md.n_beads} beads)"
             )
-        a = a[0]
-        c = np.eye(a.shape[0]) * self.kt if c is None else c[0]
-        c1 = scipy.linalg.expm(-0.5 * md.dt * a)
-        c2 = scipy.linalg.sqrtm(c - c1.T @ c @ c1).real
-        return c1, c2, c
+        if c is None:
+            c = np.eye(a.shape[-1])[None] * self.kt * md.n_beads
+        c = np.broadcast_to(c, a.shape)
+        c1 = np.stack([scipy.linalg.expm(-0.5 * md.dt * ak) for ak in a])
+        c2 = np.stack(
+            [scipy.linalg.sqrtm(ck - bk.T @ ck @ bk).real for ck, bk in zip(c, c1)]
+        )
+        root = np.stack([scipy.linalg.sqrtm(ck).real for ck in c])
+        return c1, c2, root
+
+    @staticmethod
+    def _apply(x: torch.Tensor, matrices: torch.Tensor, md) -> torch.Tensor:
+        """Rows of ``x`` times their mode's matrix."""
+        if len(matrices) == 1:
+            return x @ matrices[0]
+        rows = x.view(md.n_beads, -1, *x.shape[1:])
+        return (rows @ matrices[:, None]).view(x.shape)
 
     def init(self, batch, md):
-        c1, c2, c = self._matrices(md)
         momenta = batch[properties.momenta]
-        self._c1, self._c2 = (
+        c1, c2, root = (
             torch.as_tensor(x, dtype=momenta.dtype, device=momenta.device)
-            for x in (c1, c2)
+            for x in self._matrices(md)
         )
+        self._c1, self._c2 = c1, c2
         if self.keys[0] in batch:
             return batch
-        shape = (*momenta.shape, c1.shape[0])
+        shape = (*momenta.shape, c1.shape[-1])
         if not self.free_particle_limit:
             return {**batch, self.keys[0]: momenta.new_zeros(shape)}
-        root = torch.as_tensor(
-            scipy.linalg.sqrtm(c).real, dtype=momenta.dtype, device=momenta.device
-        )
         noise = torch.randn(
             shape, generator=md.generator, dtype=momenta.dtype, device=momenta.device
         )
         mass = torch.sqrt(batch[properties.masses])[:, None, None]
-        return {**batch, self.keys[0]: noise @ root * mass}
+        return {**batch, self.keys[0]: self._apply(noise, root, md) * mass}
 
     def half_step(self, batch, md):
         extended = batch[self.keys[0]]
@@ -418,7 +552,9 @@ class GLEThermostat(Thermostat):
         extended = extended.clone()
         extended[..., 0] = batch[properties.momenta]
         mass = torch.sqrt(batch[properties.masses])[:, None, None]
-        extended = extended @ self._c1 + (noise @ self._c2) * mass
+        extended = self._apply(extended, self._c1, md) + (
+            self._apply(noise, self._c2, md) * mass
+        )
         return {
             **batch,
             properties.momenta: extended[..., 0],

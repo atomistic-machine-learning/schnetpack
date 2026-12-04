@@ -8,6 +8,12 @@ structure, the keys of the thermostat and the generator state. A run continues
 where the batch left off, so ``run(batch, n)`` twice is one run of 2n steps,
 and ``torch.save(batch)`` is a checkpoint.
 
+With ``n_beads`` > 1 the driver runs ring-polymer molecular dynamics: the batch
+holds every structure ``n_beads`` times, bead-major (see :func:`ring_polymer`),
+the beads of an atom are joined by harmonic springs, and the drift is the exact
+free ring-polymer flow in normal modes (Ceriotti, Parrinello, Markland,
+Manolopoulos, J. Chem. Phys. 133, 124104 (2010)).
+
 Units are ASE's: Angstrom, eV, amu, and the ASE time unit Angstrom
 sqrt(amu/eV) = 10.18 fs for the momenta. Time steps and time constants are
 given in fs, temperatures in K.
@@ -16,6 +22,7 @@ given in fs, temperatures in K.
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+import numpy as np
 import torch
 from ase import units
 from ase.data import atomic_masses
@@ -26,10 +33,17 @@ from schnetpack.dynamics.base import Dynamics
 from schnetpack.dynamics.calculator import Calculator, ForceCalculator
 from schnetpack.dynamics.hooks import Hook
 from schnetpack.dynamics.md import observables
-from schnetpack.dynamics.md.thermostats import Thermostat
+from schnetpack.dynamics.md.thermostats import BerendsenThermostat, Thermostat
 from schnetpack.dynamics.structures import StructureProvider
 
-__all__ = ["MolecularDynamics", "maxwell_boltzmann", "RemoveCOMMotion"]
+__all__ = [
+    "MolecularDynamics",
+    "maxwell_boltzmann",
+    "ring_polymer",
+    "normal_modes",
+    "ring_polymer_frequencies",
+    "RemoveCOMMotion",
+]
 
 
 def _masses(batch: Mapping[str, Any]) -> torch.Tensor:
@@ -60,6 +74,11 @@ class MolecularDynamics(Dynamics):
     Stochastic thermostats draw from the driver's generator, seeded with
     ``seed``. Its state is written to the batch at the end of a run, and a run
     on a batch that carries one continues from it.
+
+    With ``n_beads`` > 1 the batch is a ring polymer (:func:`ring_polymer`):
+    the drift propagates the free ring polymer in normal modes, at the spring
+    frequency n_beads kB T / hbar of ``bead_temperature``, and the thermostat
+    gets the momenta in normal modes.
     """
 
     #: batch key of the number of steps each structure has run
@@ -72,6 +91,8 @@ class MolecularDynamics(Dynamics):
         calculator,
         time_step: float,
         thermostat: Thermostat | None = None,
+        n_beads: int = 1,
+        bead_temperature: float | None = None,
         outputs: Sequence[str] = (),
         hooks: Sequence[Hook] = (),
         structures: StructureProvider | None = None,
@@ -86,6 +107,9 @@ class MolecularDynamics(Dynamics):
                 bare callable batch -> outputs in eV and Angstrom
             time_step: time step, in fs
             thermostat: acts on the momenta around each step; None runs NVE
+            n_beads: beads of the ring polymer; 1 runs classical dynamics
+            bead_temperature: temperature that sets the ring polymer's springs,
+                in K; the thermostat's by default
             outputs: further model outputs written to the batch after every
                 step, in the model's units, e.g. for a trajectory
             hooks: run around every step, in order
@@ -104,10 +128,26 @@ class MolecularDynamics(Dynamics):
                 "MolecularDynamics needs a physical ForceCalculator; got a "
                 f"{getattr(calculator, 'kind', type(calculator).__name__)} force"
             )
+        if n_beads > 1 and isinstance(thermostat, BerendsenThermostat):
+            raise ValueError("BerendsenThermostat runs classical dynamics only")
+        if n_beads > 1 and bead_temperature is None:
+            if thermostat is None:
+                raise ValueError(
+                    "a ring polymer without a thermostat needs a bead_temperature"
+                )
+            bead_temperature = thermostat.temperature_bath
         calculator.cache_last = True
         super().__init__(calculator, structures=structures, prior=prior, hooks=hooks)
         self.time_step = time_step
         self.thermostat = thermostat
+        self.n_beads = n_beads
+        self.bead_temperature = bead_temperature
+        self.omega = (
+            ring_polymer_frequencies(n_beads, bead_temperature)
+            if n_beads > 1
+            else np.zeros(1)
+        )
+        self._normal_modes = torch.as_tensor(normal_modes(n_beads))
         self.outputs = tuple(outputs)
         self.seed = seed
         self.progress = progress
@@ -155,6 +195,7 @@ class MolecularDynamics(Dynamics):
         self.calculator.reset()
         batch = self.calculator.prepare(batch)
         positions = batch[properties.R]
+        self._check_beads(batch)
         batch = {
             properties.masses: _masses(batch),
             properties.momenta: torch.zeros_like(positions),
@@ -179,6 +220,39 @@ class MolecularDynamics(Dynamics):
         self.end_run(batch)
         return batch
 
+    def _check_beads(self, batch: Mapping[str, Any]) -> None:
+        """Raise unless ``batch`` holds the same structures in each bead."""
+        if self.n_beads == 1:
+            return
+        n_structures = len(batch[properties.n_atoms])
+        numbers = batch[properties.Z]
+        if (
+            n_structures % self.n_beads
+            or len(numbers) % self.n_beads
+            or not (
+                numbers.view(self.n_beads, -1) == numbers.view(self.n_beads, -1)[0]
+            ).all()
+        ):
+            raise ValueError(
+                f"a run with {self.n_beads} beads needs a ring polymer batch, the "
+                "structures repeated per bead: build it with ring_polymer(batch, "
+                f"{self.n_beads})"
+            )
+
+    def to_normal(self, x: torch.Tensor) -> torch.Tensor:
+        """Beads to normal modes of a bead-major tensor; the identity at one bead."""
+        if self.n_beads == 1:
+            return x
+        c = self._normal_modes.to(dtype=x.dtype, device=x.device)
+        return torch.mm(c, x.reshape(self.n_beads, -1)).view(x.shape)
+
+    def to_beads(self, x: torch.Tensor) -> torch.Tensor:
+        """Normal modes to beads, the inverse of :meth:`to_normal`."""
+        if self.n_beads == 1:
+            return x
+        c = self._normal_modes.to(dtype=x.dtype, device=x.device)
+        return torch.mm(c.T, x.reshape(self.n_beads, -1)).view(x.shape)
+
     def _start_generator(self, batch: Mapping[str, Any]) -> None:
         """A generator on the batch's device, at the batch's state if it has one."""
         device = batch[properties.R].device
@@ -193,15 +267,25 @@ class MolecularDynamics(Dynamics):
 
     def step(self, batch: dict[str, Any]) -> dict[str, Any]:
         """One step of every structure in ``batch``."""
-        if self.thermostat is not None:
-            batch = self._hold(self.thermostat.half_step(batch, self))
+        batch = self.thermostat_half_step(batch)
         batch = self.kick(batch)
         batch = self.drift(batch)
         batch = self.evaluate(batch)
         batch = self.kick(batch)
-        if self.thermostat is not None:
-            batch = self._hold(self.thermostat.half_step(batch, self))
+        batch = self.thermostat_half_step(batch)
         return {**batch, self.step_key: batch[self.step_key] + 1}
+
+    def thermostat_half_step(self, batch: dict[str, Any]) -> dict[str, Any]:
+        """The thermostat's half step, on the momenta in normal modes."""
+        if self.thermostat is None:
+            return batch
+        normal = {
+            **batch,
+            properties.momenta: self.to_normal(batch[properties.momenta]),
+        }
+        normal = self.thermostat.half_step(normal, self)
+        momenta = self.to_beads(normal[properties.momenta])
+        return self._hold({**normal, properties.momenta: momenta})
 
     def evaluate(self, batch: dict[str, Any]) -> dict[str, Any]:
         """
@@ -232,10 +316,35 @@ class MolecularDynamics(Dynamics):
         return {**batch, properties.momenta: momenta}
 
     def drift(self, batch: dict[str, Any]) -> dict[str, Any]:
-        """A step of the momenta on the positions, q <- q + dt p/m."""
+        """
+        A step of the momenta on the positions, q <- q + dt p/m; for a ring
+        polymer the exact flow of the free ring polymer, each normal mode a
+        harmonic oscillator of frequency omega_k and the centroid free.
+        """
         momenta, masses = batch[properties.momenta], batch[properties.masses]
-        positions = batch[properties.R] + self.dt * momenta / masses[:, None]
-        return {**batch, properties.R: positions}
+        if self.n_beads == 1:
+            positions = batch[properties.R] + self.dt * momenta / masses[:, None]
+            return {**batch, properties.R: positions}
+        n = self.n_beads
+        q = self.to_normal(batch[properties.R]).view(n, -1, 3)
+        p = self.to_normal(momenta).view(n, -1, 3)
+        m = masses.view(n, -1)[..., None]
+        wt = self.omega * self.dt
+        cos, sin = np.cos(wt), np.sin(wt)
+        sin_over_omega = np.concatenate([[self.dt], sin[1:] / self.omega[1:]])
+        cos, minus_omega_sin, sin_over_omega = (
+            torch.as_tensor(x, dtype=q.dtype, device=q.device)[:, None, None]
+            for x in (cos, -sin * self.omega, sin_over_omega)
+        )
+        p_new = cos * p + minus_omega_sin * q * m
+        q_new = sin_over_omega * p / m + cos * q
+        positions = self.to_beads(q_new.reshape(-1, 3))
+        momenta = self.to_beads(p_new.reshape(-1, 3))
+        fixed = batch.get(properties.fixed_atoms)
+        if fixed is not None:
+            positions = torch.where(fixed[:, None], batch[properties.R], positions)
+            momenta = momenta.masked_fill(fixed[:, None], 0.0)
+        return {**batch, properties.R: positions, properties.momenta: momenta}
 
     @staticmethod
     def _hold(batch: dict[str, Any]) -> dict[str, Any]:
@@ -245,6 +354,106 @@ class MolecularDynamics(Dynamics):
             return batch
         momenta = batch[properties.momenta].masked_fill(fixed[:, None], 0.0)
         return {**batch, properties.momenta: momenta}
+
+
+def normal_modes(n_beads: int) -> np.ndarray:
+    """
+    The orthogonal matrix C from beads to normal modes, x_normal = C x_beads,
+    in float64: row 0 the centroid mode (times sqrt(n_beads)), then cosine
+    and sine modes of increasing frequency.
+    """
+    c = np.zeros((n_beads, n_beads))
+    n = np.arange(1, n_beads + 1)
+    c[0, :] = 1.0
+    for k in range(1, n_beads // 2 + 1):
+        c[k, :] = np.sqrt(2) * np.cos(2 * np.pi * k * n / n_beads)
+    for k in range(n_beads // 2 + 1, n_beads):
+        c[k, :] = np.sqrt(2) * np.sin(2 * np.pi * k * n / n_beads)
+    if n_beads % 2 == 0:
+        c[n_beads // 2, :] = (-1) ** n
+    return c / np.sqrt(n_beads)
+
+
+def ring_polymer_frequencies(n_beads: int, temperature: float) -> np.ndarray:
+    """
+    Free ring-polymer frequencies of the normal modes, 2 omega_n sin(k pi / n)
+    with omega_n = n kB T / hbar, in 1 / ASE time unit, float64.
+    """
+    hbar = units._hbar * units.J * units.s
+    omega_n = n_beads * units.kB * temperature / hbar
+    return 2.0 * omega_n * np.sin(np.arange(n_beads) * np.pi / n_beads)
+
+
+#: keys :func:`ring_polymer` copies per atom, per structure and per pair
+_ATOM_KEYS = (
+    properties.Z,
+    properties.R,
+    properties.masses,
+    properties.momenta,
+    properties.fixed_atoms,
+    properties.R_reference,
+)
+_STRUCTURE_KEYS = (
+    properties.cell,
+    properties.pbc,
+    properties.n_atoms,
+    properties.idx,
+    properties.total_charge,
+    properties.spin_multiplicity,
+)
+_PAIR_KEYS = (properties.offsets,)
+_PAIR_INDEX_KEYS = (properties.idx_i, properties.idx_j)
+#: model outputs ring_polymer drops; the driver computes them
+_OUTPUT_KEYS = (properties.energy, properties.forces, properties.stress)
+
+
+def ring_polymer(batch: Mapping[str, Any], n_beads: int) -> dict[str, Any]:
+    """
+    The batch of a ring polymer of every structure in ``batch``: the structures
+    repeated ``n_beads`` times, bead-major, so ``x.view(n_beads, -1, ...)`` has
+    the beads along its first axis.
+
+    Per-atom keys (atomic numbers, positions, masses, momenta, fixed atoms)
+    and per-structure keys (cell, pbc, ``n_atoms``, charge, spin) are copied,
+    ``idx_m`` and the pair indices ``idx_i``/``idx_j`` are offset per bead, and
+    the energy, forces and stress are dropped. Any other key raises: remove
+    it, or copy it yourself.
+
+    Args:
+        batch: the structures, as from a data loader or ``atoms_to_batch``
+        n_beads: beads per atom
+
+    Returns:
+        The ring polymer, all beads at the positions of their structure.
+    """
+    unknown = set(batch) - {
+        *_ATOM_KEYS,
+        *_STRUCTURE_KEYS,
+        *_PAIR_KEYS,
+        *_PAIR_INDEX_KEYS,
+        *_OUTPUT_KEYS,
+        properties.idx_m,
+    }
+    if unknown:
+        raise ValueError(
+            f"ring_polymer does not know how to copy {sorted(unknown)} to the beads; "
+            "remove them from the batch"
+        )
+    n_atoms = len(batch[properties.Z])
+    n_structures = len(batch[properties.n_atoms])
+    beads = {}
+    for key, value in batch.items():
+        if key in _OUTPUT_KEYS:
+            continue
+        if key == properties.idx_m:
+            offsets = torch.arange(n_beads, device=value.device) * n_structures
+        elif key in _PAIR_INDEX_KEYS:
+            offsets = torch.arange(n_beads, device=value.device) * n_atoms
+        else:
+            beads[key] = torch.cat([value] * n_beads)
+            continue
+        beads[key] = (value[None] + offsets[:, None]).reshape(-1)
+    return beads
 
 
 def maxwell_boltzmann(
@@ -271,7 +480,9 @@ def maxwell_boltzmann(
         generator: generator to draw from; torch's default if None
 
     Returns:
-        A new batch; fixed atoms get zero momenta.
+        A new batch; fixed atoms get zero momenta. Each bead of a ring polymer
+        is drawn on its own: pass n_beads times the temperature, the beads'
+        temperature in equilibrium, to start its centroid at the temperature.
     """
     positions = batch[properties.R]
     idx_m, n_atoms = batch[properties.idx_m], batch[properties.n_atoms]
@@ -308,7 +519,8 @@ class RemoveCOMMotion(Hook):
     Remove the center-of-mass motion of every structure from the momenta,
     mass-weighted, every ``every_n_steps`` steps, and with ``remove_rotation``
     its rigid rotation too. Keeps a deterministic thermostat or NVE from
-    drifting.
+    drifting. On a ring polymer the motion of the centroid is removed, the same
+    momentum from every bead of an atom, so the internal modes stay as they are.
     """
 
     def __init__(self, every_n_steps: int = 100, remove_rotation: bool = False):
@@ -319,16 +531,24 @@ class RemoveCOMMotion(Hook):
         """
         self.every_n_steps = every_n_steps
         self.remove_rotation = remove_rotation
+        self.n_beads = 1
+
+    def start(self, dynamics, batch):
+        self.n_beads = getattr(dynamics, "n_beads", 1)
 
     def after_step(self, batch, step, n_steps):
         if step % self.every_n_steps:
             return batch
-        momenta, masses = batch[properties.momenta], batch[properties.masses]
-        idx_m = batch[properties.idx_m]
-        n_structures = len(batch[properties.n_atoms])
-        momenta = observables.remove_translation(momenta, masses, idx_m, n_structures)
+        n = self.n_beads
+        momenta = observables.centroid(batch[properties.momenta], n)
+        positions = observables.centroid(batch[properties.R], n)
+        masses = batch[properties.masses][: len(momenta)]
+        idx_m = batch[properties.idx_m][: len(momenta)]
+        n_structures = len(batch[properties.n_atoms]) // n
+        removed = observables.remove_translation(momenta, masses, idx_m, n_structures)
         if self.remove_rotation:
-            momenta = observables.remove_rotation(
-                batch[properties.R], momenta, masses, idx_m, n_structures
+            removed = observables.remove_rotation(
+                positions, removed, masses, idx_m, n_structures
             )
-        return {**batch, properties.momenta: momenta}
+        change = (removed - momenta).repeat(n, 1)
+        return {**batch, properties.momenta: batch[properties.momenta] + change}
