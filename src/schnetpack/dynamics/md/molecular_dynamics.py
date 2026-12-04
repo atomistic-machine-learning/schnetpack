@@ -33,6 +33,7 @@ from schnetpack.dynamics.base import Dynamics
 from schnetpack.dynamics.calculator import Calculator, ForceCalculator
 from schnetpack.dynamics.hooks import Hook
 from schnetpack.dynamics.md import observables
+from schnetpack.dynamics.md.barostats import Barostat
 from schnetpack.dynamics.md.thermostats import BerendsenThermostat, Thermostat
 from schnetpack.dynamics.structures import StructureProvider
 
@@ -75,6 +76,10 @@ class MolecularDynamics(Dynamics):
     ``seed``. Its state is written to the batch at the end of a run, and a run
     on a batch that carries one continues from it.
 
+    A ``barostat`` holds the pressure: it fills the slots of the step (before
+    the first kick, the kicks, the drift, after the second kick) and needs a
+    calculator with a ``stress_key``.
+
     With ``n_beads`` > 1 the batch is a ring polymer (:func:`ring_polymer`):
     the drift propagates the free ring polymer in normal modes, at the spring
     frequency n_beads kB T / hbar of ``bead_temperature``, and the thermostat
@@ -91,6 +96,7 @@ class MolecularDynamics(Dynamics):
         calculator,
         time_step: float,
         thermostat: Thermostat | None = None,
+        barostat: Barostat | None = None,
         n_beads: int = 1,
         bead_temperature: float | None = None,
         outputs: Sequence[str] = (),
@@ -107,6 +113,7 @@ class MolecularDynamics(Dynamics):
                 bare callable batch -> outputs in eV and Angstrom
             time_step: time step, in fs
             thermostat: acts on the momenta around each step; None runs NVE
+            barostat: holds the pressure; None keeps the cells
             n_beads: beads of the ring polymer; 1 runs classical dynamics
             bead_temperature: temperature that sets the ring polymer's springs,
                 in K; the thermostat's by default
@@ -128,6 +135,23 @@ class MolecularDynamics(Dynamics):
                 "MolecularDynamics needs a physical ForceCalculator; got a "
                 f"{getattr(calculator, 'kind', type(calculator).__name__)} force"
             )
+        if barostat is not None:
+            if calculator.stress_key is None:
+                raise ValueError("a barostat needs a calculator with a stress_key")
+            if thermostat is not None and barostat.thermostats:
+                raise ValueError(
+                    f"{type(barostat).__name__} thermostats the particles itself: "
+                    "run it without a thermostat"
+                )
+            if barostat.ring_polymer != (n_beads > 1):
+                raise ValueError(
+                    f"{type(barostat).__name__} runs "
+                    + (
+                        "ring polymers only"
+                        if barostat.ring_polymer
+                        else "one bead only"
+                    )
+                )
         if n_beads > 1 and isinstance(thermostat, BerendsenThermostat):
             raise ValueError("BerendsenThermostat runs classical dynamics only")
         if n_beads > 1 and bead_temperature is None:
@@ -140,6 +164,7 @@ class MolecularDynamics(Dynamics):
         super().__init__(calculator, structures=structures, prior=prior, hooks=hooks)
         self.time_step = time_step
         self.thermostat = thermostat
+        self.barostat = barostat
         self.n_beads = n_beads
         self.bead_temperature = bead_temperature
         self.omega = (
@@ -171,8 +196,9 @@ class MolecularDynamics(Dynamics):
             properties.stress,
             *self.outputs,
         }
-        if self.thermostat is not None:
-            keys.update(self.thermostat.keys)
+        for part in (self.thermostat, self.barostat):
+            if part is not None:
+                keys.update(part.keys)
         return keys
 
     def run(self, batch: Mapping[str, Any], n_steps: int) -> dict[str, Any]:
@@ -207,8 +233,11 @@ class MolecularDynamics(Dynamics):
             **batch,
         }
         self._start_generator(batch)
-        if self.thermostat is not None:
-            batch = self.thermostat.init(batch, self)
+        if self.barostat is not None and properties.fixed_atoms in batch:
+            raise ValueError("fixed atoms cannot be held under a barostat")
+        for part in (self.thermostat, self.barostat):
+            if part is not None:
+                batch = part.init(batch, self)
         batch = self._hold(self.evaluate(batch))
 
         self.start_run(batch)
@@ -267,11 +296,16 @@ class MolecularDynamics(Dynamics):
 
     def step(self, batch: dict[str, Any]) -> dict[str, Any]:
         """One step of every structure in ``batch``."""
+        barostat = self.barostat
         batch = self.thermostat_half_step(batch)
-        batch = self.kick(batch)
-        batch = self.drift(batch)
-        batch = self.evaluate(batch)
-        batch = self.kick(batch)
+        if barostat is None:
+            batch = self.drift(self.kick(batch))
+            batch = self.kick(self.evaluate(batch))
+        else:
+            batch = barostat.begin(batch, self)
+            batch = barostat.drift(barostat.kick(batch, self), self)
+            batch = barostat.kick(self.evaluate(batch), self)
+            batch = barostat.end(batch, self)
         batch = self.thermostat_half_step(batch)
         return {**batch, self.step_key: batch[self.step_key] + 1}
 
@@ -328,7 +362,23 @@ class MolecularDynamics(Dynamics):
         n = self.n_beads
         q = self.to_normal(batch[properties.R]).view(n, -1, 3)
         p = self.to_normal(momenta).view(n, -1, 3)
-        m = masses.view(n, -1)[..., None]
+        q_new, p_new = self.free_ring_polymer(q, p, masses.view(n, -1)[..., None])
+        positions = self.to_beads(q_new.reshape(-1, 3))
+        momenta = self.to_beads(p_new.reshape(-1, 3))
+        fixed = batch.get(properties.fixed_atoms)
+        if fixed is not None:
+            positions = torch.where(fixed[:, None], batch[properties.R], positions)
+            momenta = momenta.masked_fill(fixed[:, None], 0.0)
+        return {**batch, properties.R: positions, properties.momenta: momenta}
+
+    def free_ring_polymer(
+        self, q: torch.Tensor, p: torch.Tensor, m: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        A time step of the free ring polymer in normal modes, (n_beads, n, 3)
+        positions and momenta with masses (n_beads, n, 1): mode k rotates in
+        phase space at omega_k, the centroid moves freely.
+        """
         wt = self.omega * self.dt
         cos, sin = np.cos(wt), np.sin(wt)
         sin_over_omega = np.concatenate([[self.dt], sin[1:] / self.omega[1:]])
@@ -338,13 +388,7 @@ class MolecularDynamics(Dynamics):
         )
         p_new = cos * p + minus_omega_sin * q * m
         q_new = sin_over_omega * p / m + cos * q
-        positions = self.to_beads(q_new.reshape(-1, 3))
-        momenta = self.to_beads(p_new.reshape(-1, 3))
-        fixed = batch.get(properties.fixed_atoms)
-        if fixed is not None:
-            positions = torch.where(fixed[:, None], batch[properties.R], positions)
-            momenta = momenta.masked_fill(fixed[:, None], 0.0)
-        return {**batch, properties.R: positions, properties.momenta: momenta}
+        return q_new, p_new
 
     @staticmethod
     def _hold(batch: dict[str, Any]) -> dict[str, Any]:

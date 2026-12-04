@@ -18,7 +18,10 @@ from schnetpack.dynamics import (
     Hook,
     LangevinThermostat,
     MolecularDynamics,
+    NHCBarostatAnisotropic,
+    NHCBarostatIsotropic,
     NHCThermostat,
+    PILEBarostat,
     ring_polymer,
 )
 from schnetpack.interfaces.ase_interface import atoms_to_batch
@@ -82,6 +85,19 @@ def thermostat(spec: dict | None):
     raise NotImplementedError(cls)
 
 
+def barostat(spec: dict | None):
+    """The barostat of the port that matches an md barostat spec."""
+    if spec is None:
+        return None
+    spec = dict(spec)
+    cls = {
+        "NHCBarostatIsotropic": NHCBarostatIsotropic,
+        "NHCBarostatAnisotropic": NHCBarostatAnisotropic,
+        "PILEBarostat": PILEBarostat,
+    }[spec.pop("cls")]
+    return cls(**spec)
+
+
 class Recorder(Hook):
     """Records the state at the start and every ``every`` steps, shaped as md's."""
 
@@ -130,6 +146,7 @@ def run_port(case: dict, start: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
             calculator(case["system"]),
             case["integrator"]["time_step"],
             thermostat=thermostat(case["thermostat"]),
+            barostat=barostat(case["barostat"]),
             n_beads=case["n_beads"],
             bead_temperature=case["integrator"].get("temperature"),
             hooks=[recorder],
