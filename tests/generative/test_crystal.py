@@ -588,13 +588,3 @@ def test_at_t_one_the_crystal_is_the_sampling_start():
         fracs.mean(0), torch.full((3,), 0.5, dtype=torch.float64), atol=0.02, rtol=0
     )
     assert (fracs.var(0) - 1.0 / 12.0).abs().max() < 0.01
-
-
-def test_view_input_writes_the_cell_parameters_for_the_network():
-    from schnetpack.generative import ViewInput
-
-    batch, _ = batch_of(rotated(random_cells(2)), [2, 3])
-    batch = {k: v.float() if v.is_floating_point() else v for k, v in batch.items()}
-    out = ViewInput(CELL, "cell_y")(dict(batch))
-    torch.testing.assert_close(out["cell_y"], CELL.read(batch))
-    assert out["cell_y"].dtype == torch.float32

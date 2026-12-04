@@ -161,7 +161,6 @@ time.
     KeyView
     PeriodicPositions
     CellParameters
-    ViewInput
 
 .. autosummary::
     :toctree: generated
