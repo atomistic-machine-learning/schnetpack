@@ -1,0 +1,14 @@
+# a trained SchNetPack model: model_dir=<model folder or run folder of spk train>
+defaults:
+  - neighbor_list: matscipy
+
+_target_: schnetpack.dynamics.ForceCalculator
+model: ${model_dir}
+energy_unit: kcal/mol  # the units the model was trained in
+position_unit: Angstrom
+energy_key: energy
+force_key: forces
+stress_key: null  # the model's stress output, e.g. stress, for a barostat
+# one compiled graph of the model with its forces; CUDA graphs stay off while the
+# neighbor list synchronizes with the host on every step
+compile: true

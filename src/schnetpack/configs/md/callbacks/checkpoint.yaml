@@ -1,0 +1,5 @@
+# the full state, for restart=
+checkpoint:
+  _target_: schnetpack.dynamics.Checkpoint
+  path: ${out}/checkpoint.chk
+  every_n_steps: 10

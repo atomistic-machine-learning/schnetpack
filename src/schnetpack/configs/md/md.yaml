@@ -1,0 +1,29 @@
+# spk md model_dir=<model folder or run folder> system.molecule_file=<structures> out=<folder>:
+# molecular dynamics of the structures with the model, classical or ring polymer, writing
+# the trajectory, a checkpoint and TensorBoard logs to out. For example:
+#   spk md ... +dynamics/thermostat=langevin                                    NVT
+#   spk md ... calculator.stress_key=stress +dynamics/barostat=nhc_iso          NPT
+#   spk md ... dynamics/integrator=rpmd system.n_replicas=8 +dynamics/thermostat=pile_local
+#   spk md out=nvt2 load_config=nvt/.hydra/config.yaml restart=nvt/checkpoint.chk
+# Units: time in fs, temperature in K, pressure in bar; the state is in Angstrom, eV, amu.
+defaults:
+  - _self_
+  - calculator: spk
+  - system: system
+  - dynamics: base
+  - callbacks:
+      - checkpoint
+      - hdf5
+      - tensorboard
+
+model_dir: ???  # a model folder or a run folder of spk train; a folder of runs for spk_ensemble
+out: ???  # the folder of the run: trajectory, checkpoint, logs, and its config in .hydra/
+device: null  # default: cuda when available
+precision: 32  # 32 or 64: the dtype of the model and of the state
+seed: null  # default: drawn at random and written to out/.hydra/config.yaml
+restart: null  # a checkpoint (callbacks.checkpoint): continue its run, state and step count
+load_config: null  # the .hydra/config.yaml of an earlier run, under this command line's keys
+
+hydra:
+  run:
+    dir: ${out}

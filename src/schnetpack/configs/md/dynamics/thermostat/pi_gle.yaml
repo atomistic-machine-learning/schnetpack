@@ -1,0 +1,5 @@
+# PI+GLE: one GLE for every normal mode of a ring polymer, from a GLE4MD file
+_target_: schnetpack.dynamics.GLEThermostat
+temperature_bath: 300.0  # K
+gle_file: ???
+free_particle_limit: true

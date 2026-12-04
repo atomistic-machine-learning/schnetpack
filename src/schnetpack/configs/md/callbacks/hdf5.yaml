@@ -1,0 +1,9 @@
+# the trajectory, read with schnetpack.dynamics.HDF5Loader
+hdf5:
+  _target_: schnetpack.dynamics.TrajectoryWriter
+  path: ${out}/simulation.hdf5
+  every_n_steps: 1
+  properties: [energy]  # with dynamics.outputs for further model outputs
+  velocities: true
+  buffer_size: 100
+  precision: ${precision}

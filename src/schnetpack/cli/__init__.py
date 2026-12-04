@@ -1,17 +1,19 @@
 """
 The ``spk`` command: ``spk <command> key=value ...``, one module per command, each
-a Hydra app on its config in ``schnetpack/configs`` (``spkmd`` lives in
-:mod:`schnetpack.md.cli`):
+a Hydra app on its config in ``schnetpack/configs``:
 
 - ``spk train`` (:mod:`.train`): train a model; writes a run folder.
 - ``spk test`` (:mod:`.test`): test a run's best checkpoint again (``run_dir=``).
 - ``spk predict`` (:mod:`.predict`), ``spk sample`` (:mod:`.sample`),
   ``spk deploy`` (:mod:`.deploy`): use a trained model (``model_dir=``, a model folder
   or a run folder).
+- ``spk md`` (:mod:`.md`): molecular dynamics with a trained model; writes a run
+  folder.
 - ``spk evaluate`` (:mod:`.evaluate`), ``spk convert`` (:mod:`.convert`): tools for
   ASE dbs.
 
-Every command but ``train`` writes only its own results, no Hydra output folder.
+Every command but ``train`` and ``md`` writes only its own results, no Hydra output
+folder.
 Importing the package registers the config resolvers ``uuid``, ``petname`` and
 ``tmpdir``.
 """
@@ -29,7 +31,7 @@ OmegaConf.register_new_resolver("uuid", lambda x: str(uuid.uuid1()), use_cache=T
 OmegaConf.register_new_resolver("petname", lambda: petname.generate())
 OmegaConf.register_new_resolver("tmpdir", tempfile.mkdtemp, use_cache=True)
 
-COMMANDS = ("train", "test", "predict", "sample", "evaluate", "convert", "deploy")
+COMMANDS = ("train", "test", "predict", "sample", "md", "evaluate", "convert", "deploy")
 
 
 def main():

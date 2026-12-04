@@ -1,0 +1,9 @@
+defaults:
+  - integrator: md
+
+n_steps: 1000000
+thermostat: null  # +dynamics/thermostat=<name>
+barostat: null  # +dynamics/barostat=<name>, with a stress from the calculator
+progress: true
+outputs: []  # further model outputs written to the batch, e.g. [dipole_moment]
+simulation_hooks: []  # further hooks, as Hydra targets

@@ -8,23 +8,27 @@ import shutil
 import subprocess
 import sys
 
+import ase.io
+import h5py
 import hydra
 import numpy as np
 import pytest
 import pytorch_lightning as pl
 import torch
 import yaml
-from ase.build import molecule
+from ase.build import bulk, molecule
 from ase.db import connect
 from hydra import compose, initialize_config_dir
+from omegaconf import OmegaConf
 
 import schnetpack
-from schnetpack import load_hyperparameters
+from schnetpack import load_hyperparameters, properties
 from schnetpack.data import ASEAtomsData, AtomsLoader
 from schnetpack.transform import CastTo32, MatScipyNeighborList, SubtractCenterOfMass
 
 CONFIG_DIR = os.path.join(os.path.dirname(schnetpack.__file__), "configs")
-TEST_QM9 = os.path.join(os.path.dirname(__file__), "testdata", "test_qm9.db")
+TESTDATA = os.path.join(os.path.dirname(__file__), "testdata")
+TEST_QM9 = os.path.join(TESTDATA, "test_qm9.db")
 
 # a small GPFF: the positions variable of the run, trained for 2 epochs
 GENERATIVE = """\
@@ -162,7 +166,7 @@ def generative_run(tmp_path_factory):
 
 def test_spk_lists_its_commands(tmp_path):
     listing = spk(cwd=tmp_path).stdout
-    assert "train, test, predict, sample, evaluate, convert, deploy" in listing
+    assert "train, test, predict, sample, md, evaluate, convert, deploy" in listing
     assert spk("fit", cwd=tmp_path, check=False).returncode == 2
 
 
@@ -453,6 +457,104 @@ def test_spk_sample_adds_the_guidance_of_an_update(conditional_model, tmp_path):
     assert not np.allclose(guided, free, atol=1e-2)
     guidance = meta["sample"]["updates"]["positions"]["guidance"]
     assert guidance[0]["target_key"] == "gap_target"
+
+
+MD = ("device=cpu", "precision=64", "seed=5", "dynamics.progress=false")
+LJ = (
+    "calculator=lj",
+    "calculator.neighbor_list.cutoff=6.0",
+    "system.molecule_file=ar.xyz",
+)
+
+
+@pytest.fixture
+def argon(tmp_path):
+    """A folder with ar.xyz: 32 argon atoms in a periodic box, off their lattice."""
+    atoms = bulk("Ar", "fcc", a=5.26, cubic=True).repeat(2)
+    atoms.rattle(0.05, seed=0)
+    ase.io.write(tmp_path / "ar.xyz", atoms)
+    return tmp_path
+
+
+def md_run(cwd, out, *overrides):
+    """The final checkpoint of a spk md run in ``cwd/out``."""
+    spk("md", f"out={out}", *MD, *overrides, cwd=cwd)
+    return torch.load(cwd / out / "checkpoint.chk", weights_only=True)
+
+
+def test_spk_md_runs_a_model_folder_at_the_models_cutoff(tmp_path):
+    state = md_run(
+        tmp_path,
+        "nvt",
+        f"model_dir={os.path.join(TESTDATA, 'md_ethanol.model')}",
+        f"system.molecule_file={os.path.join(TESTDATA, 'md_ethanol.xyz')}",
+        "calculator.compile=false",
+        "+dynamics/thermostat=langevin",
+        "dynamics.n_steps=5",
+        "callbacks.tensorboard.every_n_steps=1",
+    )
+
+    assert state["_md_step"].tolist() == [5]
+    with h5py.File(tmp_path / "nvt" / "simulation.hdf5") as f:
+        assert f["molecules"].shape[:2] == (5, 1)
+    assert os.listdir(tmp_path / "nvt" / "logs")
+    assert OmegaConf.load(tmp_path / "nvt" / ".hydra" / "config.yaml").seed == 5
+
+
+RPMD = ("dynamics/integrator=rpmd", "system.n_replicas=2")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        (*RPMD, "+dynamics/thermostat=pile_local"),
+        ("+dynamics/barostat=nhc_iso",),
+        (*RPMD, "+dynamics/thermostat=pile_local", "+dynamics/barostat=pile_rpmd"),
+    ],
+    ids=["rpmd", "npt", "rpmd_npt"],
+)
+def test_spk_md_runs_ring_polymers_and_constant_pressure(argon, overrides):
+    n_beads = 2 if RPMD[0] in overrides else 1
+    npt = any("barostat" in override for override in overrides)
+
+    state = md_run(argon, "run", *LJ, "dynamics.n_steps=4", *overrides)
+
+    with h5py.File(argon / "run" / "simulation.hdf5") as f:
+        assert f["molecules"].shape[:2] == (4, n_beads)
+    cell = torch.tensor(ase.io.read(argon / "ar.xyz").cell[:])
+    assert bool((state[properties.cell] != cell).any()) == npt
+
+
+def test_spk_md_restarts_where_the_run_stopped(argon):
+    thermostat = "+dynamics/thermostat=langevin"
+    once = md_run(argon, "once", *LJ, thermostat, "dynamics.n_steps=6")
+    md_run(argon, "first", *LJ, thermostat, "dynamics.n_steps=3")
+
+    twice = md_run(
+        argon,
+        "second",
+        "load_config=first/.hydra/config.yaml",
+        "restart=first/checkpoint.chk",
+        "dynamics.n_steps=3",
+    )
+
+    for key in (properties.R, properties.momenta):
+        torch.testing.assert_close(twice[key], once[key], rtol=0, atol=0)
+
+
+def test_spk_md_refuses_a_group_written_without_its_path(argon):
+    result = spk(
+        "md",
+        "out=run",
+        *MD,
+        *LJ,
+        "+dynamic/thermostat=langevin",
+        cwd=argon,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "+dynamics/thermostat=langevin" in result.stderr
 
 
 def test_spk_evaluate_writes_one_entry_per_db_to_eval_json(tmp_path):

@@ -1,0 +1,5 @@
+# Langevin barostat of a ring polymer's centroid (isotropic); with a PILE thermostat
+_target_: schnetpack.dynamics.PILEBarostat
+target_pressure: 1000.0  # bar
+temperature_bath: 300.0  # K
+time_constant: 500.0  # fs

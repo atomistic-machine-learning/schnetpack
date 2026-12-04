@@ -19,6 +19,7 @@ from schnetpack.dynamics import (
     MolecularDynamics,
     NHCThermostat,
     RemoveCOMMotion,
+    TensorBoardLogger,
     WrapPositions,
     load_checkpoint,
     maxwell_boltzmann,
@@ -277,6 +278,36 @@ def test_remove_com_motion_hook():
         0, batch[properties.idx_m], removed[properties.momenta]
     )
     torch.testing.assert_close(total, torch.zeros_like(total))
+
+
+def test_tensorboard_logger_writes_at_the_step_count_of_the_batch(tmp_path):
+    from tensorboard.backend.event_processing.event_accumulator import (
+        EventAccumulator,
+    )
+
+    batch = methanol(2)
+    for n_steps in (4, 2):
+        logger = TensorBoardLogger(str(tmp_path), every_n_steps=2)
+        md = MolecularDynamics(calculator("methanol"), 0.5, hooks=[logger])
+        batch = md.run(batch, n_steps)
+
+    events = EventAccumulator(str(tmp_path))
+    events.Reload()
+    logged = {
+        name: events.Scalars(f"{name}/structure_01")
+        for name in ("temperature", "kinetic_energy", "potential_energy")
+    }
+    assert [entry.step for entry in logged["temperature"]] == [2, 4, 6]
+    expected = temperature(
+        batch[properties.momenta],
+        batch[properties.masses],
+        batch[properties.idx_m],
+        batch[properties.n_atoms],
+    )[1]
+    assert logged["temperature"][-1].value == pytest.approx(expected.item(), rel=1e-6)
+    assert logged["potential_energy"][-1].value == pytest.approx(
+        batch[properties.energy][1].item(), rel=1e-6
+    )
 
 
 @pytest.mark.parametrize("thermostat", ["langevin", "gle", "gle_non_normal"])

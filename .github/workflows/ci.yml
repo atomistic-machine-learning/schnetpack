@@ -99,7 +99,7 @@ jobs:
           /tmp/v/bin/pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
           /tmp/v/bin/pip install --no-cache-dir dist/*.whl
           /tmp/v/bin/spk --help
-          for c in train test predict sample evaluate convert deploy; do
+          for c in train test predict sample md evaluate convert deploy; do
             echo "--- spk $c ---"
             /tmp/v/bin/spk $c --help > /dev/null
           done

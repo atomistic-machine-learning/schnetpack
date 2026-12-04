@@ -1,0 +1,6 @@
+# velocity Verlet; system.n_replicas > 1 runs that many independent copies
+_target_: schnetpack.dynamics.MolecularDynamics
+time_step: 0.5  # fs
+thermostat: ${dynamics.thermostat}
+barostat: ${dynamics.barostat}
+n_beads: 1

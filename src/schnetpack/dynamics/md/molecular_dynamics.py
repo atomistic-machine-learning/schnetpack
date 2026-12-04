@@ -44,6 +44,7 @@ __all__ = [
     "normal_modes",
     "ring_polymer_frequencies",
     "RemoveCOMMotion",
+    "TensorBoardLogger",
 ]
 
 
@@ -596,3 +597,83 @@ class RemoveCOMMotion(Hook):
             )
         change = (removed - momenta).repeat(n, 1)
         return {**batch, properties.momenta: batch[properties.momenta] + change}
+
+
+class TensorBoardLogger(Hook):
+    """
+    Write the energies, temperature, pressure and volume of every structure to
+    TensorBoard every ``every_n_steps`` steps, at the step count of the batch: one
+    chart per quantity and structure. A ring polymer is logged by its centroid, and
+    its potential energy and stress by the mean over the beads.
+    """
+
+    QUANTITIES = ("energy", "temperature", "pressure", "volume")
+
+    def __init__(
+        self,
+        log_dir: str,
+        every_n_steps: int = 100,
+        quantities: Sequence[str] = ("energy", "temperature"),
+    ):
+        """
+        Args:
+            log_dir: folder of the TensorBoard event files
+            every_n_steps: steps between entries
+            quantities: any of ``energy`` (kinetic, potential and total, in eV),
+                ``temperature`` (K), ``pressure`` (bar, needs the stress) and
+                ``volume`` (Angstrom^3)
+        """
+        unknown = sorted(set(quantities) - set(self.QUANTITIES))
+        if unknown:
+            raise ValueError(f"unknown quantities {unknown}; known: {self.QUANTITIES}")
+        self.log_dir = log_dir
+        self.every_n_steps = every_n_steps
+        self.quantities = tuple(quantities)
+        self.writer = None
+
+    def start(self, dynamics, batch):
+        from torch.utils.tensorboard import SummaryWriter
+
+        self.n_beads = getattr(dynamics, "n_beads", 1)
+        self.step_key = dynamics.step_key
+        self.writer = SummaryWriter(self.log_dir)
+
+    def after_step(self, batch, step, n_steps):
+        if step % self.every_n_steps == 0:
+            self.log(batch)
+        return batch
+
+    def end(self, dynamics, batch):
+        self.writer.close()
+
+    def log(self, batch) -> None:
+        """Write the quantities of ``batch`` at its step count."""
+        n = self.n_beads
+        momenta = observables.centroid(batch[properties.momenta], n)
+        masses, idx_m, fixed = (
+            batch[key][: len(momenta)] if key in batch else None
+            for key in (properties.masses, properties.idx_m, properties.fixed_atoms)
+        )
+        n_atoms = batch[properties.n_atoms][: len(batch[properties.n_atoms]) // n]
+        values = {}
+        if "energy" in self.quantities:
+            kinetic = observables.kinetic_energy(momenta, masses, idx_m, len(n_atoms))
+            potential = batch[properties.energy].view(n, -1).mean(0)
+            values["kinetic_energy"] = kinetic
+            values["potential_energy"] = potential
+            values["total_energy"] = kinetic + potential
+        if "temperature" in self.quantities:
+            values["temperature"] = observables.temperature(
+                momenta, masses, idx_m, n_atoms, fixed
+            )
+        cell = batch[properties.cell].view(n, -1, 3, 3)[0]
+        if "pressure" in self.quantities:
+            stress = batch[properties.stress].view(n, -1, 3, 3).mean(0)
+            kinetic = observables.kinetic_tensor(momenta, masses, idx_m, len(n_atoms))
+            values["pressure"] = observables.pressure(stress, cell, kinetic) / units.bar
+        if "volume" in self.quantities:
+            values["volume"] = observables.volume(cell)
+        step = int(batch[self.step_key][0])
+        for name, value in values.items():
+            for m, v in enumerate(value.tolist()):
+                self.writer.add_scalar(f"{name}/structure_{m:02d}", v, step)

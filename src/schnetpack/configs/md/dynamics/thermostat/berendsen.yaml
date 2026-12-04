@@ -1,0 +1,4 @@
+# rescales the momenta toward the bath temperature; classical dynamics only
+_target_: schnetpack.dynamics.BerendsenThermostat
+temperature_bath: 300.0  # K
+time_constant: 100.0  # fs

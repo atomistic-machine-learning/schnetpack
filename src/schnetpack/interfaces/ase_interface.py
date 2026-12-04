@@ -53,6 +53,7 @@ __all__ = [
     "SpkEnsembleCalculator",
     "atoms_to_batch",
     "batch_to_atoms",
+    "AseModel",
 ]
 
 
@@ -256,6 +257,43 @@ def batch_to_atoms(inputs: dict[str, torch.Tensor]) -> list[Atoms]:
             atoms.set_momenta(momenta[atoms_slice])
         structures.append(atoms)
     return structures
+
+
+class AseModel(nn.Module):
+    """
+    An ASE calculator as a model on SchNetPack batches: the energy, forces and, with
+    ``stress=True``, the stress of every structure, in eV and Angstrom, from one
+    calculation per structure on the structures of :func:`batch_to_atoms`. For a
+    reference method such as ORCA as the model of a
+    :class:`~schnetpack.dynamics.ForceCalculator` built with ``enable_grad=False``.
+    """
+
+    def __init__(self, calculator: Calculator, stress: bool = False):
+        """
+        Args:
+            calculator: the ASE calculator, run on every structure
+            stress: also return the stress, for a barostat or a cell relaxation
+        """
+        super().__init__()
+        self.calculator = calculator
+        self.stress = stress
+
+    def forward(self, inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        energy, forces, stress = [], [], []
+        for atoms in batch_to_atoms(inputs):
+            atoms.calc = self.calculator
+            energy.append(atoms.get_potential_energy())
+            forces.append(atoms.get_forces())
+            if self.stress:
+                stress.append(atoms.get_stress(voigt=False))
+        like = inputs[properties.R]
+        outputs = {
+            properties.energy: torch.tensor(energy),
+            properties.forces: torch.from_numpy(np.concatenate(forces)),
+        }
+        if self.stress:
+            outputs[properties.stress] = torch.from_numpy(np.stack(stress))
+        return {key: value.to(like) for key, value in outputs.items()}
 
 
 class SpkCalculatorError(Exception):
