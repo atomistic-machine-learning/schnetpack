@@ -18,6 +18,9 @@ every generated variable along a time grid.
 - :class:`AncestralUpdate` takes the noising's own reverse transition given
   the denoiser x0, in one stage: the exact Gaussian posterior, or unmasking
   for masked atom types.
+- :class:`RedrawUpdate` places the denoiser's x0 at the next time with the
+  implied prior draw, a share of it drawn anew: noise for any interpolant,
+  flow matching included.
 
 Theory: ``docs_new/generation/generation.md`` (one variable) and
 ``docs_new/generation/new_variables.md`` (several).
@@ -41,7 +44,7 @@ from schnetpack.generative.noising import (
     MaskNoising,
     expand_t,
 )
-from schnetpack.generative.priors import MASK, noise_like
+from schnetpack.generative.priors import MASK, GaussianPrior, noise_like
 from schnetpack.generative.schedules import GaussianSchedule
 from schnetpack.generative.sde import SDE
 from schnetpack.generative.variables import Variable
@@ -53,6 +56,7 @@ __all__ = [
     "SDEUpdate",
     "ODEUpdate",
     "AncestralUpdate",
+    "RedrawUpdate",
     "gaussian_posterior",
 ]
 
@@ -476,6 +480,69 @@ class AncestralUpdate(Update):
         z = z.clone()
         z[reveal] = torch.multinomial(probs, 1).squeeze(-1).to(z.dtype)
         return z
+
+
+class RedrawUpdate(Update):
+    """
+    A noisy step on any interpolant: predict the clean value, then place it
+    at s with the prior draw the model implies, a share of it drawn anew,
+
+        x1_hat = (x_t - a_t x0_hat) / b_t,   x_s = a_s x0_hat + b_s x1',
+        rho = min(1, rate (b_t - b_s) / b_t).
+
+    With a :class:`~schnetpack.generative.priors.GaussianPrior`,
+    x1' = sqrt(1 - rho) x1_hat + sqrt(rho) z with z a fresh prior draw. With
+    any other prior a share rho of the rows is placed at s by the noising
+    from a fresh draw instead (periodic positions: the shortest way to a new
+    uniform point), the others keep x1_hat. rate = 0 adds no noise, and on
+    :class:`~schnetpack.generative.schedules.FlowMatching` it is the Euler
+    step of :class:`ODEUpdate`. Where rho reaches 1 the whole draw is
+    renewed: the clean value is predicted and noised afresh. Guidance is
+    added to x0_hat.
+    """
+
+    def __init__(self, variable: Variable, rate: float, **kwargs):
+        """
+        Args:
+            variable: the variable this update steps
+            rate: how fast the prior draw is renewed, per unit of log b
+
+        Remaining keyword arguments are those of :class:`Update`.
+        """
+        super().__init__(variable, **kwargs)
+        self.rate = rate
+
+    def check(self):
+        if not isinstance(self.variable.noising, Interpolant):
+            raise TypeError(
+                f"RedrawUpdate steps an interpolant; {self.variable.name!r} is "
+                f"noised by {type(self.variable.noising).__name__}"
+            )
+
+    def field(self, batch, outputs, t):
+        """x0_hat, guidance added."""
+        v = self.variable
+        x0 = v.parametrization.to_x0(
+            v.noising.schedule, self.head(outputs), v.read(batch), t
+        )
+        return self.guide(batch, x0)
+
+    def stage(self, stage, batch, outputs, t_stage, start, t, t_next, data):
+        noising, x = self.variable.noising, self.variable.read(batch)
+        x0 = self.field(batch, outputs, t)
+        a, b = noising.schedule.a(t), noising.schedule.b(t)
+        a_s, b_s = noising.schedule.a(t_next), noising.schedule.b(t_next)
+        x1 = (x - a * x0) / b
+        rho = torch.clamp(self.rate * (b - b_s) / b, max=1.0)
+        prior = noising.prior
+        if isinstance(prior, GaussianPrior):
+            z = prior.std * noise_like(prior, x, batch)
+            x_new = a_s * x0 + b_s * ((1.0 - rho).sqrt() * x1 + rho.sqrt() * z)
+        else:
+            fresh = noising.perturb(x0, t_next, batch)[0]
+            renew = torch.rand_like(x[:, :1]) < rho
+            x_new = torch.where(renew, fresh, a_s * x0 + b_s * x1)
+        return self.variable.write(batch, x_new), x_new
 
 
 def reaches(t: torch.Tensor | float, t_min: float) -> bool:

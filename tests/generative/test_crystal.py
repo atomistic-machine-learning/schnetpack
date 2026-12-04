@@ -28,10 +28,12 @@ from schnetpack.generative import (
     MaskedTypeWeight,
     MaskNoising,
     PeriodicGaussianInterpolant,
+    PeriodicInterpolant,
     PeriodicPositions,
     SNRWeight,
     UniformCellPrior,
     Variable,
+    VelocityParametrization,
     VPCosine,
 )
 from schnetpack.utils.cell import (
@@ -442,6 +444,54 @@ def test_centered_position_target_drops_each_structures_mean(sigma):
     torch.testing.assert_close(x1_centered, x1 - means[idx_m])
     # a structure of one atom has nothing left to predict
     torch.testing.assert_close(x1_centered[5], torch.zeros(3, dtype=torch.float64))
+
+
+def test_periodic_flow_needs_a_schedule_without_an_origin():
+    with pytest.raises(ValueError, match="no origin"):
+        PeriodicInterpolant(VE(sigma_min=0.01, sigma_max=10.0))
+
+
+def test_periodic_flow_moves_straight_to_a_draw_in_the_cell():
+    schedule = FlowMatching(t_max=1.0)
+    batch, _ = batch_of(random_cells(3), [5, 1, 8])
+    cells = atom_cells(batch)
+    noising = PeriodicInterpolant(schedule)
+    t = torch.full((14,), 0.3, dtype=torch.float64)
+    torch.manual_seed(0)
+    x_t, x0, x1, _ = noising.perturb(batch[properties.R], t, batch=batch)
+    d = x1 - x0
+    frac = to_frac(x_t, cells)
+    assert frac.min() >= 0 and frac.max() < 1
+    # x1 is the image of the draw next to x0
+    assert to_frac(d, cells).abs().max() <= 0.5 + 1e-9
+    torch.testing.assert_close(x_t, wrap(x0 + 0.3 * d, cells))
+    # a velocity head regresses the displacement
+    velocity = VelocityParametrization().target(schedule, x0, x1, t)
+    torch.testing.assert_close(velocity, d)
+    # at t = 1 the positions are the draw
+    torch.manual_seed(0)
+    x_end, _, x1_end, _ = noising.perturb(
+        batch[properties.R], torch.ones_like(t), batch=batch
+    )
+    torch.testing.assert_close(x1_end, x1)
+    torch.testing.assert_close(x_end, wrap(x1, cells))
+
+
+def test_centered_flow_target_drops_each_structures_mean():
+    batch, _ = batch_of(random_cells(3), [5, 1, 8])
+    idx_m = batch[properties.idx_m]
+    t = torch.full((14,), 0.4, dtype=torch.float64)
+    draws = []
+    for center_target in (False, True):
+        torch.manual_seed(0)
+        noising = PeriodicInterpolant(FlowMatching(), center_target=center_target)
+        x_t, x0, x1, _ = noising.perturb(batch[properties.R], t, batch=batch)
+        draws.append((x_t, x1 - x0))
+    (x_t, d), (x_t_centered, d_centered) = draws
+    torch.testing.assert_close(x_t_centered, x_t)
+    means = torch.stack([d[idx_m == m].mean(0) for m in range(3)])
+    torch.testing.assert_close(d_centered, d - means[idx_m])
+    torch.testing.assert_close(d_centered[5], torch.zeros(3, dtype=torch.float64))
 
 
 def test_uniform_cell_prior_fills_each_cell():

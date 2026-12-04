@@ -16,12 +16,13 @@ from schnetpack.generative import (
     Interpolant,
     Schedule,
     VELinear,
+    VPFlowMatching,
     expand_t,
 )
 
 
 def gaussian_schedules():
-    return [VP(), VE(2e-4, 1.0), VELinear()]
+    return [VP(), VE(2e-4, 1.0), VELinear(), VPFlowMatching()]
 
 
 def all_schedules():
@@ -192,6 +193,17 @@ def test_g2_equals_the_quotient_free_form(gaussian):
 def test_g2_is_non_negative(gaussian):
     t = interior_times(gaussian, n=9)
     assert (SDE(gaussian).g2(t) >= 0).all()
+
+
+def test_vp_flow_matching_keeps_the_ratio_of_the_straight_path_at_unit_norm():
+    t = torch.linspace(1e-3, 0.999, 50, dtype=torch.float64)
+    s, straight = VPFlowMatching(), FlowMatching()
+    torch.testing.assert_close(s.a(t) ** 2 + s.sigma(t) ** 2, torch.ones_like(t))
+    torch.testing.assert_close(s.a(t) / s.b(t), straight.a(t) / straight.b(t))
+    # the pull towards the prior's mean, (1 - a) / b: 1 on the straight path,
+    # vanishing with t here
+    torch.testing.assert_close((1 - straight.a(t)) / straight.b(t), torch.ones_like(t))
+    assert ((1 - s.a(t[:5])) / s.b(t[:5]) < 0.6 * t[:5] + 1e-12).all()
 
 
 def test_a_closed_form_log_derivative_survives_a_0_over_0_quotient():

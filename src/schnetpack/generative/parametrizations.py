@@ -61,9 +61,9 @@ class Parametrization(abc.ABC):
     velocity_needs_chart: bool = True
     """Whether :meth:`to_velocity` crosses the (f, g) chart.
 
-    False only for a head that predicts the velocity itself; an
-    :class:`~schnetpack.dynamics.sample.sampler.ODEUpdate` then steps it on
-    any interpolant.
+    False for a head that gives the velocity without the score, the velocity
+    itself or x0; an :class:`~schnetpack.dynamics.sample.sampler.ODEUpdate`
+    then steps it on any interpolant.
     """
 
     def validate(self, schedule: Schedule) -> None:  # noqa: B027 - optional hook
@@ -194,8 +194,19 @@ class EpsParametrization(Parametrization):
 class X0Parametrization(Parametrization):
     """The head predicts the clean sample x0 (denoiser convention). Any schedule."""
 
+    velocity_needs_chart = False  # x1_hat = (x_t - a x0_hat) / b on any interpolant
+
     def target(self, schedule, x0, x1, t):
         return x0
+
+    def to_velocity(self, schedule, output, x_t, t):
+        # Direct: v = a' x0_hat + b' x1_hat. Regular where a -> 0 (t = 1 of flow
+        # matching), where the chart's f and g^2 diverge; singular where b -> 0.
+        a = expand_t(schedule.a(t), x_t)
+        b = expand_t(schedule.b(t), x_t)
+        a_dot = expand_t(schedule.a_dot(t), x_t)
+        b_dot = expand_t(schedule.b_dot(t), x_t)
+        return a_dot * output + b_dot * (x_t - a * output) / b
 
     def to_score(self, schedule, output, x_t, t):
         # Tweedie: score = (a x0_hat - x) / sigma^2
@@ -233,6 +244,15 @@ class VelocityParametrization(Parametrization):
 
     def to_velocity(self, schedule, output, x_t, t):
         return output
+
+    def to_x0(self, schedule, output, x_t, t):
+        # Direct, on any interpolant: x_t = a x0 + b x1 and v = a' x0 + b' x1
+        # solved for x0. The route through the score needs a Gaussian schedule.
+        a = expand_t(schedule.a(t), x_t)
+        b = expand_t(schedule.b(t), x_t)
+        a_dot = expand_t(schedule.a_dot(t), x_t)
+        b_dot = expand_t(schedule.b_dot(t), x_t)
+        return (b_dot * x_t - b * output) / (a * b_dot - a_dot * b)
 
 
 class PseudoForceParametrization(Parametrization):

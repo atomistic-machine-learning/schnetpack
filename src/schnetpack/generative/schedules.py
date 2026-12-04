@@ -23,6 +23,7 @@ __all__ = [
     "VE",
     "VELinear",
     "VPCosine",
+    "VPFlowMatching",
 ]
 
 
@@ -353,3 +354,48 @@ class VPCosine(GaussianSchedule):
     def sigma_dot(self, t):
         # d/dt sqrt(1 - a^2) = -a a' / sigma
         return -self.a(t) * self.a_dot(t) / torch.clamp(self.sigma(t), min=1e-12)
+
+
+class VPFlowMatching(GaussianSchedule):
+    """
+    The straight path of :class:`FlowMatching` scaled to a^2 + sigma^2 = 1,
+
+        a = (1 - t) / n,   sigma = t / n,   n = sqrt((1 - t)^2 + t^2),
+
+    with sigma_max = 1. a / sigma = (1 - t) / t is that of flow matching, so a
+    loss weight a^2 / sigma^2 is the same on both, but the variable keeps the
+    data's spread instead of shrinking towards the prior's mean (by up to
+    1 / sqrt(2) at t = 1/2 on the straight path). A head that predicts the
+    clean value as a correction of x_t, such as the strain of
+    :class:`~schnetpack.model.CellDeformation`, has the target
+    (x_t - x0) / b = x1 - ((1 - a) / b) x0: (1 - a) / b is 1 at every t on the
+    straight path and goes to 0 with t here.
+    """
+
+    def __init__(self, t_min: float = 1e-3, t_max: float = 1.0):
+        """
+        Args:
+            t_min: smallest usable time; sigma -> 0 as t -> 0
+            t_max: largest usable time; a(1) = 0
+        """
+        super().__init__(sigma_max=1.0, t_min=t_min, t_max=t_max)
+
+    @staticmethod
+    def norm(t: torch.Tensor) -> torch.Tensor:
+        return torch.sqrt((1.0 - t) ** 2 + t**2)
+
+    def a(self, t):
+        return (1.0 - t) / self.norm(t)
+
+    def a_dot(self, t):
+        return -t / self.norm(t) ** 3
+
+    def log_a_dot(self, t):
+        # infinite at t = 1, where a = 0
+        return -t / ((1.0 - t) * self.norm(t) ** 2)
+
+    def sigma(self, t):
+        return t / self.norm(t)
+
+    def sigma_dot(self, t):
+        return (1.0 - t) / self.norm(t) ** 3
