@@ -43,8 +43,13 @@ log = logging.getLogger(__name__)
 
 #: the units of the files written here
 UNITS = {"length": "Angstrom", "energy": "eV", "time": "fs"}
-#: Angstrom, eV and fs per unit of SchNetPack 2's files (nm, kJ/mol, ps)
-_V2_UNITS = {"length": 10.0, "energy": units.kJ / units.mol, "time": 1000.0}
+#: Angstrom, eV and fs per unit of SchNetPack 2's files: nm, kJ/mol, and the time unit
+#: these make with amu, nm sqrt(amu mol/kJ), which is 1 ps to 1.3e-10
+_V2_UNITS = {
+    "length": 10.0,
+    "energy": units.kJ / units.mol,
+    "time": 10.0 / np.sqrt(units.kJ / units.mol) / units.fs,
+}
 
 
 class TrajectoryWriter(Hook):

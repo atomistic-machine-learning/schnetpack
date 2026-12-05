@@ -133,7 +133,7 @@ def test_a_schnetpack_2_file_loads_in_angstrom_ev_and_fs():
     )
 
     # entry k holds the state after k + 1 steps; frames 1 and 2 are steps 20 and 40
-    assert data.time_step == pytest.approx(case["integrator"]["time_step"])
+    assert data.time_step == pytest.approx(case["integrator"]["time_step"], rel=1e-12)
     np.testing.assert_allclose(
         data.get_positions()[[19, 39]], frames["positions"][1:3, 0], atol=1e-6
     )
