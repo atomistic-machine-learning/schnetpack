@@ -375,10 +375,19 @@ class ForceCalculator(Calculator):
                 f"a {self.kind} force model must return {required}; "
                 f"got {sorted(outputs)}"
             )
-        return {
+        outputs = {
             key: value * self.output_units[key] if key in self.output_units else value
             for key, value in outputs.items()
         }
+        # a model's CastTo64 postprocessor returns float64 even on a float32 batch:
+        # the force and stress go back to the dtype of the positions the driver
+        # integrates; the energy keeps the model's precision (the AddOffsets mean
+        # of a large molecule, about -1.8e4 eV for aspirin, needs float64)
+        dtype = batch[properties.R].dtype
+        for key in (self.force_key, self.stress_key):
+            if key in outputs:
+                outputs[key] = outputs[key].to(dtype)
+        return outputs
 
 
 class FieldCalculator(Calculator):

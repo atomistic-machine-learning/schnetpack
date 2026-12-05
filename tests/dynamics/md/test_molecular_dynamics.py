@@ -28,6 +28,7 @@ from schnetpack.dynamics import (
     temperature,
 )
 from schnetpack.interfaces.ase_interface import atoms_to_batch
+from schnetpack.transform import CastTo64
 from tests.dynamics.md.reference_cases import calculator, start_batch
 from tests.md.reference_runs import (
     REFERENCE_DIR,
@@ -390,3 +391,29 @@ def test_masses_default_to_the_elements():
     np.testing.assert_allclose(
         final[properties.masses].numpy(), molecule("H2O").get_masses()
     )
+
+
+class CastsTo64(torch.nn.Module):
+    """The springs of methanol behind a CastTo64 postprocessor, as spk train saves
+    models: float64 outputs whatever the inputs."""
+
+    def __init__(self):
+        super().__init__()
+        self.springs = HarmonicPairs(
+            structures("methanol")[0].positions, SPRING_CONSTANT
+        )
+        self.cast = CastTo64()
+
+    def forward(self, inputs):
+        return self.cast(self.springs(inputs))
+
+
+def test_a_float32_run_stays_float32_behind_a_model_that_casts_to_float64():
+    calc = ForceCalculator(CastsTo64(), dtype=torch.float32)
+    md = MolecularDynamics(calc, 0.5, thermostat=LangevinThermostat(T, 20.0), seed=0)
+
+    final = md.run(methanol(2), 10)
+
+    assert final[properties.R].dtype == torch.float32
+    assert final[properties.momenta].dtype == torch.float32
+    assert final[properties.energy].dtype == torch.float64
