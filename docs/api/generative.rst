@@ -133,6 +133,13 @@ Time samplers
 
 Where along the path training draws its times.
 
+The density of the times weights the noise levels against each other.
+:class:`UniformTimes`, :class:`NormalTimes` and :class:`LogNormalTimes` are fixed before
+training. :class:`AdaptiveTimes` holds a density over bins of the noise axis
+ln(b / a), which the :class:`~schnetpack.lightning.AdaptTimes` callback sets from the
+validation loss after every validation pass (``callbacks=adapt_times``); without the
+callback it is uniform on that axis.
+
 .. autosummary::
     :toctree: generated
     :nosignatures:
@@ -142,6 +149,7 @@ Where along the path training draws its times.
     UniformTimes
     NormalTimes
     LogNormalTimes
+    AdaptiveTimes
 
 
 Variables and views

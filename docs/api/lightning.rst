@@ -36,3 +36,6 @@ Callbacks
     ModelCheckpoint
     PredictionWriter
     ExponentialMovingAverage
+    LossPerTime
+    AdaptTimes
+    SampleValidity
