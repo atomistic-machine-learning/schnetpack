@@ -173,7 +173,8 @@ class MolecularDynamics(Dynamics):
             if n_beads > 1
             else np.zeros(1)
         )
-        self._normal_modes = torch.as_tensor(normal_modes(n_beads))
+        self._normal_modes = normal_modes(n_beads)
+        self._constants: dict[tuple, torch.Tensor] = {}
         self.outputs = tuple(outputs)
         self.seed = seed
         self.progress = progress
@@ -219,6 +220,7 @@ class MolecularDynamics(Dynamics):
         """
         if n_steps < 0:
             raise ValueError(f"n_steps must be non-negative, got {n_steps}")
+        self._constants.clear()
         self.calculator.reset()
         batch = self.calculator.prepare(batch)
         positions = batch[properties.R]
@@ -273,15 +275,30 @@ class MolecularDynamics(Dynamics):
         """Beads to normal modes of a bead-major tensor; the identity at one bead."""
         if self.n_beads == 1:
             return x
-        c = self._normal_modes.to(dtype=x.dtype, device=x.device)
+        c = self.constant("normal_modes", self._normal_modes, x)
         return torch.mm(c, x.reshape(self.n_beads, -1)).view(x.shape)
 
     def to_beads(self, x: torch.Tensor) -> torch.Tensor:
         """Normal modes to beads, the inverse of :meth:`to_normal`."""
         if self.n_beads == 1:
             return x
-        c = self._normal_modes.to(dtype=x.dtype, device=x.device)
+        c = self.constant("normal_modes", self._normal_modes, x)
         return torch.mm(c.T, x.reshape(self.n_beads, -1)).view(x.shape)
+
+    def constant(
+        self, name: str, value: np.ndarray, like: torch.Tensor
+    ) -> torch.Tensor:
+        """
+        ``value`` in the dtype and on the device of ``like``, converted once per run
+        and kept under ``name``: on a GPU, copying even a few numbers from the host
+        every step costs more than the step's own arithmetic.
+        """
+        key = (name, like.dtype, like.device)
+        if key not in self._constants:
+            self._constants[key] = torch.as_tensor(
+                value, dtype=like.dtype, device=like.device
+            )
+        return self._constants[key]
 
     def _start_generator(self, batch: Mapping[str, Any]) -> None:
         """A generator on the batch's device, at the batch's state if it has one."""
@@ -383,9 +400,9 @@ class MolecularDynamics(Dynamics):
         wt = self.omega * self.dt
         cos, sin = np.cos(wt), np.sin(wt)
         sin_over_omega = np.concatenate([[self.dt], sin[1:] / self.omega[1:]])
-        cos, minus_omega_sin, sin_over_omega = (
-            torch.as_tensor(x, dtype=q.dtype, device=q.device)[:, None, None]
-            for x in (cos, -sin * self.omega, sin_over_omega)
+        coefficients = np.stack([cos, -sin * self.omega, sin_over_omega])
+        cos, minus_omega_sin, sin_over_omega = self.constant(
+            "free_ring_polymer", coefficients[:, :, None, None], q
         )
         p_new = cos * p + minus_omega_sin * q * m
         q_new = sin_over_omega * p / m + cos * q

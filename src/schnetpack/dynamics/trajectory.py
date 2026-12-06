@@ -152,7 +152,9 @@ class TrajectoryWriter(Hook):
     def _add(self, batch: Mapping[str, Any]) -> None:
         if self.file is None:
             self._open(batch)
-        elif not torch.equal(batch[properties.Z], self.atom_types):
+        elif batch[properties.Z] is not self.atom_types and not torch.equal(
+            batch[properties.Z], self.atom_types
+        ):
             raise ValueError(
                 "the atom types changed during the run; a trajectory file holds one "
                 "set of structures"

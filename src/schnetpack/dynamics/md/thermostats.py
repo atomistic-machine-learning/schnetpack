@@ -178,12 +178,7 @@ class LangevinThermostat(Thermostat):
         gamma[0] = 1.0 / self.tau if self.centroid is not None else 0.0
         c1 = np.exp(-0.5 * md.dt * gamma * self.damping)
         c2 = np.sqrt(1.0 - c1**2)
-        c1, c2 = (
-            torch.as_tensor(c, dtype=momenta.dtype, device=momenta.device)[
-                :, None, None
-            ]
-            for c in (c1, c2)
-        )
+        c1, c2 = md.constant("langevin", np.stack([c1, c2])[:, :, None, None], momenta)
         noise = torch.randn(
             momenta.shape,
             generator=md.generator,
@@ -344,7 +339,7 @@ class NHCThermostat(Thermostat):
         kt = self.kt * n
         frequencies = np.array(md.omega, dtype=np.float64)
         frequencies[0] = 0.5 / self.tau
-        q = torch.as_tensor(kt / frequencies**2, dtype=dtype, device=device)
+        q = md.constant("nhc_masses", kt / frequencies**2, positions)
         dof = positions.new_ones(positions.shape)
         masses = q.repeat_interleave(len(positions) // n)[:, None, None]
         masses = masses.expand(*dof.shape, self.chain_length).clone()
