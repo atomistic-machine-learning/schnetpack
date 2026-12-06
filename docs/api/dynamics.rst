@@ -60,6 +60,7 @@ diffusion, and the grids its steps land on.
     TimeGrid
     UniformGrid
     KarrasGrid
+    ListGrid
 
 
 Molecular dynamics

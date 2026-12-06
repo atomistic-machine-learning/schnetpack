@@ -124,8 +124,9 @@ def main(config: DictConfig):
 def build_sampler(model, generative: dict, sample, dataset, device):
     """spk sample's sampler: the variables of a ``generative:`` block, the updates,
     grid and structure transforms of the ``sample:`` settings, and the compositions
-    of ``dataset``. A conditional model runs with the settings' condition, and
-    without one (NaN) for the conditions they leave out.
+    of ``dataset``. ``sample.grids``, if given, holds one grid per variable in place
+    of the shared ``sample.grid``. A conditional model runs with the settings'
+    condition, and without one (NaN) for the conditions they leave out.
 
     Args:
         model: the trained model, on ``device``
@@ -161,6 +162,10 @@ def build_sampler(model, generative: dict, sample, dataset, device):
     condition = {key: float("nan") for key in condition_keys}
     condition.update(sample.condition or {})
 
+    grid = hydra.utils.instantiate(sample.grid)
+    if sample.get("grids") is not None:
+        grid = hydra.utils.instantiate(sample.grids, _convert_="all")
+
     def write_condition(batch):
         n_structures = batch[properties.n_atoms].shape[0]
         for key, value in condition.items():
@@ -177,7 +182,7 @@ def build_sampler(model, generative: dict, sample, dataset, device):
         ),
         updates=updates,
         start=[variables[name] for name in sample.updates],
-        grid=hydra.utils.instantiate(sample.grid),
+        grid=grid,
         structures=DatasetStructures(
             dataset,
             transforms=[

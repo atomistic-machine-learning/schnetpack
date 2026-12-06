@@ -704,6 +704,8 @@ class _ValidationLossBins:
                 )
             self.variables.append((v, output.loss_weight))
         self.axis = axis
+        self.who = who
+        self.shared_keys = (diffuse.time_key, diffuse.structure_time_key)
         # per output and bin: loss, rows, label^2, then label x and x^2 (weighted)
         # times 1, d and d^2 (label x d^2 is not needed), and x^2
         self._sums: torch.Tensor | None = None
@@ -717,6 +719,11 @@ class _ValidationLossBins:
         self._sums = torch.zeros(shape, dtype=torch.float64, device=device)
 
     def add(self, pred: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]):
+        if not any(key in batch for key in self.shared_keys):
+            raise ValueError(
+                f"{self.who}: the Diffuse drew one time per variable; the loss is "
+                "binned along one shared time"
+            )
         for j, (v, _) in enumerate(self.variables):
             label = batch[v.label_key]
             n = label.shape[0]

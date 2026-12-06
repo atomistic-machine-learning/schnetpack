@@ -32,6 +32,7 @@ from typing import Any
 
 import torch
 
+from schnetpack import properties
 from schnetpack.dynamics.base import Dynamics
 from schnetpack.dynamics.calculator import FieldCalculator
 from schnetpack.dynamics.guidance import Guidance, guidance_terms, weighted_sum
@@ -551,6 +552,11 @@ def reaches(t: torch.Tensor | float, t_min: float) -> bool:
     return t <= t_min or math.isclose(t, t_min, rel_tol=1e-5)
 
 
+def stage_time(node: float, t: torch.Tensor, t_next: torch.Tensor) -> torch.Tensor:
+    """The time at the fraction ``node`` of the step from t to t_next."""
+    return t if node == 0.0 else t_next if node == 1.0 else t + node * (t_next - t)
+
+
 def check_updates(
     updates: Sequence[Update], variables: Sequence[Variable]
 ) -> tuple[float, ...]:
@@ -594,7 +600,9 @@ def check_updates(
 
 class Sampler(Dynamics):
     """
-    Steps several variables along one time grid, one update each.
+    Steps several variables along a time grid, one update each. The grid is
+    shared, or every variable has its own: the same number of steps at
+    different times.
 
     A step from t to t_next: for every stage, one model call at the stage
     time on the current stage point, then each update that has this stage
@@ -604,8 +612,14 @@ class Sampler(Dynamics):
     variable's view. An update that has run out of stages sits at its value
     at t_next for the later model calls.
 
-    Hooks run between steps; the batch they see carries the grid time per
-    atom and per structure, as the model saw it.
+    The model reads the time of every variable per atom under the variable's
+    ``atom_time_key``, and that of a variable with one row per structure also
+    per structure under its ``time_key``. While all variables are at one
+    time, the batch carries it under the calculator's shared keys as well;
+    it has no shared time once the grids differ.
+
+    Hooks run between steps; the batch they see carries the grid times as
+    the model saw them.
     """
 
     def __init__(
@@ -613,7 +627,7 @@ class Sampler(Dynamics):
         calculator: FieldCalculator,
         updates: Sequence[Update],
         start: Sequence[Variable],
-        grid: TimeGrid | None = None,
+        grid: TimeGrid | Mapping[str, TimeGrid] | None = None,
         structures: StructureProvider | None = None,
         hooks: Sequence = (),
     ):
@@ -625,10 +639,15 @@ class Sampler(Dynamics):
                 values are written
             start: the variables in the order their priors are drawn by
                 :meth:`sample`
-            grid: where to place the steps (default: uniform from the
+            grid: where to place the steps: one grid for all variables, or
+                one per variable by its name (default: uniform from the
                 smallest t_max to the largest t_min of the schedules)
             structures: source of the structures :meth:`sample` starts from
             hooks: run around every step, in order
+
+        Raises:
+            ValueError: if a mapping of grids leaves out a variable or names
+                one that is not in ``start``.
         """
         if not isinstance(calculator, FieldCalculator):
             raise TypeError(
@@ -640,22 +659,36 @@ class Sampler(Dynamics):
             raise ValueError("Sampler needs at least one update")
         self.nodes = check_updates(self.updates, self.start)
         self.n_stages = len(self.nodes)
+        names = [v.name for v in self.start]
         if grid is None:
             schedules = [v.noising.schedule for v in self.start]
             grid = UniformGrid(
                 min(s.t_max for s in schedules), max(s.t_min for s in schedules)
             )
+        if isinstance(grid, Mapping):
+            missing = [name for name in names if name not in grid]
+            unknown = [name for name in grid if name not in names]
+            if missing or unknown:
+                raise ValueError(
+                    f"every variable needs exactly one grid; without one: "
+                    f"{missing}, not among the variables: {unknown}"
+                )
+            grids = {name: grid[name] for name in names}
+        else:
+            grids = dict.fromkeys(names, grid)
         for v in self.start:
+            t_end = grids[v.name].t_end
             if isinstance(v.noising, MaskNoising) and not reaches(
-                grid.t_end, v.noising.schedule.t_min
+                t_end, v.noising.schedule.t_min
             ):
                 raise ValueError(
-                    f"the grid ends at t = {grid.t_end}, above the t_min "
+                    f"the grid ends at t = {t_end}, above the t_min "
                     f"{v.noising.schedule.t_min} of {v.name!r}: some of its "
                     "atoms would stay masked"
                 )
         super().__init__(calculator, structures=structures, hooks=hooks)
-        self.grid = grid
+        self.grid = grid  # as given: one grid, or one per variable by its name
+        self.grids = grids  # the grid of every variable, by its name
 
     def _start_from(self, batch: dict[str, Any]) -> dict[str, Any]:
         """
@@ -667,61 +700,123 @@ class Sampler(Dynamics):
             batch = v.write(batch, v.noising.sampling_prior().draw(batch))
         return batch
 
-    def run(self, batch: Mapping[str, Any], n_steps: int) -> dict[str, Any]:
+    def _with_times(
+        self, batch: Mapping[str, Any], t: torch.Tensor | Mapping[str, torch.Tensor]
+    ) -> dict[str, Any]:
         """
-        Move the structures in ``batch`` along the grid.
+        A copy of ``batch`` with the time of every variable, as the model
+        reads it.
 
         Args:
-            batch: structures with every variable at the grid's t_start
+            batch: structures with ``idx_m`` and ``n_atoms``
+            t: one time for all variables (0-dim), also written under the
+                calculator's shared keys; or the time of each variable by its
+                name, which removes the shared keys
+        """
+        if isinstance(t, Mapping):
+            shared = (self.calculator.time_key, self.calculator.structure_time_key)
+            batch = {key: x for key, x in batch.items() if key not in shared}
+        else:
+            batch = self.calculator.with_time(batch, t)
+            t = dict.fromkeys(self.grids, t)
+        n_atoms = batch[properties.idx_m].shape[0]
+        n_structures = batch[properties.n_atoms].shape[0]
+        for v in self.start:
+            batch[v.atom_time_key] = t[v.name].expand(n_atoms)
+            if v.per == "structure":
+                batch[v.time_key] = t[v.name].expand(n_structures)
+        return batch
+
+    def run(self, batch: Mapping[str, Any], n_steps: int) -> dict[str, Any]:
+        """
+        Move the structures in ``batch`` along the grid of every variable.
+
+        Args:
+            batch: structures with every variable at its grid's t_start
             n_steps: number of steps
 
         Returns:
             The final batch.
+
+        Raises:
+            ValueError: if the grids differ in their number of times.
         """
         self.calculator.reset()
         batch = self.calculator.prepare(batch)
         states = [v.read(batch) for v in self.start]
         dtype = next((x.dtype for x in states if x.is_floating_point()), None)
         device = states[0].device
-        ts = self.grid(n_steps, dtype=dtype, device=device)
-        n_steps = ts.shape[0] - 1
+        # a grid shared by several variables is built once
+        built = {
+            id(grid): grid(n_steps, dtype=dtype, device=device)
+            for grid in self.grids.values()
+        }
+        ts = {name: built[id(grid)] for name, grid in self.grids.items()}
+        first = next(iter(ts.values()))
+        lengths = {name: t.shape[0] for name, t in ts.items()}
+        if len(set(lengths.values())) != 1:
+            raise ValueError(f"the grids differ in their number of times: {lengths}")
+        n_steps = first.shape[0] - 1
+        shared = all(t is first or torch.equal(t, first) for t in ts.values())
 
-        batch = self.calculator.with_time(batch, ts[0])
+        def at(i):
+            return first[i] if shared else {name: t[i] for name, t in ts.items()}
+
+        batch = self._with_times(batch, at(0))
         self.start_run(batch)
         for i in range(n_steps):
             batch = self.before_step(batch, i, n_steps)
-            batch = self.step(batch, ts[i], ts[i + 1])
-            batch = self.calculator.with_time(batch, ts[i + 1])
+            batch = self.step(batch, at(i), at(i + 1))
+            batch = self._with_times(batch, at(i + 1))
             batch = self.after_step(batch, i + 1, n_steps)
         self.end_run(batch)
         return batch
 
     def step(
-        self, batch: Mapping[str, Any], t: torch.Tensor, t_next: torch.Tensor
+        self,
+        batch: Mapping[str, Any],
+        t: torch.Tensor | Mapping[str, torch.Tensor],
+        t_next: torch.Tensor | Mapping[str, torch.Tensor],
     ) -> dict[str, Any]:
         """
         Advance every variable from t to t_next.
 
         Args:
             batch: every variable at t
-            t: current time (0-dim)
-            t_next: time at the end of the step (0-dim)
+            t: current time (0-dim), or that of each variable by its name
+            t_next: time at the end of the step (0-dim), or that of each
+                variable by its name
 
         Returns:
             The batch with every variable at t_next.
         """
+        shared = not isinstance(t, Mapping) and not isinstance(t_next, Mapping)
+        if not isinstance(t, Mapping):
+            t = dict.fromkeys(self.grids, t)
+        if not isinstance(t_next, Mapping):
+            t_next = dict.fromkeys(self.grids, t_next)
         start = batch_stage = dict(batch)
         data = [[] for _ in self.updates]
         for stage, node in enumerate(self.nodes):
-            t_stage = (
-                t if node == 0.0 else t_next if node == 1.0 else t + node * (t_next - t)
+            t_stage = {
+                name: stage_time(node, t[name], t_next[name]) for name in self.grids
+            }
+            batch_stage = self._with_times(
+                batch_stage, next(iter(t_stage.values())) if shared else t_stage
             )
-            batch_stage = self.calculator.with_time(batch_stage, t_stage)
             outputs = self.calculator(batch_stage)
             for u, d in zip(self.updates, data):
                 if stage < u.n_stages:
+                    name = u.variable.name
                     batch_stage, data_stage = u.stage(
-                        stage, batch_stage, outputs, t_stage, start, t, t_next, d
+                        stage,
+                        batch_stage,
+                        outputs,
+                        t_stage[name],
+                        start,
+                        t[name],
+                        t_next[name],
+                        d,
                     )
                     d.append(data_stage)
         batch = start

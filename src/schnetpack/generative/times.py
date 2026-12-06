@@ -10,6 +10,7 @@ schedule's sigma(t). Details: ``docs_new/training.md``.
 
 import abc
 import math
+from collections.abc import Sequence
 
 import torch
 
@@ -21,6 +22,8 @@ __all__ = [
     "NormalTimes",
     "LogNormalTimes",
     "AdaptiveTimes",
+    "IndependentTimes",
+    "PathTimes",
 ]
 
 
@@ -35,7 +38,10 @@ class TimeSampler(abc.ABC):
             device: device to draw on
 
         Returns:
-            Times of shape (n,), within the process's [t_min, t_max].
+            Times of shape (n,), within the process's [t_min, t_max]: one time
+            shared by all variables. A sampler of one time per variable
+            (:class:`IndependentTimes`, :class:`PathTimes`) returns
+            (n, n_variables).
         """
         raise NotImplementedError
 
@@ -308,3 +314,50 @@ class AdaptiveTimes(TimeSampler):
         """
         r = torch.rand(n, device=device, dtype=torch.float64)
         return self._times((torch.randperm(n, device=r.device) + r) / n)
+
+
+class IndependentTimes(TimeSampler):
+    """
+    One time per variable, each drawn from its own sampler, independently:
+    column k of the result comes from the k-th sampler, for the k-th variable
+    of :class:`~schnetpack.generative.transforms.Diffuse`. A model trained on
+    them has seen every combination of noise levels, so it can be sampled with
+    a time grid per variable.
+    """
+
+    def __init__(self, samplers: Sequence[TimeSampler]):
+        """
+        Args:
+            samplers: one sampler of a shared time per variable, in the order
+                of the variables
+        """
+        self.samplers = list(samplers)
+
+    def __call__(self, n, device=None):
+        return torch.stack([sampler(n, device) for sampler in self.samplers], dim=1)
+
+
+class PathTimes(TimeSampler):
+    """
+    One time per variable from one draw per structure: column k is the drawn
+    time times ``factors[k]``, at most 1. On schedules with sigma = sigma_max t
+    (:class:`~schnetpack.generative.VELinear`) the noise levels of the
+    variables keep fixed ratios until one reaches its largest, so the variables
+    are trained on one path through their noise levels.
+
+    TODO: a path couples the noise levels sigma of the variables. A sampler
+    that matches their signal-to-noise ratios instead, which also accounts for
+    the scale of each variable's data, may replace this class.
+    """
+
+    def __init__(self, sampler: TimeSampler, factors: Sequence[float]):
+        """
+        Args:
+            sampler: draws the time that is scaled
+            factors: one factor per variable, in the order of the variables
+        """
+        self.sampler, self.factors = sampler, list(factors)
+
+    def __call__(self, n, device=None):
+        t = self.sampler(n, device)
+        return (t[:, None] * t.new_tensor(self.factors)).clamp(max=1.0)

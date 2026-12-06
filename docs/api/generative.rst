@@ -140,6 +140,11 @@ ln(b / a), which the :class:`~schnetpack.lightning.AdaptTimes` callback sets fro
 validation loss after every validation pass (``callbacks=adapt_times``); without the
 callback it is uniform on that axis.
 
+A sampler may also draw one time per variable: :class:`IndependentTimes` draws them
+independently, :class:`PathTimes` scales one drawn time per variable. The network then
+reads each variable's time under its own key, and sampling takes one time grid per
+variable (``sample.grids``).
+
 .. autosummary::
     :toctree: generated
     :nosignatures:
@@ -150,6 +155,8 @@ callback it is uniform on that axis.
     NormalTimes
     LogNormalTimes
     AdaptiveTimes
+    IndependentTimes
+    PathTimes
 
 
 Variables and views

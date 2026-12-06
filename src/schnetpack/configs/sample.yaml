@@ -36,6 +36,7 @@ sample:
     _target_: schnetpack.dynamics.KarrasGrid
     t_min: 1e-3
     rho: 7.0
+  grids: null  # one grid per variable, by its key, in place of the shared grid
   # on every batch of compositions; all pairs suit models whose cutoff spans the
   # molecule
   structure_transforms:

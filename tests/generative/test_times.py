@@ -11,9 +11,11 @@ from schnetpack.generative import (
     Diffuse,
     FlowMatching,
     GaussianInterpolant,
+    IndependentTimes,
     Interpolant,
     LogNormalTimes,
     NormalTimes,
+    PathTimes,
     PseudoForceParametrization,
     UniformTimes,
     Variable,
@@ -281,3 +283,27 @@ def test_diffuse_accepts_a_time_sampler(ve):
         times.append(out["t"][0])
 
     assert float(torch.stack(times).mean()) == pytest.approx(0.4, abs=0.02)
+
+
+# --- one time per variable ----------------------------------------------- #
+
+
+def test_independent_times_draw_one_column_per_sampler(ve):
+    sampler = IndependentTimes([UniformTimes(ve, t_max=0.1), UniformTimes(ve)])
+    torch.manual_seed(0)
+    t = sampler(10_000)
+    assert t.shape == (10_000, 2)
+    assert float(t[:, 0].max()) <= 0.1 < float(t[:, 1].max())
+    # independent draws: no correlation between the columns
+    assert abs(float(torch.corrcoef(t.T)[0, 1])) < 0.05
+
+
+def test_path_times_keep_the_ratio_of_the_noise_levels():
+    process = GaussianInterpolant(VELinear(sigma_max=30.0))
+    sampler = PathTimes(UniformTimes(process), factors=[1.0, 3.0])
+    torch.manual_seed(0)
+    t = sampler(10_000)
+    assert t.shape == (10_000, 2)
+    below = t[:, 0] < 1.0 / 3.0
+    assert torch.allclose(t[below, 1], 3.0 * t[below, 0])
+    assert bool((t[~below, 1] == 1.0).all())

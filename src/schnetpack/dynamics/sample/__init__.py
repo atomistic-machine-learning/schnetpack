@@ -8,7 +8,7 @@ Sampling a generative model: the reverse process, solved step by step.
 - :mod:`~schnetpack.dynamics.sample.integrators`: the step rules
   :class:`Euler` and :class:`Heun` of the SDE and ODE updates.
 - :mod:`~schnetpack.dynamics.sample.grids`: where the steps land in time,
-  and the time range they cover.
+  and the time range they cover; one grid for all variables or one each.
 
 GPFF's time-free direct denoising lives with the time-free family:
 :class:`~schnetpack.dynamics.optimize.DirectDenoising`.

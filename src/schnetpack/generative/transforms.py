@@ -28,17 +28,23 @@ __all__ = ["Diffuse", "DropCondition"]
 @register
 class Diffuse(Transform):
     """
-    Noise every variable of a structure at one shared time, in order.
+    Noise every variable of a structure, in order, at one shared time or at
+    one time per variable.
 
     Runs per structure before collation, or on a collated batch (one with
     ``idx_m``, e.g. the padded batches of
     :class:`~schnetpack.lightning.AtomsDataModule` with ``cache``, where rows
-    marked as padding get weight 0). One time is drawn per structure and
-    each variable is noised at it, reading x0 through its view and writing
-    x_t back; each variable sees the structure the ones before it left. Writes
-    for every variable its x_t (into the structure), its label and its loss
-    weight, and once ``time_key`` per atom and ``structure_time_key`` per
-    structure. The molecule index and the
+    marked as padding get weight 0). The ``t_sampler`` draws per structure
+    either one time, at which every variable is noised, or one time per
+    variable (a column each, e.g. :class:`~schnetpack.generative.times.IndependentTimes`):
+    a model trained that way can be sampled with a time grid per variable.
+    Each variable is noised reading x0 through its view and writing x_t back;
+    each sees the structure the ones before it left. Writes for every variable
+    its x_t (into the structure), its label, its loss weight and its time
+    (:attr:`~schnetpack.generative.variables.Variable.atom_time_key` per atom,
+    and :attr:`~schnetpack.generative.variables.Variable.time_key` per row),
+    and for a shared time once ``time_key`` per atom and ``structure_time_key``
+    per structure. The molecule index and the
     atomic numbers are handed to the coupling of a per-atom variable as
     ``groups``, so a re-pairing stays within one element.
 
@@ -69,11 +75,13 @@ class Diffuse(Transform):
         Args:
             variables: the variables, in the order they are noised
             t_sampler: draws times, mapping (n, device) -> (n,), e.g. a
-                :class:`~schnetpack.generative.times.LogNormalTimes`
-                (default: uniform on the range every variable's schedule
-                covers)
-            time_key: key for the time per atom, for conditioning
-            structure_time_key: key for the time per structure; None to skip
+                :class:`~schnetpack.generative.times.LogNormalTimes`, or
+                -> (n, n_variables) for one time per variable, in the order of
+                ``variables`` (default: one time, uniform on the range every
+                variable's schedule covers)
+            time_key: key for a shared time per atom, for conditioning
+            structure_time_key: key for a shared time per structure; None to
+                skip
             keep_clean: also keep each variable's x0 under its
                 :attr:`~schnetpack.generative.variables.Variable.clean_key`
             group_keys: batch entries labelling which rows a re-pairing
@@ -110,7 +118,8 @@ class Diffuse(Transform):
         )
 
     def sample_t(self, n: int, device: torch.device | None = None) -> torch.Tensor:
-        """Times for n structures: the ``t_sampler``, or uniform on the shared range."""
+        """Times for n structures, (n,) or (n, n_variables): the ``t_sampler``,
+        or one time, uniform on the shared range."""
         if self.t_sampler is not None:
             return self.t_sampler(n, device)
         return self.t_min + (self.t_max - self.t_min) * torch.rand(n, device=device)
@@ -126,22 +135,29 @@ class Diffuse(Transform):
 
     def forward(self, inputs):
         # One structure (the data pipeline) or a collated batch (idx_m present),
-        # e.g. the padded batches of data held on the GPU: one time per structure,
+        # e.g. the padded batches of data held on the GPU: times per structure,
         # spread to the rows through idx_m, and padding rows weighted 0.
         idx_m = inputs.get(properties.idx_m)
         first = self.variables[0].read(inputs)
         n_structures = 1 if idx_m is None else inputs[properties.n_atoms].shape[0]
         t = self.sample_t(n_structures, first.device)
+        shared = t.dim() == 1
+        if not shared and t.shape[1] != len(self.variables):
+            raise ValueError(
+                f"the time sampler drew {t.shape[1]} times per structure for "
+                f"{len(self.variables)} variables"
+            )
+        times = [t if shared else t[:, k] for k in range(len(self.variables))]
         floating = None
-        for v in self.variables:
+        for v, t_v in zip(self.variables, times):
             x0 = v.read(inputs)
             dtype = x0.dtype if x0.is_floating_point() else t.dtype
             if floating is None and x0.is_floating_point():
                 floating = dtype
             if idx_m is None:
-                t_rows = t.to(dtype).repeat(x0.shape[0])
+                t_rows = t_v.to(dtype).repeat(x0.shape[0])
             else:
-                t_rows = (t[idx_m] if v.per == "atom" else t).to(dtype)
+                t_rows = (t_v[idx_m] if v.per == "atom" else t_v).to(dtype)
             # the batch goes to the prior, which may read the layout: running
             # per structure there is no idx_m, and the whole leading axis is
             # the one structure
@@ -166,16 +182,30 @@ class Diffuse(Transform):
             if self.keep_clean:
                 inputs[v.clean_key] = x0
 
-        t = t.to(floating or t.dtype)
+        # the times: per atom for the network, per row for each variable
         if idx_m is not None:
-            inputs[self.time_key] = t[idx_m]
+            n_atoms = idx_m.shape[0]
         elif properties.Z in inputs:
-            inputs[self.time_key] = t.repeat(inputs[properties.Z].shape[0])
-        elif any(v.per == "atom" for v in self.variables):
-            atom_rows = next(v for v in self.variables if v.per == "atom")
-            inputs[self.time_key] = t.repeat(atom_rows.read(inputs).shape[0])
-        if self.structure_time_key is not None:
-            inputs[self.structure_time_key] = t
+            n_atoms = inputs[properties.Z].shape[0]
+        else:
+            atom_rows = [v for v in self.variables if v.per == "atom"]
+            n_atoms = atom_rows[0].read(inputs).shape[0] if atom_rows else None
+
+        def per_atom(t_v):
+            return t_v[idx_m] if idx_m is not None else t_v.repeat(n_atoms)
+
+        t = t.to(floating or t.dtype)
+        for v, t_v in zip(self.variables, times):
+            t_v = t_v.to(t.dtype)
+            if n_atoms is not None:
+                inputs[v.atom_time_key] = per_atom(t_v)
+            if v.per == "structure":
+                inputs[v.time_key] = t_v
+        if shared:
+            if n_atoms is not None:
+                inputs[self.time_key] = per_atom(t)
+            if self.structure_time_key is not None:
+                inputs[self.structure_time_key] = t
         return inputs
 
 

@@ -147,9 +147,11 @@ def test_variable_keys_follow_its_name_and_rows():
         "label_positions",
         "weight_positions",
         "clean_positions",
-        properties.t,
+        "t_positions",
     )
-    assert cell_like().time_key == "t_structure"
+    cell = cell_like()
+    assert cell.time_key == f"t_structure_{cell.name}"
+    assert cell.atom_time_key == f"t_{cell.name}"
 
 
 def test_variable_refuses_an_unknown_row_layout():

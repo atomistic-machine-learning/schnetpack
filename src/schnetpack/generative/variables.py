@@ -1,6 +1,6 @@
 """
 Generated variables: positions, and later atom types and a cell, each with
-its own noising, head and loss, all sharing one time.
+its own noising, head, loss and time (one shared by all, or one each).
 
 - :class:`Variable`: one generated quantity, shared by training and
   sampling: where it lives in the structure (its
@@ -90,6 +90,11 @@ class Variable:
             raise ValueError(
                 f"{self.name}: per must be 'atom' or 'structure', got {self.per!r}"
             )
+        if self.name == "structure":
+            raise ValueError(
+                "a variable cannot be named 'structure': its time per atom would "
+                f"have the key of the shared time per structure, {STRUCTURE_TIME_KEY!r}"
+            )
         schedule = getattr(self.noising, "schedule", None)
         if schedule is not None:
             self.parametrization.validate(schedule)
@@ -108,9 +113,17 @@ class Variable:
             )
 
     @property
+    def atom_time_key(self) -> str:
+        """Batch key of this variable's time with one entry per atom: what a
+        network reads, also for a variable with one row per structure."""
+        return f"{properties.t}_{self.name}"
+
+    @property
     def time_key(self) -> str:
-        """Batch key of the time with one entry per row of this variable."""
-        return properties.t if self.per == "atom" else STRUCTURE_TIME_KEY
+        """Batch key of this variable's time with one entry per row of it."""
+        if self.per == "atom":
+            return self.atom_time_key
+        return f"{STRUCTURE_TIME_KEY}_{self.name}"
 
     @property
     def label_key(self) -> str:
