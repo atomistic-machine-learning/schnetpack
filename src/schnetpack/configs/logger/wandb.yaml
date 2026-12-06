@@ -8,5 +8,6 @@ wandb:
     name: ${run.id}
     id: ${run.id}
     resume: allow
-    notes: "none"
+    group: null
+    notes: null
     tags: null

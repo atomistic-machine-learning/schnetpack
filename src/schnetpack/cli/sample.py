@@ -36,9 +36,6 @@ def main(config: DictConfig):
     model whose condition is not given runs without it (NaN). ``sample.cfg_scale``
     is the scale of the classifier-free guidance, and an update's ``guidance`` lists
     the terms added to the field it steps on."""
-    from schnetpack.dynamics import DatasetStructures, FieldCalculator, Sampler
-    from schnetpack.nn import ConditionEmbedding
-
     run = None
     if os.path.exists(os.path.join(config.model_dir, "config.yaml")):
         run = _run_config(config.model_dir, config.data_dir)
@@ -70,58 +67,10 @@ def main(config: DictConfig):
             os.path.join(config.model_dir, "samples") if run is not None else "samples"
         )
 
-    # each variable built once: the updates and the prior draws must hold the same
-    # objects
-    generative = hydra.utils.instantiate(blocks["generative"], _convert_="all")
-    updates = [
-        hydra.utils.instantiate(update, _convert_="all")(generative[name])
-        for name, update in sample.updates.items()
-    ]
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    for update in updates:
-        for term in update.guidance:
-            term.to(device)
     model_path = os.path.abspath(config.model_dir)
     model = load_model(model_path, device=device).eval()
-    condition_keys = [
-        module.property_key
-        for module in model.modules()
-        if isinstance(module, ConditionEmbedding)
-    ]
-    if sample.cfg_scale != 0.0 and not condition_keys:
-        raise ValueError(
-            f"sample.cfg_scale={sample.cfg_scale} needs a conditional model; "
-            f"{config.model_dir} has no ConditionEmbedding"
-        )
-    # a condition that is not given is NaN: the model's unconditional branch
-    condition = {key: float("nan") for key in condition_keys}
-    condition.update(sample.condition or {})
-
-    def write_condition(batch):
-        n_structures = batch[properties.n_atoms].shape[0]
-        for key, value in condition.items():
-            batch[key] = torch.full((n_structures,), float(value))
-        return batch
-
-    sampler = Sampler(
-        FieldCalculator(
-            model,
-            device=device,
-            compile=sample.compile,
-            cfg_scale=sample.cfg_scale,
-            condition_keys=condition_keys,
-        ),
-        updates=updates,
-        start=[generative[name] for name in sample.updates],
-        grid=hydra.utils.instantiate(sample.grid),
-        structures=DatasetStructures(
-            dataset,
-            transforms=[
-                *hydra.utils.instantiate(sample.structure_transforms),
-                write_condition,
-            ],
-        ),
-    )
+    sampler = build_sampler(model, blocks["generative"], sample, dataset, device)
     gpu = torch.cuda.get_device_name() if device.type == "cuda" else "cpu"
     os.makedirs(out, exist_ok=True)
 
@@ -170,6 +119,81 @@ def main(config: DictConfig):
         path = os.path.join(out, name)
         shutil.move(local, path)
         log.info(f"Samples stored at {path}")
+
+
+def build_sampler(model, generative: dict, sample, dataset, device):
+    """spk sample's sampler: the variables of a ``generative:`` block, the updates,
+    grid and structure transforms of the ``sample:`` settings, and the compositions
+    of ``dataset``. A conditional model runs with the settings' condition, and
+    without one (NaN) for the conditions they leave out.
+
+    Args:
+        model: the trained model, on ``device``
+        generative: the run's ``generative:`` block (as saved with the model)
+        sample: the ``sample:`` settings, e.g. from :func:`sample_settings`
+        dataset: the structures whose compositions are sampled
+        device: where the model runs
+    """
+    from schnetpack.dynamics import DatasetStructures, FieldCalculator, Sampler
+    from schnetpack.nn import ConditionEmbedding
+
+    # each variable built once: the updates and the prior draws must hold the same
+    # objects
+    variables = hydra.utils.instantiate(generative, _convert_="all")
+    updates = [
+        hydra.utils.instantiate(update, _convert_="all")(variables[name])
+        for name, update in sample.updates.items()
+    ]
+    for update in updates:
+        for term in update.guidance:
+            term.to(device)
+    condition_keys = [
+        module.property_key
+        for module in model.modules()
+        if isinstance(module, ConditionEmbedding)
+    ]
+    if sample.cfg_scale != 0.0 and not condition_keys:
+        raise ValueError(
+            f"sample.cfg_scale={sample.cfg_scale} needs a conditional model; "
+            "this one has no ConditionEmbedding"
+        )
+    # a condition that is not given is NaN: the model's unconditional branch
+    condition = {key: float("nan") for key in condition_keys}
+    condition.update(sample.condition or {})
+
+    def write_condition(batch):
+        n_structures = batch[properties.n_atoms].shape[0]
+        for key, value in condition.items():
+            batch[key] = torch.full((n_structures,), float(value))
+        return batch
+
+    return Sampler(
+        FieldCalculator(
+            model,
+            device=device,
+            compile=sample.compile,
+            cfg_scale=sample.cfg_scale,
+            condition_keys=condition_keys,
+        ),
+        updates=updates,
+        start=[variables[name] for name in sample.updates],
+        grid=hydra.utils.instantiate(sample.grid),
+        structures=DatasetStructures(
+            dataset,
+            transforms=[
+                *hydra.utils.instantiate(sample.structure_transforms),
+                write_condition,
+            ],
+        ),
+    )
+
+
+def sample_settings(saved: dict) -> DictConfig:
+    """spk sample's settings for a model: the ``sample:`` block of
+    configs/sample.yaml, with the model's saved ``sample:`` block over it."""
+    path = os.path.join(os.path.dirname(__file__), "..", "configs", "sample.yaml")
+    defaults = OmegaConf.load(path).sample
+    return OmegaConf.merge(OmegaConf.to_container(defaults), saved)
 
 
 def _settings(defaults: DictConfig, saved: dict) -> DictConfig:

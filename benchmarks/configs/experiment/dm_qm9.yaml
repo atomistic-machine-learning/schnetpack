@@ -127,6 +127,11 @@ task:
 callbacks:
   early_stopping:
     patience: 500
+  loss_per_time:  # validation loss per noise level, sigma 0.01 to 30 A, in 32 bins
+    _target_: schnetpack.lightning.LossPerTime
+    n_bins: 32
+    t_min: 0.0003333333333333333
+    t_max: 1.0
 
 # spk sample: gpff's EDM grid in path time, t = sigma / sigma_max
 sample:

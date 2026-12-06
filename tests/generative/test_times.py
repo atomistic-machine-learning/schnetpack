@@ -7,14 +7,18 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from schnetpack import properties
 from schnetpack.generative import (
     VE,
+    AdaptiveTimes,
     Diffuse,
+    FlowMatching,
     GaussianInterpolant,
+    Interpolant,
     LogNormalTimes,
     NormalTimes,
     PseudoForceParametrization,
     UniformTimes,
     Variable,
     VELinear,
+    VPCosine,
 )
 
 
@@ -149,6 +153,112 @@ def test_bad_arguments_are_rejected(ve, cls):
 def test_lognormal_times_need_a_positive_t_max(ve):
     with pytest.raises(ValueError, match="t_max > 0"):
         LogNormalTimes(ve, mean=0.0, std=1.0, t_min=-1.0, t_max=0.0)
+
+
+# --- AdaptiveTimes -------------------------------------------------------- #
+
+AXES = [
+    (GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0)), dict(t_min=1e-3)),
+    (GaussianInterpolant(VPCosine()), dict(t_max=0.999)),
+    (Interpolant(FlowMatching()), {}),
+]
+
+
+@pytest.mark.parametrize("process, ends", AXES)
+def test_adaptive_times_start_uniform_on_the_noise_axis(process, ends):
+    sampler = AdaptiveTimes(process, n_bins=8, **ends)
+    torch.manual_seed(0)
+    t = sampler(200_000)
+    # float32 times: the ends up to rounding
+    assert sampler.t_min - 1e-6 <= float(t.min())
+    assert float(t.max()) <= sampler.t_max + 1e-6
+    # u = ln(b / a) is uniform between its ends
+    u = sampler.u(t)
+    width = sampler.u_max - sampler.u_min
+    assert float(u.mean()) == pytest.approx(sampler.u_min + width / 2, abs=0.01 * width)
+    assert float(u.std()) == pytest.approx(width / math.sqrt(12), rel=0.01)
+    assert sampler.cell_index(sampler.centres()).tolist() == list(range(8))
+
+
+def test_adaptive_times_on_velinear_are_uniform_in_log_sigma():
+    process = GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0))
+    sampler = AdaptiveTimes(process, n_bins=4, t_min=1e-4)
+    assert sampler.u_min == pytest.approx(math.log(1e-4))
+    assert sampler.u_max == pytest.approx(0.0)
+    # the bins are equal steps of ln t: 1e-4 ... 1e-3 ... 1e-2 ... 1e-1 ... 1
+    t = torch.tensor([0.0, 5e-5, 5e-4, 5e-3, 5e-2, 0.5, 2.0])
+    assert sampler.cell_index(t).tolist() == [-1, -1, 0, 1, 2, 3, -1]
+
+
+def test_adaptive_times_draw_the_set_density(ve):
+    sampler = AdaptiveTimes(ve, n_bins=8)
+    probs = torch.tensor([0.0, 1.0, 2.0, 0.0, 4.0, 0.0, 0.0, 1.0])
+    sampler.set_probs(probs)
+    assert torch.allclose(sampler.probs, probs.double() / 8.0)
+    torch.manual_seed(0)
+    counts = torch.bincount(sampler.cell_index(sampler(400_000)), minlength=8)
+    assert torch.allclose(counts.double() / 400_000, sampler.probs, atol=3e-3)
+    for bad in (
+        torch.ones(4),
+        -torch.ones(8),
+        torch.zeros(8),
+        torch.ones(8) * math.nan,
+    ):
+        with pytest.raises(ValueError, match="8 probabilities"):
+            sampler.set_probs(bad)
+
+
+def test_adaptive_times_can_start_normal_on_the_axis():
+    """On VELinear the axis is ln t: the log-normal of LogNormalTimes."""
+    process = GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0))
+    mean, std = -0.7 - math.log(30.0), 1.2
+    sampler = AdaptiveTimes(process, n_bins=64, t_min=1e-4, mean=mean, std=std)
+    torch.manual_seed(0)
+    log_t = sampler(400_000).double().log()
+    reference = LogNormalTimes(process, mean=mean, std=std, t_min=1e-4)(400_000)
+    reference = reference.double().log()
+    assert float(log_t.mean()) == pytest.approx(float(reference.mean()), abs=0.01)
+    assert float(log_t.std()) == pytest.approx(float(reference.std()), abs=0.01)
+
+
+def test_the_float32_ends_of_the_axis_are_inside():
+    sampler = AdaptiveTimes(GaussianInterpolant(VPCosine()), n_bins=8, t_max=0.999)
+    ends = torch.tensor([sampler.t_min, sampler.t_max], dtype=torch.float32)
+    assert sampler.cell_index(ends).tolist() == [0, 7]
+    assert sampler.position(torch.tensor([0.5])).item() == pytest.approx(
+        float(
+            (sampler.u(torch.tensor([0.5])) - sampler.u_min)
+            / (sampler.u_max - sampler.u_min)
+            * 8
+        )
+    )
+    assert sampler.position(torch.tensor([0.9995, 1e-4])).isnan().all()
+
+
+def test_even_times_fill_every_bin_alike_whatever_the_density(ve):
+    sampler = AdaptiveTimes(ve, n_bins=8)
+    sampler.set_probs(torch.tensor([1.0, 0, 0, 0, 0, 0, 0, 0]))
+    torch.manual_seed(0)
+    t = sampler.even_times(40)
+    assert torch.bincount(sampler.cell_index(t), minlength=8).tolist() == [5] * 8
+    assert not torch.equal(t, t.sort().values)  # in random order
+
+
+def test_adaptive_times_need_a_finite_axis():
+    with pytest.raises(ValueError, match="give t_min and t_max"):
+        AdaptiveTimes(GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0)))
+    with pytest.raises(ValueError, match="give t_min and t_max"):
+        AdaptiveTimes(GaussianInterpolant(VPCosine()))
+
+
+def test_an_adaptive_draw_is_a_few_operations_whatever_its_size(ve):
+    sampler = AdaptiveTimes(ve)
+    counts = []
+    for n in (8, 4096):
+        with _CountOps() as ops:
+            sampler(n)
+        counts.append(ops.n)
+    assert counts[0] == counts[1] <= 24
 
 
 # --- integration with the consumers -------------------------------------- #

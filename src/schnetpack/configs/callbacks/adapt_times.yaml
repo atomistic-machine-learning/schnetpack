@@ -1,0 +1,8 @@
+# generative models: sets the density of the training times from the validation loss
+# after every validation pass; the Diffuse's t_sampler has to be a
+# schnetpack.generative.AdaptiveTimes. Every pass goes to time_sampler.jsonl
+adapt_times:
+  _target_: schnetpack.lightning.AdaptTimes
+  rule: sym  # gap, sym, half, loss or progress
+  floor: 0.1
+  fit: null
