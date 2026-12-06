@@ -15,8 +15,7 @@ from schnetpack.dynamics import (
     PILEBarostat,
     sinh_over_x,
 )
-from tests.dynamics.md.reference_cases import barostat, calculator, start_batch
-from tests.md.reference_runs import load
+from tests.dynamics.md.reference_cases import barostat, calculator, load, start_batch
 
 
 @pytest.fixture(autouse=True)

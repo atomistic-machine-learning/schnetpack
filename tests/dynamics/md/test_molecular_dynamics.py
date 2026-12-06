@@ -29,12 +29,13 @@ from schnetpack.dynamics import (
 )
 from schnetpack.interfaces.ase_interface import atoms_to_batch
 from schnetpack.transform import CastTo64
-from tests.dynamics.md.reference_cases import calculator, start_batch
-from tests.md.reference_runs import (
+from tests.dynamics.md.reference_cases import (
     REFERENCE_DIR,
     SPRING_CONSTANT,
     HarmonicPairs,
+    calculator,
     load,
+    start_batch,
     structures,
     write_gle_file,
 )

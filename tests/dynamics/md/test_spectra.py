@@ -13,7 +13,7 @@ from schnetpack.dynamics import (
     TrajectoryWriter,
 )
 from schnetpack.interfaces.ase_interface import atoms_to_batch
-from tests.md.reference_runs import HarmonicPairs
+from tests.dynamics.md.reference_cases import HarmonicPairs
 
 
 def test_power_spectrum_peaks_at_the_harmonic_frequency(tmp_path):

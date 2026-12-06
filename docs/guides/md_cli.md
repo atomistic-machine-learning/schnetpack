@@ -1,284 +1,225 @@
 # Running MD simulations with the CLI
 
-Similar to the basic SchNetPack usage, it is also possible to quickly set up molecular dynamics (MD) simulations using
-a combination of the [Hydra](https://hydra.cc/) command line interface (CLI) and predefined config files. The latter
-can be found in `src/schnetpack/md/md_configs`.
-In the following, we will give a short introduction on how to use the CLI and/or config files for performing
-MD simulations with the `spkmd` script.
+Molecular dynamics (MD) simulations can be set up from the command line with `spk md`,
+which combines the [Hydra](https://hydra.cc/) command line interface with predefined
+config files. They live in `src/schnetpack/configs/md`. `spk md` builds the same
+{class}`~schnetpack.dynamics.MolecularDynamics` run that the
+[MD tutorial](../tutorials/molecular_dynamics.py) sets up in Python. This guide shows how
+to start a run, change it from the command line, continue it, and run it from a config
+file. Coming from SchNetPack 2's `spkmd`: the config groups and overrides are the same,
+and the [migration page](../migrating_md.md) lists what was renamed.
 
 ## Basic command line input
 
-The inputs which need to be provided for every `spkmd` run are:
+Every `spk md` run needs:
 
-- a simulation directory (`simulation_dir`)
-- the initial molecular geometry in an ASE readable format (`system.molecule_file`)
-- the path to a trained ML model (`calculator.model_file`)
-- and the cutoff used in the neighbor list (`calculator.neighbor_list.cutoff`)
+- the folder of the run (`out`),
+- the starting structures in a format ASE can read (`system.molecule_file`; every
+  structure of the file is simulated, all in one batch),
+- a trained model (`model_dir`): a model folder, the run folder `spk train` wrote, or a
+  model file.
+
+The neighbor-list cutoff is taken from the model; `calculator.neighbor_list.cutoff=`
+sets another one.
 
 ```{warning}
-Model files, checkpoints and restart files are pickled PyTorch objects. Loading them
-executes code contained in the file, so only use files from sources you trust.
+Model files written by older SchNetPack versions are pickled PyTorch objects. Loading
+them executes code contained in the file, so only use files from sources you trust.
+Checkpoints of `spk md` hold tensors only and load with `weights_only=True`.
 ```
 
-Assuming the model and structure file are present in the local directory, the command line call would be:
+With the model and structure in the current directory, the call is:
 
 ```bash
-spkmd simulation_dir=mdtut_cli system.molecule_file=md_ethanol.xyz calculator.model_file=md_ethanol.model calculator.neighbor_list.cutoff=5.0
+spk md out=mdtut_cli system.molecule_file=md_ethanol.xyz model_dir=md_ethanol.model
 ```
 
-This command would carry out a classical NVE simulation in the `mdtut_cli` directory, running on the GPU for 1000000
-steps, using a time step of 0.5 fs (the device can be switched by appending `device=cpu`). It would further
-automatically set up checkpointing and logging to HDF5 and tensorboard as described above.
+This runs a classical NVE simulation into the folder `mdtut_cli`: 1000000 steps of
+0.5 fs, starting from momenta drawn at 300 K, on the GPU when there is one (`device=cpu`
+forces the CPU). It writes a checkpoint, the trajectory as an HDF5 file and TensorBoard
+logs, and the config it ran with, its seed included, to `mdtut_cli/.hydra/config.yaml`:
 
-Running the command will print out the full config used for the simulation:
-
-```
-⚙ Running with the following config:
-├── device
-│   └── cuda
-├── precision
-│   └── 32
-├── seed
-│   └── None
-├── simulation_dir
-│   └── mdtut_cli
-├── overwrite
-│   └── False
-├── restart
-│   └── None
-├── calculator
-│   └── neighbor_list:
-│         _target_: schnetpack.md.neighborlist_md.NeighborListMD
-│         cutoff: 5.0
-│         cutoff_shell: 2.0
-│         requires_triples: false
-│         base_nbl: schnetpack.transform.ASENeighborList
-│         collate_fn: schnetpack.data.loader._atoms_collate_fn
-│       _target_: schnetpack.md.calculators.SchNetPackCalculator
-│       required_properties:
-│       - energy
-│       - forces
-│       model_file: md_ethanol.model
-│       force_key: forces
-│       energy_unit: kcal / mol
-│       position_unit: Angstrom
-│       energy_key: energy
-│       stress_key: null
-│       script_model: false
-│       compile_model: false
-├── system
-│   └── initializer:
-│         _target_: schnetpack.md.UniformInit
-│         temperature: 300
-│         remove_center_of_mass: true
-│         remove_translation: true
-│         remove_rotation: true
-│         wrap_positions: false
-│       molecule_file: md_ethanol.xyz
-│       load_system_state: null
-│       n_replicas: 1
-│       position_unit_input: Angstrom
-│       mass_unit_input: 1.0
-├── dynamics
-│   └── integrator:
-│         _target_: schnetpack.md.integrators.VelocityVerlet
-│         time_step: 0.5
-│       n_steps: 1000000
-│       thermostat: null
-│       barostat: null
-│       progress: true
-│       simulation_hooks: []
-└── callbacks
-    └── checkpoint:
-          _target_: schnetpack.md.simulation_hooks.Checkpoint
-          checkpoint_file: checkpoint.chk
-          every_n_steps: 10
-        hdf5:
-          _target_: schnetpack.md.simulation_hooks.FileLogger
-          filename: simulation.hdf5
-          buffer_size: 100
-          data_streams:
-          - _target_: schnetpack.md.simulation_hooks.MoleculeStream
-            store_velocities: true
-          - _target_: schnetpack.md.simulation_hooks.PropertyStream
-            target_properties:
-            - energy
-          every_n_steps: 1
-          precision: 32
-        tensorboard:
-          _target_: schnetpack.md.simulation_hooks.TensorBoardLogger
-          log_file: logs
-          properties:
-          - energy
-          - temperature
-          every_n_steps: 10
+```text
+mdtut_cli/
+├── .hydra/config.yaml   the config of the run, with its seed
+├── checkpoint.chk       every 10 steps and at the end
+├── simulation.hdf5      the trajectory, in Å, eV and fs
+├── logs/                TensorBoard
+└── md.log               the log
 ```
 
-As can be seen, the config is structured into different blocks, e.g. `calculator`, `system`,
-`dynamics` and `callbacks` specifying the machine learning model, the system to be simulated, the settings for the
-MD simulation and logging instructions.
-
-## Customizing the simulation
-
-In the following, we will describe how to configure a simulation by overwriting existing configurations and loading
-additional settings from predefined configs. As an example, we will carry out a MD run using a Langevin thermostat.
-
-For this, we first need to change the number of simulation steps from 1000000 to 20000.
-Since the corresponding config entry is `n_steps` in the `dynamics` block, this can be done by adding
-`dynamics.n_steps=20000` to the command line. Changing other existing config entries can be done in a similar manner.
-
-We also need to add a thermostat to the simulation.
-For convenience, several thermostats are preconfigured in `src/schnetpack/md/md_configs/dynamics/thermostat`.
-To load the Langevin thermostat (`langevin`), we add the `+dynamics/thermostat=langevin` option to the command line
-call:
-
-```bash
-spkmd simulation_dir=mdtut_cli system.molecule_file=md_ethanol.xyz calculator.model_file=md_ethanol.model calculator.neighbor_list.cutoff=5.0 dynamics.n_steps=20000 +dynamics/thermostat=langevin
-```
-
-The simulation config will now show a different entry for the `thermostat` option in the `dynamics` block:
-
-```
-│       thermostat:
-│         _target_: schnetpack.md.simulation_hooks.LangevinThermostat
-│         temperature_bath: 300.0
-│         time_constant: 100.0
-```
-
-Here, the thermostat temperature is already set to the desired 300 K.
-Similar to the simulation steps, it could e.g. be changed to 500 K with the option
-`dynamics.thermostat.temperature_bath=500`
-
-We could also easily use another preconfigured thermostat (e.g. Nosé-Hover chains, `+dynamic/thermostat=nhc`)
-or add a barostat if we wanted to perform a constant pressure simulation (e.g. an isotropic Nosé-Hoover barostat,
-`+dynamic/barostat=nhc_iso`). A similar syntax can be used to modify the neighbor list in the calculator
-(e.g. to use a torch based implementation add `calculator/neighbor_list=torch`) You might have noticed, that some
-modifications use a `+` where others do not. A general rule is, that the `+` is required if the corresponding entry
-did not exists before or was empty (e.g. `thermostat: null` in the very first config).
-
-Using the CLI, it is also possible to perform more extensive modifications to the simulation.
-To carry out a ring polymer molecular dynamics (RPMD) simulation via the CLI for example, we have to:
-
-- switch the integrator from Velocity Verlet to a suitable RPMD integrator (`dynamics/integrator=rpmd`)
-- set the number of beads/replicas (`system.n_replicas=4`)
-- add a suitable thermostat (`+dynamics/thermostat=pile_local`)
-- and change the number of steps to 50000 (`dynamics.n_steps=50000`)
-
-We should also change the simulation directory.
-The corresponding command would be
-
-> spkmd simulation_dir=mdtut_cli_rpmd system.molecule_file=md_ethanol.xyz calculator.model_file=md_ethanol.model calculator.neighbor_list.cutoff=5.0 dynamics/integrator=rpmd system.n_replicas=4 +dynamics/thermostat=pile_local dynamics.n_steps=50000
-
-A quick look at the `dynamics.integrator` block confirms that it has changed and also uses reasonable defaults for the
-time step and bead temperature:
-
-```
-│   └── integrator:
-│         _target_: schnetpack.md.integrators.RingPolymer
-│         time_step: 0.2
-│         temperature: 300.0
-```
-
-## Running simulations from config files
-
-In some cases, it can be useful to run simulations using config files as input.
-These can for example be created using the `spkmd` CLI and then fine-tuned to suit one's needs.
-
-Full configs for the MD can either be found in the simulation directories (`mdtut_cli/.hydra/config.yaml`) or
-generated with `spkmd` by adding the `--cfg job` option and redirecting the output to a `yaml` file. This can then
-be saved, modified and used to run simulations.
-
-The config file for the MD with the Langevin thermostat would look something like this:
+Adding `--cfg job` prints the full config instead of running it. For the run below
+with a Langevin thermostat it is:
 
 ```yaml
+model_dir: md_ethanol.model
+out: mdtut_cli
+device: null
+precision: 32
+seed: null
+restart: null
+load_config: null
 calculator:
   neighbor_list:
-    _target_: schnetpack.md.neighborlist_md.NeighborListMD
-    cutoff: 5.0
-    cutoff_shell: 2.0
-    requires_triples: false
-    base_nbl: schnetpack.transform.ASENeighborList
-    collate_fn: schnetpack.data.loader._atoms_collate_fn
-  _target_: schnetpack.md.calculators.SchNetPackCalculator
-  required_properties:
-  - energy
-  - forces
-  model_file: md_ethanol.model
-  force_key: forces
-  energy_unit: kcal / mol
+    transform: schnetpack.transform.MatScipyNeighborList
+    cutoff: null
+    cutoff_skin: 2.0
+    transforms: []
+  _target_: schnetpack.dynamics.ForceCalculator
+  model: ${model_dir}
+  energy_unit: kcal/mol
   position_unit: Angstrom
   energy_key: energy
+  force_key: forces
   stress_key: null
-  script_model: false
-  compile_model: false
+  compile: true
 system:
   initializer:
-    _target_: schnetpack.md.UniformInit
-    temperature: 300
-    remove_center_of_mass: true
+    _target_: schnetpack.dynamics.maxwell_boltzmann
+    _partial_: true
+    temperature: 300.0
+    exact: true
     remove_translation: true
     remove_rotation: true
-    wrap_positions: false
   molecule_file: md_ethanol.xyz
   load_system_state: null
   n_replicas: 1
-  position_unit_input: Angstrom
-  mass_unit_input: 1.0
 dynamics:
   integrator:
-    _target_: schnetpack.md.integrators.VelocityVerlet
+    _target_: schnetpack.dynamics.MolecularDynamics
     time_step: 0.5
+    thermostat: ${dynamics.thermostat}
+    barostat: ${dynamics.barostat}
+    n_beads: 1
   n_steps: 20000
   thermostat:
-    _target_: schnetpack.md.simulation_hooks.LangevinThermostat
+    _target_: schnetpack.dynamics.LangevinThermostat
     temperature_bath: 300.0
     time_constant: 100.0
   barostat: null
   progress: true
+  outputs: []
   simulation_hooks: []
 callbacks:
   checkpoint:
-    _target_: schnetpack.md.simulation_hooks.Checkpoint
-    checkpoint_file: checkpoint.chk
+    _target_: schnetpack.dynamics.Checkpoint
+    path: ${out}/checkpoint.chk
     every_n_steps: 10
   hdf5:
-    _target_: schnetpack.md.simulation_hooks.FileLogger
-    filename: simulation.hdf5
-    buffer_size: 100
-    data_streams:
-    - _target_: schnetpack.md.simulation_hooks.MoleculeStream
-      store_velocities: true
-    - _target_: schnetpack.md.simulation_hooks.PropertyStream
-      target_properties:
-      - energy
+    _target_: schnetpack.dynamics.TrajectoryWriter
+    path: ${out}/simulation.hdf5
     every_n_steps: 1
-    precision: ${precision}
-  tensorboard:
-    _target_: schnetpack.md.simulation_hooks.TensorBoardLogger
-    log_file: logs
     properties:
     - energy
-    - temperature
+    velocities: true
+    buffer_size: 100
+    precision: ${precision}
+  tensorboard:
+    _target_: schnetpack.dynamics.TensorBoardLogger
+    log_dir: ${out}/logs
     every_n_steps: 10
-device: cuda
-precision: 32
-seed: null
-simulation_dir: mdtut_cli
-overwrite: false
-restart: null
+    quantities:
+    - energy
+    - temperature
 ```
 
-Settings can then be changed by modifying the corresponding entries.
-E.g. to increase the simulation temperature to 500 K, the `temperature_bath` entry in the `thermostat` block can be
-changed to 500.
+The config has four blocks: `calculator` (the model, its units and the neighbor list),
+`system` (the structures and their starting momenta), `dynamics` (the driver, the
+number of steps, thermostat and barostat) and `callbacks` (the files the run writes).
+`energy_unit` is the unit the model was trained in; the example model predicts
+kcal/mol. The model is compiled by default, which needs torch 2.14 or newer;
+`calculator.compile=false` runs it as it is.
 
-Assuming the config file is e.g. stored in `md_input_langevin.yaml`, it can be used to run the MD with the command:
+## Customizing the simulation
+
+Any entry is changed with `key=value`. As an example, we run 20000 steps with a
+Langevin thermostat. The number of steps is `n_steps` in the `dynamics` block, so we
+add `dynamics.n_steps=20000`.
+
+Thermostats are preconfigured in `src/schnetpack/configs/md/dynamics/thermostat`. To
+load the Langevin thermostat (`langevin`), we add `+dynamics/thermostat=langevin`:
 
 ```bash
-spkmd simulation_dir=md_from_config load_config=md_input_langevin.yaml
+spk md out=mdtut_cli system.molecule_file=md_ethanol.xyz model_dir=md_ethanol.model dynamics.n_steps=20000 +dynamics/thermostat=langevin
 ```
 
-The `simulation_dir` option is still required, due to how hydra resolves configs.
-Any `simulation_dir` entries in the provided config file will be ignored.
+The `thermostat` entry of the `dynamics` block now holds the thermostat, as printed
+above. Its bath temperature is 300 K; `dynamics.thermostat.temperature_bath=500` would
+change it to 500 K. The starting momenta are drawn at `system.initializer.temperature`.
 
-Since the `hydra` parser operates on classes from python modules, they can also be easily adapted to integrate external modules, e.g. custom calculators for simulations.
+The other thermostats are `berendsen`, `nhc` (Nosé–Hoover chains) and `gle`, and for
+ring polymers `pile_local`, `pile_global`, `trpmd`, `pi_nhc_local`, `pi_nhc_global`,
+`pi_gle` and `piglet`. A barostat keeps the pressure constant and needs the model's
+stress: `calculator.stress_key=stress +dynamics/barostat=nhc_iso` runs with an isotropic
+Nosé–Hoover barostat at 1000 bar (`dynamics.barostat.target_pressure=` sets another
+pressure, and `nhc_aniso` lets the cell change its shape). The NHC
+barostats thermostat the particles themselves, so they run without
+`+dynamics/thermostat`. The neighbor list is chosen the same way, e.g.
+`calculator/neighbor_list=torch`.
+
+Some overrides start with a `+` and others do not: the `+` adds an entry that is not in
+the config yet or is empty, such as `thermostat: null` above. A group name with a typo,
+such as `+dynamic/thermostat=langevin`, is refused with an error that names the right
+form.
+
+A ring polymer molecular dynamics (RPMD) run needs a few more changes:
+
+- the ring-polymer integrator (`dynamics/integrator=rpmd`),
+- the number of beads (`system.n_replicas=4`),
+- a ring-polymer thermostat (`+dynamics/thermostat=pile_local`),
+- here also more steps (`dynamics.n_steps=50000`) and another folder:
+
+```bash
+spk md out=mdtut_cli_rpmd system.molecule_file=md_ethanol.xyz model_dir=md_ethanol.model dynamics/integrator=rpmd system.n_replicas=4 +dynamics/thermostat=pile_local dynamics.n_steps=50000
+```
+
+The `dynamics.integrator` block now has a shorter time step and the temperature that
+sets the springs between the beads. When the thermostat runs at another temperature,
+set `dynamics.integrator.bead_temperature` to the same value.
+
+```yaml
+  integrator:
+    _target_: schnetpack.dynamics.MolecularDynamics
+    time_step: 0.2
+    thermostat: ${dynamics.thermostat}
+    barostat: ${dynamics.barostat}
+    n_beads: ${system.n_replicas}
+    bead_temperature: 300.0
+```
+
+## Continuing a run
+
+`restart=` continues the run of a checkpoint: the structures, momenta, step count,
+thermostat state and random generator are all in it, so the continued run is the same
+as one long run. `load_config=` takes the config of the earlier run, so only what
+changes goes on the command line. 20000 more steps into a new folder:
+
+```bash
+spk md out=mdtut_cli_2 load_config=mdtut_cli/.hydra/config.yaml restart=mdtut_cli/checkpoint.chk dynamics.n_steps=20000
+```
+
+`system.load_system_state=<checkpoint>` instead starts a new run from the structures,
+masses and momenta of a checkpoint, e.g. a production run with another thermostat
+after an equilibration.
+
+## Running simulations from config files
+
+A config can also be written once and run as it is. Write the config of a run to a
+file with `--cfg job`, or copy the `.hydra/config.yaml` of a run folder, and edit it:
+
+```bash
+spk md out=mdtut_cli system.molecule_file=md_ethanol.xyz model_dir=md_ethanol.model dynamics.n_steps=20000 +dynamics/thermostat=langevin --cfg job > md_input_langevin.yaml
+```
+
+To raise the temperature to 500 K, for example, change `temperature_bath` in its
+`thermostat` block to 500. The file then runs with:
+
+```bash
+spk md out=md_from_config load_config=md_input_langevin.yaml
+```
+
+`out` is still required on the command line; an `out` in the file is replaced by it.
+
+Since Hydra builds every object from its `_target_` class, a config can also name
+classes of your own, e.g. a thermostat in `dynamics.thermostat` or a hook in
+`dynamics.simulation_hooks`.

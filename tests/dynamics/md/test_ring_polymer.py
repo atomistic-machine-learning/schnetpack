@@ -27,8 +27,14 @@ from schnetpack.dynamics import (
     temperature,
 )
 from schnetpack.interfaces.ase_interface import atoms_to_batch
-from tests.dynamics.md.reference_cases import calculator, start_batch
-from tests.md.reference_runs import REFERENCE_DIR, HarmonicPairs, load, structures
+from tests.dynamics.md.reference_cases import (
+    REFERENCE_DIR,
+    HarmonicPairs,
+    calculator,
+    load,
+    start_batch,
+    structures,
+)
 
 T = 300.0
 
@@ -122,7 +128,7 @@ def test_ring_polymer_thermostat_keeps_the_centroid_at_the_bath_temperature(ther
 
 def test_ring_polymer_nve_conserves_the_energy():
     """Over 500 steps the energy of the ring polymer with its springs stays within 5e-3
-    of the initial kinetic energy (1.2e-3 over 1000 steps in today's md)."""
+    of the initial kinetic energy (1.2e-3 over 1000 steps in SchNetPack 2's md)."""
     case, frames = load("methanol_rpmd")
     n_beads = case["n_beads"]
     md = MolecularDynamics(

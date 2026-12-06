@@ -489,9 +489,9 @@ Distillation runs the model without compilation. The stored models
 are not affected: the best model is saved as a model folder of the plain model
 (see [Saving and loading models](saving_models.md)).
 
-Simulations compile the model the same way: `spkmd` with
-`calculator.compile_model=True`, the ASE `SpkCalculator` with `compile_model=True`
-and `schnetpack.dynamics.Calculator` with `compile=True`.
+Simulations compile the model the same way: `spk md` does by default
+(`calculator.compile=false` switches it off), the ASE `SpkCalculator` with
+`compile_model=True` and `schnetpack.dynamics.Calculator` with `compile=True`.
 
 Compiling is one of several switches that make training faster; the others (data on
 the GPU, budget batching, the training step as one CUDA graph) and which to use when

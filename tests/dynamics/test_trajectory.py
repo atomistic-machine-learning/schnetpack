@@ -19,8 +19,13 @@ from schnetpack.dynamics import (
     MolecularDynamics,
     TrajectoryWriter,
 )
-from tests.dynamics.md.reference_cases import Recorder, calculator, start_batch
-from tests.md.reference_runs import V2_TRAJECTORY, load
+from tests.dynamics.md.reference_cases import (
+    V2_TRAJECTORY,
+    Recorder,
+    calculator,
+    load,
+    start_batch,
+)
 
 
 @pytest.fixture(autouse=True)

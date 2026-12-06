@@ -25,7 +25,7 @@ class Dynamics(abc.ABC):
     """
     Base class of the loops that move structures with a model.
 
-    Every driver writes its loop as
+    Every driver writes its loop as::
 
         self.start_run(batch)
         for i in range(n_steps):

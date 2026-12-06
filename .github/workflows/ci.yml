@@ -75,8 +75,8 @@ jobs:
       - run: pipx run build
       - run: pipx run twine check --strict dist/*
       - name: Assert the wheel ships every hydra config and py.typed
-        # Guards the packaging bug where md_configs/**/*.yaml was absent from
-        # every build, leaving `spkmd` broken in wheel/sdist installs.
+        # Guards the packaging bug where md configs were absent from every
+        # build, leaving molecular dynamics broken in wheel/sdist installs.
         run: |
           python - <<'EOF'
           import glob, zipfile
@@ -103,7 +103,6 @@ jobs:
             echo "--- spk $c ---"
             /tmp/v/bin/spk $c --help > /dev/null
           done
-          /tmp/v/bin/spkmd --help > /dev/null
 
   docs:
     runs-on: ubuntu-latest
