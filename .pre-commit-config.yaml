@@ -36,7 +36,7 @@ repos:
       - id: check-yaml
         # hydra configs use `???` for mandatory-missing values and `_self_` in
         # defaults lists; keep the checker away from that tree.
-        exclude: ^src/schnetpack/(configs|md/md_configs)/
+        exclude: ^src/schnetpack/configs/
       - id: check-added-large-files
       - id: check-merge-conflict
 

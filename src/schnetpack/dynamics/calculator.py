@@ -37,8 +37,10 @@ from torch import nn
 from schnetpack import properties
 from schnetpack.dynamics.guidance import Guidance, guidance_terms, weighted_sum
 from schnetpack.generative.variables import STRUCTURE_TIME_KEY
+from schnetpack.model.base import AtomisticModel
 from schnetpack.model.compile import CompiledPotential
 from schnetpack.model.ensemble import NNEnsemble
+from schnetpack.model.utils import activate_model_stress
 from schnetpack.uncertainty import AbsoluteUncertainty, Uncertainty
 from schnetpack.units import convert_units
 
@@ -209,8 +211,9 @@ class ForceCalculator(Calculator):
 
     :meth:`forces` adds the guidance terms — restraints such as
     :class:`~schnetpack.dynamics.guidance.HarmonicRestraint` — to the
-    model's forces, each scaled by its ``weight``; the outputs of a plain
-    call are the model's alone. On a physical force the weight is a plain
+    model's forces, each scaled by its ``weight``, and :meth:`energy` adds
+    the energies of the terms that have one; the outputs of a plain call are
+    the model's alone. On a physical force the weight is a plain
     factor. A pseudo-force is minus the gradient of the pseudo-energy
     ||x - x0||^2, in Angstrom^2, and a term of energy E enters it as w E: the
     weight converts eV to Angstrom^2, so it is in Angstrom^2/eV, and the
@@ -256,7 +259,12 @@ class ForceCalculator(Calculator):
                 ``properties.forces`` for a physical force, ``"prediction"``
                 for a pseudo-force, the raw head of a generative model)
             stress_key: model output holding the stress; None if the model
-                predicts none. Physical forces only.
+                predicts none. Physical forces only. An
+                :class:`~schnetpack.model.AtomisticModel` that lacks this
+                output, or such a member of an
+                :class:`~schnetpack.model.NNEnsemble`, is made to compute it
+                (:func:`~schnetpack.model.utils.activate_model_stress`, in
+                place, before compiling).
             time_key: batch key the zero path time is written to for a
                 pseudo-force model
             enable_grad: run the model with autograd enabled (default: for a
@@ -272,6 +280,13 @@ class ForceCalculator(Calculator):
             raise ValueError("a pseudo-force has no energy, and so no stress")
         if enable_grad is None:
             enable_grad = physical
+        if stress_key is not None:
+            if isinstance(model, str):
+                model = _load_model(model)
+            members = model.models if isinstance(model, NNEnsemble) else [model]
+            for member in members:
+                if isinstance(member, AtomisticModel):
+                    activate_model_stress(member, stress_key)
         super().__init__(model, enable_grad=enable_grad, **kwargs)
         self.kind = kind
         self.guidance = guidance_terms(guidance)
@@ -312,10 +327,18 @@ class ForceCalculator(Calculator):
         return forces
 
     def energy(self, batch: Mapping[str, Any]) -> torch.Tensor:
-        """The energy per structure at ``batch``, in eV. Physical forces only."""
+        """
+        The energy per structure at ``batch``, in eV: the model's plus that of
+        every guidance term with an energy. Physical forces only.
+        """
         if not self.physical:
             raise TypeError("a pseudo-force has no energy behind it")
-        return self(batch)[self.energy_key]
+        energy = self(batch)[self.energy_key]
+        for term in self.guidance:
+            term_energy = term.energy(batch)
+            if term_energy is not None:
+                energy = energy + term.weight * term_energy.to(energy)
+        return energy
 
     def stress(self, batch: Mapping[str, Any]) -> torch.Tensor:
         """
@@ -352,10 +375,19 @@ class ForceCalculator(Calculator):
                 f"a {self.kind} force model must return {required}; "
                 f"got {sorted(outputs)}"
             )
-        return {
+        outputs = {
             key: value * self.output_units[key] if key in self.output_units else value
             for key, value in outputs.items()
         }
+        # a model's CastTo64 postprocessor returns float64 even on a float32 batch:
+        # the force and stress go back to the dtype of the positions the driver
+        # integrates; the energy keeps the model's precision (the AddOffsets mean
+        # of a large molecule, about -1.8e4 eV for aspirin, needs float64)
+        dtype = batch[properties.R].dtype
+        for key in (self.force_key, self.stress_key):
+            if key in outputs:
+                outputs[key] = outputs[key].to(dtype)
+        return outputs
 
 
 class FieldCalculator(Calculator):

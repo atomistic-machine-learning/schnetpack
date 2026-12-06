@@ -1,0 +1,6 @@
+# the neighbor list of the model, built out to cutoff + cutoff_skin and rebuilt for a
+# structure once one of its atoms has moved half the skin
+transform: schnetpack.transform.MatScipyNeighborList
+cutoff: null  # in the model's length unit; default: the model's cutoff (r_max for MACE)
+cutoff_skin: 2.0
+transforms: []  # run after the list is built, e.g. [{_target_: schnetpack.transform.CollectAtomTriples}]

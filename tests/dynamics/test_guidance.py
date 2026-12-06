@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 import torch
 from ase.build import molecule
@@ -124,6 +125,50 @@ def test_harmonic_restraint_returns_its_forces_and_leaves_the_batch(mixed_batch)
         assert mixed_batch[key] is value
 
 
+def periodic_pair(pbc, cell):
+    """One structure of two atoms 0.3 Angstrom apart across the cell's boundary,
+    restrained to 1 Angstrom."""
+    batch = restrained_batch([2], [[(0, 1)]], [1.0], [5.0])
+    cell = torch.tensor(cell, dtype=torch.float64)
+    near = torch.tensor([0.2, 0.3, 0.4], dtype=torch.float64)
+    shift = torch.tensor([-0.1, 0.2, 0.1], dtype=torch.float64)
+    # the second atom one cell vector a + b away from its nearest image
+    batch[properties.R] = torch.stack([near, near + shift + cell[0] + cell[1]])
+    batch[properties.cell] = cell.view(1, 3, 3)
+    batch[properties.pbc] = torch.tensor([pbc])
+    return batch, shift
+
+
+@pytest.mark.parametrize(
+    "pbc, cell",
+    [
+        # skewed, periodic in all directions
+        ([True, True, True], [[4.0, 0.0, 0.0], [1.0, 4.0, 0.0], [0.0, 0.5, 5.0]]),
+        # a slab: no third cell vector
+        ([True, True, False], [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 0.0]]),
+    ],
+)
+def test_harmonic_restraint_measures_the_nearest_periodic_image(pbc, cell):
+    batch, shift = periodic_pair(pbc, cell)
+    positions = batch[properties.R].clone().requires_grad_(True)
+
+    energy, forces = terms(batch, positions)
+    (grad,) = torch.autograd.grad(energy.sum(), positions)
+
+    expected = 0.5 * 5.0 * (torch.norm(shift) - 1.0) ** 2
+    torch.testing.assert_close(energy, expected.view(1))
+    torch.testing.assert_close(forces, -grad)
+
+
+def test_harmonic_restraint_without_pbc_measures_the_atoms_themselves():
+    batch, _ = periodic_pair([False, False, False], np.diag([4.0, 4.0, 5.0]))
+    positions = batch[properties.R]
+    energy, _ = terms(batch, positions)
+
+    d = torch.norm(positions[1] - positions[0])
+    torch.testing.assert_close(energy, (0.5 * 5.0 * (d - 1.0) ** 2).view(1))
+
+
 # --- relaxation: the restraint is part of the surface ---------------------- #
 
 
@@ -188,6 +233,29 @@ def test_force_guidance_scales_each_term_by_its_weight():
         HarmonicRestraint(weight=2.0), HarmonicRestraint(weight=0.5)
     )
     assert torch.allclose(calculator.forces(batch), 2.5 * expected)
+
+
+def test_force_calculator_energy_adds_the_weighted_restraint_energy():
+    batch = restrained_batch([3], [[(0, 2)]], [1.3], [5.0])
+    energy, _ = terms(batch, batch[properties.R])
+    calculator = restrained(HarmonicRestraint(weight=2.0))
+
+    torch.testing.assert_close(calculator.energy(batch), 2.0 * energy)
+    # the plain call stays the model's
+    assert torch.equal(calculator(batch)["energy"], torch.zeros(1, dtype=torch.float64))
+
+
+def test_guidance_without_an_energy_adds_none():
+    class Push(Guidance):
+        def forward(self, batch):
+            return torch.ones_like(batch[properties.R])
+
+    batch = restrained_batch([3], [[(0, 2)]], [1.3], [5.0])
+
+    assert Push().energy(batch) is None
+    assert torch.equal(
+        restrained(Push()).energy(batch), torch.zeros(1, dtype=torch.float64)
+    )
 
 
 def test_force_guidance_stays_out_of_the_model_outputs():

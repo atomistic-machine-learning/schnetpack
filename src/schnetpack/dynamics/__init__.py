@@ -20,7 +20,9 @@ from schnetpack.dynamics.base import *
 from schnetpack.dynamics.calculator import *
 from schnetpack.dynamics.guidance import *
 from schnetpack.dynamics.hooks import *
+from schnetpack.dynamics.md import *
 from schnetpack.dynamics.neighborlist import *
 from schnetpack.dynamics.optimize import *
 from schnetpack.dynamics.sample import *
 from schnetpack.dynamics.structures import *
+from schnetpack.dynamics.trajectory import *

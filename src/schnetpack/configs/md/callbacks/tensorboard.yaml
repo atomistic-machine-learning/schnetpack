@@ -1,0 +1,5 @@
+tensorboard:
+  _target_: schnetpack.dynamics.TensorBoardLogger
+  log_dir: ${out}/logs
+  every_n_steps: 10
+  quantities: [energy, temperature]  # and pressure, volume

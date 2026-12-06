@@ -1,14 +1,13 @@
 """Limited-memory BFGS relaxation, one inverse Hessian per structure."""
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import torch
 
 from schnetpack import properties
 from schnetpack.dynamics.optimize.optimizer import Optimizer
 from schnetpack.dynamics.structures import StructureProvider
-from schnetpack.generative.priors import Prior
 
 __all__ = ["LBFGS", "LBFGSState"]
 
@@ -77,7 +76,7 @@ class LBFGS(Optimizer):
         alpha: float | None = None,
         device: str | torch.device = "cpu",
         structures: StructureProvider | None = None,
-        prior: Prior | None = None,
+        prior: Callable[[dict], dict] | None = None,
         hooks: Sequence = (),
         key: str = properties.R,
         relax_cell: bool = False,

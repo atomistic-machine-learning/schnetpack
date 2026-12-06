@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 from ase import Atoms
+from ase.build import molecule
 
 from schnetpack import properties
 from schnetpack.dynamics import (
@@ -426,6 +427,38 @@ def test_batch_to_atoms_keeps_the_full_cell():
     inputs = make_inputs([3], cell=cell)
 
     np.testing.assert_allclose(batch_to_atoms(inputs)[0].cell[:], cell, atol=1e-5)
+
+
+def test_atoms_to_batch_carries_masses_and_momenta_back_and_forth():
+    water = molecule("H2O")
+    water.set_masses([16.0, 2.014, 2.014])  # heavy water
+    water.set_momenta(np.arange(9.0).reshape(3, 3))
+    methane = molecule("CH4")  # default masses, no momenta
+
+    batch = atoms_to_batch([water, methane], dtype=torch.float64)
+    water_back, methane_back = batch_to_atoms(batch)
+
+    np.testing.assert_allclose(
+        batch[properties.masses].numpy(),
+        np.concatenate([water.get_masses(), methane.get_masses()]),
+    )
+    np.testing.assert_allclose(
+        batch[properties.momenta].numpy(),
+        np.concatenate([water.get_momenta(), np.zeros((5, 3))]),
+    )
+    np.testing.assert_allclose(water_back.get_masses(), water.get_masses())
+    np.testing.assert_allclose(water_back.get_momenta(), water.get_momenta())
+    # default masses are not set, so a file written from the atoms has no column
+    assert not methane_back.has("masses")
+
+
+def test_atoms_to_batch_without_momenta_writes_masses_only():
+    batch = atoms_to_batch([molecule("CH4")])
+
+    assert properties.momenta not in batch
+    assert batch[properties.masses].dtype == torch.float32
+    # the defaults, rounded to float32, are still the defaults
+    assert not batch_to_atoms(batch)[0].has("masses")
 
 
 def test_atoms_to_batch_round_trips():

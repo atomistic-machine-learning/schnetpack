@@ -687,11 +687,13 @@ class Sampler(Dynamics):
         n_steps = ts.shape[0] - 1
 
         batch = self.calculator.with_time(batch, ts[0])
+        self.start_run(batch)
         for i in range(n_steps):
             batch = self.before_step(batch, i, n_steps)
             batch = self.step(batch, ts[i], ts[i + 1])
             batch = self.calculator.with_time(batch, ts[i + 1])
             batch = self.after_step(batch, i + 1, n_steps)
+        self.end_run(batch)
         return batch
 
     def step(

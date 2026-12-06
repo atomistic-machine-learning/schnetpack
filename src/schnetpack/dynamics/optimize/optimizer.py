@@ -11,7 +11,7 @@ structures and fixed atoms. A subclass is one step rule on the force —
 """
 
 import abc
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import torch
@@ -21,7 +21,6 @@ from schnetpack.dynamics.base import Dynamics
 from schnetpack.dynamics.calculator import Calculator, ForceCalculator
 from schnetpack.dynamics.optimize.cell import generalized_forces, pack, unpack
 from schnetpack.dynamics.structures import StructureProvider
-from schnetpack.generative.priors import Prior
 
 __all__ = ["Optimizer", "GradientDescent"]
 
@@ -70,14 +69,15 @@ class Optimizer(Dynamics):
     Hooks run around every step as in any
     :class:`~schnetpack.dynamics.base.Dynamics`. A run that converges early
     stops before ``n_steps``, so a hook's final
-    ``after_step(step == n_steps)`` only fires when the step limit is reached.
+    ``after_step(step == n_steps)`` only fires when the step limit is reached;
+    its ``end`` runs either way.
     """
 
     def __init__(
         self,
         calculator,
         structures: StructureProvider | None = None,
-        prior: Prior | None = None,
+        prior: Callable[[dict], dict] | None = None,
         hooks: Sequence = (),
         key: str = properties.R,
         fmax: float | None = None,
@@ -115,9 +115,8 @@ class Optimizer(Dynamics):
         if relax_cell and key != properties.R:
             raise ValueError(f"relax_cell moves the positions, not {key!r}")
         calculator.cache_last = True
-        super().__init__(
-            calculator, structures=structures, prior=prior, hooks=hooks, key=key
-        )
+        super().__init__(calculator, structures=structures, prior=prior, hooks=hooks)
+        self.key = key
         self.fmax = fmax
         self.relax_cell = relax_cell
 
@@ -227,6 +226,7 @@ class Optimizer(Dynamics):
             idx_m = torch.cat([idx_m, structures.repeat_interleave(3)])
         state = self.init_state(batch, idx_m)
 
+        self.start_run(batch)
         for i in range(n_steps):
             converged = self._converged(batch, cell_rows, idx_m)
             if converged is not None and bool(converged.all()):
@@ -251,6 +251,7 @@ class Optimizer(Dynamics):
                     ),
                 }
             batch = self.after_step(batch, i + 1, n_steps)
+        self.end_run(batch)
         return batch
 
     def init_state(self, batch: Mapping[str, Any], idx_m: torch.Tensor | None) -> Any:
@@ -307,7 +308,7 @@ class GradientDescent(Optimizer):
         step_size: float,
         fmax: float | None = None,
         structures: StructureProvider | None = None,
-        prior: Prior | None = None,
+        prior: Callable[[dict], dict] | None = None,
         hooks: Sequence = (),
         key: str = properties.R,
         relax_cell: bool = False,

@@ -24,6 +24,10 @@ for 2.x need updating. The steps are listed under
   loaders.
 - **`schnetpack.dynamics`** (new): batched optimizers, samplers, calculators,
   hooks and guidance. These loops move many structures with one model at once.
+- **Molecular dynamics in `schnetpack.dynamics`.** `schnetpack.md` is merged
+  into it: one `MolecularDynamics` runs classical, ring-polymer and
+  constant-pressure MD on the batch, calculators and hooks that relaxation and
+  sampling use, in Å, eV and fs. `spk md` replaces `spkmd`.
 - **`schnetpack.generative`** (new): building blocks for diffusion and flow
   matching on atomistic systems, in pure PyTorch.
 - **Distillation and MACE.** A model can be trained from a frozen teacher, and
@@ -89,7 +93,7 @@ spk train experiment=qm9_atomwise data.dataset.datapath=/data/qm9.db
 
 **Commands.** One `spk` command replaces the console scripts: `spktrain` →
 `spk train`, `spk predict` → `spk predict`, `spk deploy` → `spk deploy`,
-`spk convert` → `spk convert`; `spkmd` stays. Arguments are `key=value`, paths
+`spk convert` → `spk convert`, `spkmd` → `spk md`. Arguments are `key=value`, paths
 too: `spk deploy model_dir=best_model out=model.pt2`,
 `spk convert db=data.db distunit=Ang`, `spk predict model_dir=<run> db=<db> out=<folder>`
 (`modeldir=` and `cutoff=` are gone; the cutoff comes from the model).
@@ -105,6 +109,70 @@ map those paths onto the new ones. A plain `torch.load` fails with
 `ModuleNotFoundError`. A pickled model cannot be saved in the new format of 3.0
 (see Added); build the same model in Python, load its `state_dict` and save
 that. Models deployed for LAMMPS with `spkdeploy` are unchanged.
+
+**Molecular dynamics.** `schnetpack.md` is gone; its parts are in
+`schnetpack.dynamics`. The [molecular dynamics migration
+page](https://schnetpack.readthedocs.io/en/latest/migrating_md.html) shows each 2.x
+run next to its 3.0 form, in Python and on the command line.
+
+| 2.x (`schnetpack.md`)                         | 3.0 (`schnetpack.dynamics`)                    |
+| --------------------------------------------- | ---------------------------------------------- |
+| `System`, `Simulator`, `VelocityVerlet`, `RingPolymer`, `NPTVelocityVerlet`, `NPTRingPolymer` | `MolecularDynamics(calculator, time_step, thermostat=, barostat=, n_beads=)` on a batch |
+| `System.load_molecules(atoms, n_replicas)`    | `atoms_to_batch(atoms)`, `ring_polymer(batch, n_beads)` |
+| `UniformInit`, `MaxwellBoltzmannInit`         | `maxwell_boltzmann(batch, T, exact=True / False)` |
+| `PILELocalThermostat`, `PILEGlobalThermostat`, `TRPMDThermostat` | `LangevinThermostat(centroid="local" / "global" / None)` with `n_beads` > 1 |
+| `NHCRingPolymerThermostat(local=True / False)` | `NHCThermostat(centroid="local" / "global")` |
+| `RPMDGLEThermostat`, `PIGLETThermostat`       | `GLEThermostat` (one matrix set, or one per normal mode) |
+| `BerendsenThermostat`, `LangevinThermostat`, `NHCThermostat`, `GLEThermostat`, `NHCBarostatIsotropic`, `NHCBarostatAnisotropic`, `PILEBarostat`, `RemoveCOMMotion`, `WrapPositions`, `TensorBoardLogger` | the same names |
+| `SchNetPackCalculator`, `SchNetPackEnsembleCalculator` | `ForceCalculator`, `EnsembleCalculator` |
+| `LJCalculator`, `OrcaCalculator`              | `ForceCalculator(LJModel(...))`, `ForceCalculator(AseModel(ase.calculators.orca.ORCA(...)), enable_grad=False)` |
+| `NeighborListMD(cutoff, cutoff_shell, base_nbl)` | `BatchNeighborList(transform(cutoff=...), cutoff_skin=)` |
+| `FileLogger` with `MoleculeStream`, `PropertyStream` | `TrajectoryWriter(path, properties=, velocities=)` |
+| `Checkpoint(checkpoint_file)`, `Simulator.restart_simulation` | `Checkpoint(path)`, `load_checkpoint(path)` and `run` again |
+| `schnetpack.md.data.HDF5Loader`, `PowerSpectrum`, `IRSpectrum`, `RamanSpectrum` | `schnetpack.dynamics.…` |
+| `schnetpack.md.parsers.OrcaParser` (and the other parsers) | `schnetpack.interfaces.orca.…` |
+| `schnetpack.units.kB`, `unit2internal`, `setup_md_units` | `ase.units`; `schnetpack.units.convert_units` stays |
+| `schnetpack.interfaces.AseInterface`          | `SpkCalculator` with ASE's optimizers, `Vibrations` and MD |
+
+What else changes for an MD run:
+
+- Units: the state is in Å, eV and amu; time steps and time constants are in
+  fs, temperatures in K, pressures in bar. 2.x worked in nm, kJ/mol and ps.
+- Energies keep the model's postprocessing, so they include the
+  `AddOffsets` mean and match `spk predict` and ASE. 2.x switched it off, so
+  its energies were shifted by a constant. Forces are unchanged.
+- Starting momenta: `maxwell_boltzmann` removes the centre-of-mass motion
+  weighted by mass, and `exact=True` (the `spk md` default) starts every
+  structure at the target temperature. 2.x subtracted the same momentum
+  from every atom and started above the target. Positions are no longer
+  moved to the centre of mass.
+- Trajectory files record their units. `HDF5Loader` returns Å, eV and fs and
+  reads 2.x files too (`property_units=` for the properties a 2.x file stored
+  in the model's unit). Classical copies (`n_replicas` > 1 without ring
+  polymers) are written as separate molecules.
+- On a ring polymer (`n_beads` > 1), `LangevinThermostat`, `NHCThermostat`
+  and `GLEThermostat` act on the normal modes: they are PILE-L, the local
+  ring-polymer NHC and PI-GLE. In 2.x these classes acted on each bead alone.
+- An ensemble reports one `Uncertainty` value per structure; the
+  per-component `<property>_var` keys are gone.
+- 2.x checkpoints cannot be read. A 3.0 checkpoint is a batch: it loads with
+  `weights_only=True` and carries the random generator, so a restarted run
+  continues as one long run would.
+- `spk md` keeps `spkmd`'s config groups and override syntax. Renamed keys:
+  `simulation_dir` → `out`; `calculator.model_file` → `model_dir` (a model
+  file, model folder or run folder; for `calculator=spk_ensemble` a folder of
+  runs); the neighbor list's `cutoff_shell` → `cutoff_skin` and `base_nbl` →
+  `transform`, its cutoff now from the model by default; the rpmd
+  integrator's `temperature` → `bead_temperature`; `callbacks.checkpoint.checkpoint_file`
+  → `path`; `callbacks.hdf5.filename` → `path`, `data_streams` →
+  `properties` and `velocities`; `callbacks.tensorboard.log_file` →
+  `log_dir`, `properties` → `quantities`. Removed: `overwrite`,
+  `system.position_unit_input`, `system.mass_unit_input`, the initializer's
+  `remove_center_of_mass` and `wrap_positions`, and the ORCA calculator's
+  `qm_executable`, `orca_template`, `compdir` and `adaptive` (ASE's ORCA
+  calculator takes its own keys under `calculator.model.calculator`).
+  `device` defaults to CUDA only when it is available, and the model is
+  compiled by default (`calculator.compile=false` before torch 2.14).
 
 ### Added
 
@@ -196,12 +264,23 @@ that. Models deployed for LAMMPS with `spkdeploy` are unchanged.
 - How-tos for batch-wise relaxations, ensemble calculations and guidance.
   The tutorials and how-tos are now stored as jupytext `py:percent` files.
 - `py.typed`. SchNetPack now ships its type annotations.
+- Molecular dynamics in `schnetpack.dynamics`: `MolecularDynamics`
+  (classical, ring-polymer and constant-pressure), the Berendsen, Langevin,
+  Nosé–Hoover chain and GLE thermostats, the NHC and PILE barostats,
+  `maxwell_boltzmann`, `ring_polymer`, `TrajectoryWriter`, `HDF5Loader`,
+  `Checkpoint`, `TensorBoardLogger` and the vibrational spectra. A run is
+  `md.run(batch, n_steps)` and continues where the batch left off.
+- `spk md`: molecular dynamics from the command line, with `spkmd`'s config
+  groups. It writes the config it ran with, its seed included, to
+  `out/.hydra/config.yaml`.
+- `AseModel`: any ASE calculator as a model on SchNetPack batches, e.g. ORCA
+  for on-the-fly MD.
 
 ### Changed
 
 - One `spk` command with subcommands replaces the `spk*` console scripts:
   `spk train`, `spk test`, `spk predict`, `spk sample`, `spk evaluate`,
-  `spk convert` and `spk deploy` (`spkmd` stays for now). Every subcommand is a
+  `spk convert`, `spk deploy` and `spk md`. Every subcommand is a
   Hydra app with `key=value` arguments; all but `spk train` write no Hydra
   output folder. `model_dir=` takes a model folder or the run folder `spk train`
   wrote. `spk test`, `spk sample` and `spk evaluate` are new.
@@ -249,8 +328,6 @@ that. Models deployed for LAMMPS with `spkdeploy` are unchanged.
 
 - `SO3net` and `PaiNN` in float64 created some tensors in float32, so
   `SO3net` used `sqrt(0.5)` rounded to float32 (a relative error of about 2e-8).
-- `spkmd` was broken in every installed wheel and sdist, because the
-  `md_configs` YAML files were not packaged.
 - `spk train` raises an error if the early-stopping metric becomes NaN or
   infinite. Before, it reported the run as finished (#802).
 - `Atomwise` with `aggregation_mode="avg"` failed for multiple outputs (#801).
@@ -259,12 +336,23 @@ that. Models deployed for LAMMPS with `spkdeploy` are unchanged.
 - Neighbor-list cache errors are logged instead of being swallowed, and
   unreadable cache files are rebuilt. All neighbor lists convert torch inputs
   to numpy the same way.
-- The MD neighbor list now runs on `BatchNeighborList`, which it shares with
+- Molecular dynamics, compared with 2.x's `schnetpack.md`: the Berendsen
+  thermostat relaxes with the time constant it is given (2.x applied the full
+  time step in each half step, so it relaxed twice as fast); the GLE thermostat
+  draws the right noise for drift matrices that are not normal, and starts its
+  auxiliary momenta from their stationary distribution; the PILE barostat
+  drifts the centroid by the exact flow; the barostats' sinh(x)/x is right for
+  negative x; PILE-G rescales every structure with its own noise; the Raman
+  spectrum's Boltzmann factor uses the right constant; an NHC barostat next to a
+  thermostat raises an error instead of dropping the thermostat; a misspelt
+  config group such as `+dynamic/thermostat=langevin` is refused instead of
+  ignored.
+- The MD neighbor list runs on `BatchNeighborList`, which it shares with
   batch-wise relaxation. This fixes its skin handling and the collection of
   atom triples.
 - Invalid escape sequences in the source, a future `SyntaxError`.
-- Mutable default arguments (`[]`, `{}`) in the MD calculators, simulator
-  hooks and `StaticExternalFields` are replaced by `None`.
+- Mutable default arguments (`[]`, `{}`) in `StaticExternalFields` are
+  replaced by `None`.
 - `schnetpack.utils.load_model(path, weights_only=...)` raised a `TypeError`.
   `weights_only` still defaults to `False`.
 - `Forces` and `Response` divided the stress by the signed cell volume, which
@@ -293,8 +381,6 @@ that. Models deployed for LAMMPS with `spkdeploy` are unchanged.
   logger. A resumed run keeps its seed unless a new one is given.
   `trainer=debug_trainer` no longer passes the removed `gpus` argument, and the
   `aim` logger config no longer doubles its repo path.
-- `script_model=True` in the MD calculators failed for models with a
-  `CastTo64` postprocessor, for `PaiNN`, and for 2.0.x model files.
 
 ### Removed
 
@@ -308,6 +394,14 @@ that. Models deployed for LAMMPS with `spkdeploy` are unchanged.
   `load_dataset` and `AtomsDataModuleError`. `ASEAtomsData` is the only
   dataset backend.
 - The `TMQM` dataset.
+- `schnetpack.md` and `spkmd`, replaced by molecular dynamics in
+  `schnetpack.dynamics` and `spk md` (see Migrating from 2.x). The ORCA output
+  parsers moved to `schnetpack.interfaces.orca`.
+- `schnetpack.interfaces.AseInterface`. Attach `SpkCalculator` to the atoms
+  and use ASE's optimizers, `Vibrations` and MD directly.
+- The MD unit system of `schnetpack.units` (`setup_md_units`,
+  `unit2internal` and constants such as `kB` and `hbar` in nm, kJ/mol and
+  ps). `convert_units` stays; constants are in `ase.units`.
 - `tox.ini` and the `black` workflow. Linting and formatting use `ruff` via
   pre-commit, and CI runs in a single `ci.yml`.
 

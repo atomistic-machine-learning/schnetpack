@@ -9,7 +9,6 @@ from schnetpack import (
     dynamics,
     generative,
     interfaces,
-    md,
     model,
     nn,
     objectives,

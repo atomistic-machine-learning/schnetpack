@@ -2,7 +2,7 @@ Command line
 ============
 
 Installing SchNetPack puts the ``spk`` command on your PATH, with one subcommand per
-job, and ``spkmd`` for molecular dynamics.
+job.
 
 .. list-table::
     :header-rows: 1
@@ -29,9 +29,9 @@ job, and ``spkmd`` for molecular dynamics.
         (``device=``, ``dtype=``). See :doc:`/guides/lammps`.
     * - ``spk convert db=<db>``
       - Set the units of an ASE database, e.g. to convert a SchNetPack 1.0 dataset.
-    * - ``spkmd``
-      - Run molecular dynamics with a trained model, from Hydra configs. See
-        :doc:`/guides/md_cli`.
+    * - ``spk md model_dir=<model> system.molecule_file=<structures> out=<folder>``
+      - Run molecular dynamics with a trained model: classical, ring polymer or at
+        constant pressure, from Hydra configs. See :doc:`/guides/md_cli`.
 
 Every command is a Hydra application: arguments are ``key=value``, and ``--help``
 prints the command's config with every key. ``model_dir=`` takes a model folder or the run

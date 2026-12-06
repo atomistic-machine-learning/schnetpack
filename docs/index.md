@@ -27,7 +27,7 @@ other properties.
 :::{grid-item-card} Molecular dynamics
 :class-card: spk-feature
 :shadow: none
-Batched MD, relaxations and ensembles in `schnetpack.md` and
+Batched MD, ring polymers, relaxations and ensembles in
 `schnetpack.dynamics`, plus ASE and LAMMPS interfaces.
 :::
 
@@ -141,6 +141,7 @@ concepts/glossary
 :caption: Migrating
 
 migrating
+migrating_md
 ```
 
 ```{toctree}
@@ -156,7 +157,6 @@ api/nn
 api/objectives
 api/lightning
 api/train
-api/md
 api/dynamics
 api/generative
 api/interfaces

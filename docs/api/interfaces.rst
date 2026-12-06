@@ -17,7 +17,7 @@ SchNetPack batches.
     SpkCalculator
     SpkEnsembleCalculator
     AtomsConverter
-    AseInterface
+    AseModel
 
 .. autosummary::
     :toctree: generated
@@ -25,6 +25,27 @@ SchNetPack batches.
 
     atoms_to_batch
     batch_to_atoms
+
+ORCA
+----
+
+Read ORCA output files, e.g. to build a database of reference calculations. To run
+ORCA as the model of a simulation, use ASE's ORCA calculator in
+:class:`~schnetpack.interfaces.ase_interface.AseModel`.
+
+.. currentmodule:: schnetpack.interfaces.orca
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+    :template: classtemplate.rst
+
+    OrcaParser
+    OrcaOutputParser
+    OrcaFormatter
+    OrcaPropertyParser
+    OrcaMainFileParser
+    OrcaHessianFileParser
 
 MACE
 ----

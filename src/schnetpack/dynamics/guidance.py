@@ -77,6 +77,16 @@ class Guidance(nn.Module):
         """
         raise NotImplementedError
 
+    def energy(self, batch: dict[str, torch.Tensor]) -> torch.Tensor | None:
+        """
+        The energy whose negative gradient :meth:`forward` is, per structure
+        ``(n_structures,)``, unweighted; None for a term without one (the
+        default). A :class:`~schnetpack.dynamics.calculator.ForceCalculator`
+        adds the weighted energy to the model's, so that molecular dynamics
+        conserves the guided total.
+        """
+        return None
+
 
 class HarmonicRestraint(Guidance):
     """
@@ -100,7 +110,11 @@ class HarmonicRestraint(Guidance):
 
     :meth:`forward` returns the forces -dE/dR ``(n_atoms, 3)`` in
     eV/Angstrom, at the positions ``batch[properties.R]`` in Angstrom;
-    :meth:`energy` gives E itself.
+    :meth:`energy` gives E itself. In a structure with periodic boundaries
+    (``batch[properties.pbc]``) a pair is measured to the nearest image of
+    its second atom, found by rounding the fractional coordinates of their
+    distance vector along the periodic cell vectors; this is the closest
+    image unless the cell is strongly skewed.
     """
 
     restraint_pairs = "_restraint_pairs"  #: default key of the restrained pairs
@@ -174,6 +188,16 @@ class HarmonicRestraint(Guidance):
         idx = pairs + first[idx_pair_m].unsqueeze(-1)
 
         r_ij = positions[idx[:, 1]] - positions[idx[:, 0]]
+        pbc = batch.get(properties.pbc)
+        if pbc is not None and bool(pbc.any()):
+            cell = batch[properties.cell].view(-1, 3, 3).to(positions)
+            periodic = pbc.view(-1, 3).to(positions.device)[idx_pair_m]
+            # pinv: a non-periodic cell vector may be zero
+            fractional = torch.einsum(
+                "pi,pij->pj", r_ij, torch.linalg.pinv(cell)[idx_pair_m]
+            )
+            shifts = torch.where(periodic, torch.round(fractional), 0.0)
+            r_ij = r_ij - torch.einsum("pi,pij->pj", shifts, cell[idx_pair_m])
         d = torch.norm(r_ij, dim=-1)
         return idx, idx_pair_m, r_ij, d, d - lengths, constants
 

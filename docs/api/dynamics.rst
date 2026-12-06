@@ -3,9 +3,11 @@ schnetpack.dynamics
 .. currentmodule:: schnetpack.dynamics
 
 Loops that move structures with a model: sampling a generative model down its reverse
-process and relaxing structures on a force field. Every driver shares the calculators and
-the hooks below, and the calculators carry the guidance; the step rules are subclasses of
-the two families' bases.
+process, relaxing structures on a force field, and molecular dynamics. Every driver
+shares the calculators and the hooks below, and the calculators carry the guidance; the
+step rules of sampling and relaxation are subclasses of the two families' bases. See
+:doc:`/tutorials/molecular_dynamics` for molecular dynamics and
+:doc:`/migrating_md` for what replaced SchNetPack 2's ``schnetpack.md``.
 
 Drivers
 -------
@@ -60,6 +62,95 @@ diffusion, and the grids its steps land on.
     KarrasGrid
 
 
+Molecular dynamics
+------------------
+
+Velocity Verlet steps on a batch, classical or as a ring polymer (``n_beads`` > 1), at
+constant energy, temperature or pressure. The state (masses, momenta, step count,
+thermostat and generator state) is kept in the batch, so a run continues where the batch
+left off. Units are Å, eV and amu; time steps and time constants are given in fs,
+temperatures in K and pressures in bar.
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+    :template: classtemplate.rst
+
+    MolecularDynamics
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+
+    maxwell_boltzmann
+    ring_polymer
+    normal_modes
+    ring_polymer_frequencies
+
+Thermostats act on the momenta before and after every step; on a ring polymer they act
+on its normal modes. :class:`LangevinThermostat` is PILE-L, PILE-G or TRPMD there
+(``centroid=``), :class:`NHCThermostat` the local or global ring-polymer chains, and
+:class:`GLEThermostat` PI-GLE or PIGLET.
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+    :template: classtemplate.rst
+
+    Thermostat
+    BerendsenThermostat
+    LangevinThermostat
+    NHCThermostat
+    GLEThermostat
+
+Barostats hold the pressure and need a calculator with a ``stress_key``. The NHC
+barostats run classical dynamics and thermostat the particles themselves; the PILE
+barostat runs ring polymers next to a thermostat.
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+    :template: classtemplate.rst
+
+    Barostat
+    NHCBarostatIsotropic
+    NHCBarostatAnisotropic
+    PILEBarostat
+
+Observables of a batch, per structure.
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+
+    kinetic_energy
+    temperature
+    volume
+    pressure
+    centroid
+    remove_translation
+    remove_rotation
+
+
+Trajectories and spectra
+------------------------
+
+:class:`TrajectoryWriter` is a hook that writes a run to an HDF5 file in Å, eV and fs;
+:class:`HDF5Loader` reads it back, and files of SchNetPack 2 as well. The spectra are
+computed from a loaded trajectory.
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+    :template: classtemplate.rst
+
+    TrajectoryWriter
+    HDF5Loader
+    PowerSpectrum
+    IRSpectrum
+    RamanSpectrum
+
+
 Calculators
 -----------
 
@@ -88,6 +179,16 @@ every structure fixed (:doc:`/guides/guided_sampling`).
 
     Hook
     FreezeScaffold
+    WrapPositions
+    Checkpoint
+    RemoveCOMMotion
+    TensorBoardLogger
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+
+    load_checkpoint
 
 
 Guidance

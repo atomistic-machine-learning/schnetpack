@@ -1,0 +1,20 @@
+# Lennard-Jones argon, a test potential with a stress; needs calculator.neighbor_list.cutoff=
+defaults:
+  - neighbor_list: matscipy
+  - _self_
+
+_target_: schnetpack.dynamics.ForceCalculator
+model:
+  _target_: schnetpack.model.LJModel
+  r_equilibrium: 3.405  # Angstrom
+  well_depth: 3.984264  # 4 epsilon in kJ/mol, epsilon = 119.8 K
+  cutoff: ${calculator.neighbor_list.cutoff}
+  healing_length: 4.0  # Angstrom
+energy_unit: kJ/mol
+position_unit: Angstrom
+energy_key: energy
+force_key: forces
+stress_key: stress
+compile: false  # LJModel is not an AtomisticModel, which the compiled graph takes
+neighbor_list:
+  cutoff: ???

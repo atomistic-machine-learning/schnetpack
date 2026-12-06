@@ -1,0 +1,5 @@
+# PILE: Langevin on the normal modes of a ring polymer, the centroid at 1 / time_constant
+_target_: schnetpack.dynamics.LangevinThermostat
+temperature_bath: 300.0  # K
+time_constant: 100.0  # fs, of the centroid
+centroid: local

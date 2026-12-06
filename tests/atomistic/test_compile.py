@@ -274,43 +274,6 @@ def test_ase_calculator_runs_the_compiled_model():
 
 
 @requires_compile
-def test_md_calculator_runs_the_compiled_model(tmp_path):
-    torch.manual_seed(0)
-    torch.save(potential(spk.model.SchNet).cpu(), tmp_path / "model")
-    forces = []
-    for compile_model in (True, False):
-        calculator = spk.md.calculators.SchNetPackCalculator(
-            model_file=str(tmp_path / "model"),
-            force_key=properties.forces,
-            energy_unit="eV",
-            position_unit="Angstrom",
-            neighbor_list=spk.md.neighborlist_md.NeighborListMD(
-                cutoff=CUTOFF, cutoff_shell=0.5, base_nbl=spk.transform.ASENeighborList
-            ),
-            energy_key=properties.energy,
-            required_properties=[properties.energy, properties.forces],
-            compile_model=compile_model,
-        ).to(device)
-        system = spk.md.System()
-        system.load_molecules(ase.build.molecule("CH3CH2OH"), n_replicas=2)
-        system.to(device)
-        calculator.calculate(system)
-        forces.append(system.forces)
-    torch.testing.assert_close(*forces)
-
-    with pytest.raises(spk.md.calculators.MDCalculatorError):
-        spk.md.calculators.SchNetPackCalculator(
-            model_file=str(tmp_path / "model"),
-            force_key=properties.forces,
-            energy_unit="eV",
-            position_unit="Angstrom",
-            neighbor_list=None,
-            script_model=True,
-            compile_model=True,
-        )
-
-
-@requires_compile
 def test_dynamics_calculator_compiles_atomistic_models():
     torch.manual_seed(0)
     model = potential(spk.model.SchNet).eval()

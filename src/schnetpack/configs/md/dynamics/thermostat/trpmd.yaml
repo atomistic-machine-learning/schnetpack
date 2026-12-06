@@ -1,0 +1,5 @@
+# thermostatted RPMD: the internal modes damped, the centroid left alone
+_target_: schnetpack.dynamics.LangevinThermostat
+temperature_bath: 300.0  # K
+centroid: null
+damping: 0.8
