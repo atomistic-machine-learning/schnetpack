@@ -13,8 +13,12 @@ from schnetpack.generative import (
     FlowMatching,
     GaussianInterpolant,
     GaussianSchedule,
+    GeometricSNR,
     Interpolant,
+    InverseSigmoidSNR,
+    LinearNoiseSNR,
     Schedule,
+    SNRSchedule,
     VELinear,
     VPFlowMatching,
     expand_t,
@@ -22,7 +26,15 @@ from schnetpack.generative import (
 
 
 def gaussian_schedules():
-    return [VP(), VE(2e-4, 1.0), VELinear(), VPFlowMatching()]
+    return [
+        VP(),
+        VE(2e-4, 1.0),
+        VELinear(),
+        VPFlowMatching(),
+        GeometricSNR(5e3, 1e-3),
+        InverseSigmoidSNR(1.5, 1.0),
+        LinearNoiseSNR(1e-2),
+    ]
 
 
 def all_schedules():
@@ -341,3 +353,139 @@ def test_the_parametrization_axis_does_not_leak_into_the_process(process):
         "marginal_prob",
     ]:
         assert not hasattr(process, leaked), leaked
+
+
+# --- schedules given by the signal-to-noise ratio ------------------------- #
+
+
+def snr_schedules(scale=1.7, ratio=0.3):
+    return [
+        cls(*args, scale=scale, ratio=ratio, variance=variance)
+        for cls, args in (
+            (GeometricSNR, (200.0, 0.05)),
+            (InverseSigmoidSNR, (1.5, 1.0)),
+            (LinearNoiseSNR, (0.05,)),
+        )
+        for variance in ("preserving", "exploding")
+    ]
+
+
+@pytest.mark.parametrize(
+    "new, old",
+    [
+        (GeometricSNR(170.0, 0.17, scale=1.7, variance="exploding"), VE(0.01, 10.0)),
+        (LinearNoiseSNR(1.7 / 30.0, scale=1.7, variance="exploding"), VELinear(30.0)),
+        (InverseSigmoidSNR(eta=1.0, kappa=0.0), VPFlowMatching()),
+        (
+            GeometricSNR(
+                340.0, 0.34, scale=1.7, ratio=0.5, variance="exploding", t_max=0.9
+            ),
+            VE(0.01, 10.0, t_max=0.9),
+        ),
+        (
+            LinearNoiseSNR(
+                3.4 / 30.0, scale=1.7, ratio=0.5, variance="exploding", t_max=0.9
+            ),
+            VELinear(30.0, t_max=0.9),
+        ),
+    ],
+    ids=["VE", "VELinear", "VPFlowMatching", "VE-ratio", "VELinear-ratio"],
+)
+def test_snr_schedules_reproduce_the_schedules_they_generalize(new, old):
+    t = interior_times(old, n=50)
+    assert new.sigma_max == pytest.approx(old.sigma_max)
+    for name in ("a", "b", "sigma", "a_dot", "sigma_dot", "log_a_dot"):
+        got, want = getattr(new, name)(t), getattr(old, name)(t)
+        assert torch.allclose(got, want, rtol=1e-9, atol=1e-12), name
+
+
+@pytest.mark.parametrize(
+    "schedule", snr_schedules(), ids=lambda s: f"{type(s).__name__}-{s.preserving}"
+)
+def test_snr_schedule_has_the_snr_and_the_variance_it_states(schedule):
+    t = interior_times(schedule, n=20)
+    a, sigma = schedule.a(t), schedule.sigma(t)
+    snr = a * schedule.scale / sigma
+    assert torch.allclose(snr, 0.3 * schedule.log_profile(t).exp(), rtol=1e-9)
+    assert torch.allclose(snr.log(), schedule.log_snr(t), atol=1e-9)
+    assert (snr[1:] < snr[:-1]).all()
+    if schedule.preserving:
+        total = (a * schedule.scale) ** 2 + sigma**2
+        assert torch.allclose(total, torch.full_like(t, 1.7**2), rtol=1e-9)
+        assert schedule.sigma_max == 1.7
+    else:
+        assert torch.equal(a, torch.ones_like(t))
+        t_max = torch.tensor(schedule.t_max, dtype=torch.float64)
+        assert schedule.sigma_max == pytest.approx(float(schedule.sigma(t_max)))
+
+
+@pytest.mark.parametrize(
+    "schedule", snr_schedules(), ids=lambda s: f"{type(s).__name__}-{s.preserving}"
+)
+def test_snr_schedule_derivatives_match_finite_differences(schedule):
+    t = interior_times(schedule, n=20)
+    eps = 1e-6
+    for f, f_dot in (
+        (schedule.a, schedule.a_dot),
+        (schedule.sigma, schedule.sigma_dot),
+        (schedule.log_profile, schedule.log_profile_dot),
+        (schedule.log_profile, lambda t: SNRSchedule.log_profile_dot(schedule, t)),
+    ):
+        fd = (f(t + eps) - f(t - eps)) / (2 * eps)
+        assert torch.allclose(f_dot(t), fd, rtol=1e-5, atol=1e-7)
+    # g^2 = -2 sigma^2 d/dt log snr on both types (Kahouli et al., eq. 10)
+    g2 = -2.0 * schedule.sigma(t) ** 2 * schedule.log_profile_dot(t)
+    assert torch.allclose(SDE(schedule).g2(t), g2, rtol=1e-9)
+
+
+def test_both_variance_types_share_the_snr():
+    t = torch.linspace(0.05, 0.95, 20, dtype=torch.float64)
+    for vp, ve in zip(snr_schedules()[0::2], snr_schedules()[1::2]):
+        # x_t of the preserving type is that of the exploding type, scaled
+        shrink = vp.a(t)
+        assert torch.allclose(vp.sigma(t), shrink * ve.sigma(t), rtol=1e-9)
+
+
+def test_schedules_with_one_profile_keep_the_ratio_of_their_snr():
+    t = torch.linspace(0.01, 0.99, 30, dtype=torch.float64)
+    positions = InverseSigmoidSNR(1.0, 2.0, scale=1.5, variance="exploding")
+    types = InverseSigmoidSNR(1.0, 2.0, scale=0.4, ratio=0.1)
+
+    def snr(s):
+        return s.a(t) * s.scale / s.sigma(t)
+
+    assert torch.allclose(snr(types) / snr(positions), torch.full_like(t, 0.1))
+
+
+def test_inverse_sigmoid_snr_has_the_kappa_and_eta_it_states():
+    schedule = InverseSigmoidSNR(eta=1.5, kappa=1.0)
+    half = torch.tensor(0.5, dtype=torch.float64)
+    assert schedule.log_profile(half).item() == pytest.approx(1.0)
+    # the profile reaches p at t = 1 / (1 + (p exp(-kappa))^(1 / eta))
+    t = 1.0 / (1.0 + (3.0 * math.exp(-1.0)) ** (1.0 / 1.5))
+    t = torch.tensor(t, dtype=torch.float64)
+    assert schedule.log_profile(t).exp().item() == pytest.approx(3.0)
+
+
+def test_inverse_sigmoid_snr_is_finite_at_the_ends_of_the_unit_interval():
+    schedule = InverseSigmoidSNR(1.0, 2.0, scale=1.5, t_min=0.0, t_max=1.0)
+    ends = torch.tensor([0.0, 1.0], dtype=torch.float64)
+    assert schedule.a(ends).tolist() == [1.0, 0.0]
+    assert schedule.sigma(ends).tolist() == [0.0, 1.5]
+
+
+def test_snr_schedule_rejects_what_it_cannot_build():
+    with pytest.raises(ValueError, match="variance"):
+        GeometricSNR(10.0, 0.1, variance="constant")
+    with pytest.raises(ValueError, match="positive"):
+        GeometricSNR(10.0, 0.1, scale=0.0)
+    with pytest.raises(ValueError, match="positive"):
+        GeometricSNR(10.0, 0.1, ratio=0.0)
+    with pytest.raises(ValueError, match="eta"):
+        InverseSigmoidSNR(eta=0.0)
+    with pytest.raises(ValueError, match="snr_min"):
+        LinearNoiseSNR(snr_min=0.0)
+    with pytest.raises(ValueError, match="snr_min"):
+        GeometricSNR(0.1, 10.0)
+    with pytest.raises(ValueError, match="no prior"):
+        InverseSigmoidSNR(variance="exploding", t_max=1.0)
