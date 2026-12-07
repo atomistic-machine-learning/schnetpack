@@ -8,7 +8,7 @@
 #
 # $$E = \tfrac{1}{2}\, k\, (d - d_0)^2,$$
 #
-# summed per structure. Pairs, target distances and force constants are not arguments of the module but keys of the batch, so they collate with the structures, and every structure of a batch may carry its own restraints, or none. Its forward pass takes a batch and returns the restraint's `forces` per atom, in eV/Å; its `energy` method gives the energy per structure. The batch itself is left unchanged. Guidance returns no energy in general, only a force-like term, so the same contract also carries guidance that is no energy (kT ∇ log p) when sampling, on a `GenerativeCalculator`.
+# summed per structure. Pairs, target distances and force constants are not arguments of the module but keys of the batch, so they collate with the structures, and every structure of a batch may carry its own restraints, or none. Its forward pass takes a batch and returns the restraint's `forces` per atom, in eV/Å; its `energy` method gives the energy per structure. The batch itself is left unchanged. Guidance returns no energy in general, only a force-like term, so the same contract also carries guidance that is no energy (kT ∇ log p) when sampling, where the updates of a `Sampler` add it to their field; see the guide on guided sampling.
 
 # %%
 import torch
@@ -18,7 +18,6 @@ import schnetpack as spk
 from schnetpack import properties
 from schnetpack.dynamics import LBFGS, ForceCalculator, HarmonicRestraint
 from schnetpack.interfaces.ase_interface import atoms_to_batch
-from schnetpack.utils.compatibility import load_model
 
 # %% [markdown]
 # We load the force field model and build a relaxer around it. The calculator evaluates the whole batch in one model call; the `ForceCalculator` converts the model's kcal/mol to eV, so the optimizer, `FMAX` and the restraint all work in eV and Angstrom.
@@ -30,7 +29,7 @@ model_path = "../../tests/testdata/md_ethanol.model"
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # load model
-model = load_model(model_path, device=device)
+model = spk.load_model(model_path, device=device)
 cutoff = model.representation.cutoff.item()
 CUTOFF_SKIN = 0.3  # Ang
 

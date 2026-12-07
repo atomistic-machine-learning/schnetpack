@@ -427,17 +427,28 @@ class BatchCutoffNeighborList(Transform):
     is_preprocessor: bool = True
     is_postprocessor: bool = False
 
-    def __init__(self, cutoff: float, max_candidates: int = 200_000_000):
+    def __init__(
+        self,
+        cutoff: float,
+        max_candidates: int = 200_000_000,
+        max_neighbors: int | None = None,
+    ):
         """
         Args:
             cutoff: cutoff radius
             max_candidates: the most candidate pairs of a batch; more raise an
                 error instead of exhausting the memory (a nearly flat cell needs
                 many lattice shifts)
+            max_neighbors: keep only the nearest so many neighbors of every atom,
+                e.g. for the compressed cells a noisy crystal can have. Which of
+                several neighbors at the same distance stay is arbitrary, and
+                the pairs are no longer symmetric: j can be a neighbor of i
+                without i being one of j. None keeps all.
         """
         super().__init__()
         self._cutoff = cutoff
         self.max_candidates = max_candidates
+        self.max_neighbors = max_neighbors
         #: padded batches: atom rows -> the pairs they are padded to
         self.pair_capacity: dict[int, int] = {}
 
@@ -499,8 +510,20 @@ class BatchCutoffNeighborList(Transform):
         within = (Rij * Rij).sum(1) < self._cutoff**2
         kept = (within & ((i != j) | (shift != 0).any(1))).nonzero().squeeze(1)
         idx_i, idx_j, offsets = idx_i[kept], idx_j[kept], offsets[kept]
+        if self.max_neighbors is not None:
+            # the pairs by center and distance, and each pair's rank at its center
+            d2 = (Rij * Rij).sum(1)[kept]
+            order = torch.argsort(d2, stable=True)
+            order = order[torch.argsort(idx_i[order], stable=True)]
+            counts = torch.bincount(idx_i, minlength=R.shape[0])
+            first_pair = torch.cumsum(counts, 0) - counts
+            rank = (
+                torch.arange(order.shape[0], device=device) - first_pair[idx_i[order]]
+            )
+            nearest = order[rank < self.max_neighbors].sort().values
+            idx_i, idx_j, offsets = idx_i[nearest], idx_j[nearest], offsets[nearest]
         if properties.atom_mask in inputs:  # a padded batch: pad the pairs too
-            rows, n_pairs = R.shape[0], kept.shape[0]
+            rows, n_pairs = R.shape[0], idx_i.shape[0]
             capacity = self.pair_capacity.get(rows, 0)
             if n_pairs > capacity:
                 grown = int(-(-1.25 * n_pairs // 256) * 256)

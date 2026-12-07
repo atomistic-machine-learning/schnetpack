@@ -1,0 +1,6 @@
+defaults:
+  - initializer: uniform
+
+molecule_file: ???  # the structures, any file ase.io.read reads (all frames are used)
+load_system_state: null  # a checkpoint: start from its structures, masses and momenta
+n_replicas: 1  # copies of every structure: the beads with dynamics/integrator=rpmd

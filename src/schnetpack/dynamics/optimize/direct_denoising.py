@@ -6,13 +6,12 @@ The loop repeats "jump to the model's x0-estimate"; there is no time grid and no
 pseudo-energy ||x - x0||^2. Details: ``docs_new/sampling.md`` §5.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from schnetpack import properties
 from schnetpack.dynamics.calculator import Calculator, ForceCalculator
 from schnetpack.dynamics.optimize.optimizer import Optimizer
 from schnetpack.dynamics.structures import StructureProvider
-from schnetpack.generative.priors import Prior
 
 __all__ = ["DirectDenoising"]
 
@@ -40,7 +39,7 @@ class DirectDenoising(Optimizer):
         self,
         calculator,
         structures: StructureProvider | None = None,
-        prior: Prior | None = None,
+        prior: Callable[[dict], dict] | None = None,
         fmax: float | None = None,
         hooks: Sequence = (),
         key: str = properties.R,

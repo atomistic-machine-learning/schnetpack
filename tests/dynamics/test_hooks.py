@@ -8,6 +8,7 @@ from schnetpack.dynamics import (
     Dynamics,
     ForceCalculator,
     FreezeScaffold,
+    GradientDescent,
     Hook,
     UniformGrid,
 )
@@ -88,6 +89,60 @@ def test_direct_denoising_hooks_run_around_each_step_without_a_time():
     assert all(t is None for _, _, t in recorder.log)
 
 
+class Bracket(Hook):
+    """Logs start, end (with the driver and the positions) and the steps between."""
+
+    def __init__(self):
+        self.log = []
+
+    def start(self, dynamics, batch):
+        self.log.append(("start", dynamics, batch[properties.R].clone()))
+
+    def after_step(self, batch, step, n_steps):
+        self.log.append(("after", step, None))
+        return batch
+
+    def end(self, dynamics, batch):
+        self.log.append(("end", dynamics, batch[properties.R].clone()))
+
+
+def test_sampler_hooks_start_before_the_first_step_and_end_after_the_last():
+    vp = GaussianInterpolant(VP())
+    bracket = Bracket()
+    sampler = sde_sampler(batch_model(lambda x, t: -x), vp, hooks=[bracket])
+    start = vp.prior(toy_batch((3, 1)))
+
+    out = sampler.run(start, 2)
+
+    assert [entry[:2] for entry in bracket.log] == [
+        ("start", sampler),
+        ("after", 1),
+        ("after", 2),
+        ("end", sampler),
+    ]
+    assert torch.equal(bracket.log[0][2], start[properties.R])
+    assert torch.equal(bracket.log[-1][2], out[properties.R])
+
+
+def test_optimizer_hooks_end_also_after_an_early_stop():
+    # x <- x + F with F = -x lands on the minimum in one step
+    def model(batch):
+        return {"energy": torch.zeros(1), "forces": -batch[properties.R]}
+
+    bracket = Bracket()
+    optimizer = GradientDescent(
+        ForceCalculator(model), step_size=1.0, fmax=1e-3, hooks=[bracket]
+    )
+    out = optimizer.run({**toy_batch((3, 3)), properties.R: torch.ones(3, 3)}, 10)
+
+    assert [entry[:2] for entry in bracket.log] == [
+        ("start", optimizer),
+        ("after", 1),
+        ("end", optimizer),
+    ]
+    assert torch.equal(bracket.log[-1][2], out[properties.R])
+
+
 # --- scaffold ------------------------------------------------------------- #
 
 
@@ -144,7 +199,7 @@ class Descent(Dynamics):
         for i in range(n_steps):
             batch = self.before_step(batch, i, n_steps)
             force = self.calculator(batch)["forces"]
-            batch = {**batch, self.key: batch[self.key] + 0.5 * force}
+            batch = {**batch, properties.R: batch[properties.R] + 0.5 * force}
             batch = self.after_step(batch, i + 1, n_steps)
         return batch
 

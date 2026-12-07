@@ -1,0 +1,17 @@
+# ORCA on the fly through ASE's calculator, one ORCA run per structure and step, in
+# calculator.model.calculator.directory. Forces need EnGrad in the simple input.
+_target_: schnetpack.dynamics.ForceCalculator
+model:
+  _target_: schnetpack.interfaces.ase_interface.AseModel
+  calculator:
+    _target_: ase.calculators.orca.ORCA
+    profile:
+      _target_: ase.calculators.orca.OrcaProfile
+      command: ???  # the orca executable
+    orcasimpleinput: ???  # e.g. "PBE def2-SVP EnGrad"
+    orcablocks: ""
+    charge: 0
+    mult: 1
+    directory: qm_calculations
+  stress: false
+enable_grad: false

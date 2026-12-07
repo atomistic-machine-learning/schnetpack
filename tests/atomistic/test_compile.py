@@ -25,10 +25,11 @@ CUTOFF = 3.0
 REPRESENTATIONS = [spk.model.SchNet, spk.model.PaiNN, spk.model.SO3net]
 
 
-def potential(representation, stress=False):
+def potential(representation, stress=False, shared=False):
     kwargs = dict(
         n_atom_basis=16,
         n_interactions=2,
+        shared_interactions=shared,
         radial_basis=spk.nn.GaussianRBF(n_rbf=10, cutoff=CUTOFF),
         cutoff_fn=spk.nn.CosineCutoff(CUTOFF),
     )
@@ -126,6 +127,20 @@ def test_compiled_potential_matches_eager(representation):
 
 @requires_compile
 @pytest.mark.parametrize("representation", REPRESENTATIONS)
+def test_compiled_potential_with_shared_interactions_matches_eager(representation):
+    """Tracing leaves the parameters of the module that is used twice in place."""
+    torch.manual_seed(0)
+    model = potential(representation, shared=True)
+    compiled = spk.model.CompiledPotential(model)
+    batches = [molecules((5, 7)), molecules((4, 6, 8), seed=1)]
+
+    assert_matches_eager(
+        model, compiled, batches, (properties.energy, properties.forces)
+    )
+
+
+@requires_compile
+@pytest.mark.parametrize("representation", REPRESENTATIONS)
 def test_compiled_stress_of_periodic_cells_matches_eager(representation):
     torch.manual_seed(0)
     model = potential(representation, stress=True)
@@ -209,7 +224,7 @@ def test_task_runs_compiled_model_and_pickles():
     for k in (properties.energy, properties.forces):
         torch.testing.assert_close(out[k], expected[k])
 
-    # spktrain stores the whole task with torch.save
+    # spk train stores the whole task with torch.save
     copy = pickle.loads(pickle.dumps(task))
     assert copy.compiled_model.model is copy.model
     assert copy.compiled_model._graphs == {}
@@ -220,7 +235,7 @@ def test_compile_needs_torch_2_14(monkeypatch):
     monkeypatch.setattr("schnetpack.model.compile.compile_supported", lambda: False)
     with pytest.raises(RuntimeError, match="torch >= 2.14"):
         spk.model.CompiledPotential(potential(spk.model.SchNet))
-    # the task, spkpredict and the calculators all compile through it
+    # the task, spk predict and the calculators all compile through it
     with pytest.raises(RuntimeError, match="torch >= 2.14"):
         atomistic_task(compile=True)
 
@@ -256,43 +271,6 @@ def test_ase_calculator_runs_the_compiled_model():
     # a moving molecule with changing neighbors reuses the graph
     assert len(calculators[0].compiled_model._graphs) == 1
     assert calculators[1].compiled_model is None
-
-
-@requires_compile
-def test_md_calculator_runs_the_compiled_model(tmp_path):
-    torch.manual_seed(0)
-    torch.save(potential(spk.model.SchNet).cpu(), tmp_path / "model")
-    forces = []
-    for compile_model in (True, False):
-        calculator = spk.md.calculators.SchNetPackCalculator(
-            model_file=str(tmp_path / "model"),
-            force_key=properties.forces,
-            energy_unit="eV",
-            position_unit="Angstrom",
-            neighbor_list=spk.md.neighborlist_md.NeighborListMD(
-                cutoff=CUTOFF, cutoff_shell=0.5, base_nbl=spk.transform.ASENeighborList
-            ),
-            energy_key=properties.energy,
-            required_properties=[properties.energy, properties.forces],
-            compile_model=compile_model,
-        ).to(device)
-        system = spk.md.System()
-        system.load_molecules(ase.build.molecule("CH3CH2OH"), n_replicas=2)
-        system.to(device)
-        calculator.calculate(system)
-        forces.append(system.forces)
-    torch.testing.assert_close(*forces)
-
-    with pytest.raises(spk.md.calculators.MDCalculatorError):
-        spk.md.calculators.SchNetPackCalculator(
-            model_file=str(tmp_path / "model"),
-            force_key=properties.forces,
-            energy_unit="eV",
-            position_unit="Angstrom",
-            neighbor_list=None,
-            script_model=True,
-            compile_model=True,
-        )
 
 
 @requires_compile

@@ -1,0 +1,10 @@
+# generative models: the validation loss per noise level after every validation pass,
+# to loss_per_time.jsonl in the run folder and as a figure to TensorBoard (Images) or
+# Weights & Biases; the bins span [t_min, t_max] in equal steps of ln(b(t) / a(t)), the
+# log noise-to-signal ratio (ln t on VELinear)
+loss_per_time:
+  _target_: schnetpack.lightning.LossPerTime
+  n_bins: 32
+  t_min: 1e-3
+  t_max: 1.0
+  even_times: false  # true: validation draws its times in equal steps of the axis

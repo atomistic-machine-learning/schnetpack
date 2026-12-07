@@ -13,7 +13,8 @@ Three levels, each a special case of the previous one:
   prior and independent coupling. Adds the noise and the score.
 
 :class:`PeriodicGaussianInterpolant` is a Gaussian interpolant of positions
-in a cell, wrapped into it. :class:`MaskNoising` masks discrete atom types. It has a schedule and a prior
+in a cell, wrapped into it; :class:`PeriodicInterpolant` moves them to a
+uniform draw in the cell (flow matching). :class:`MaskNoising` masks discrete atom types. It has a schedule and a prior
 but no interpolation, so it stays on the first level: its only field is the
 denoiser p(z0 | z_t).
 
@@ -35,7 +36,7 @@ from schnetpack.generative.priors import (
     UniformCellPrior,
 )
 from schnetpack.generative.schedules import GaussianSchedule, Schedule
-from schnetpack.utils.cell import atom_cells, minimum_image, wrap
+from schnetpack.utils.cell import atom_cells, minimum_image, structure_index, wrap
 
 __all__ = [
     "expand_t",
@@ -43,6 +44,7 @@ __all__ = [
     "Interpolant",
     "GaussianInterpolant",
     "PeriodicGaussianInterpolant",
+    "PeriodicInterpolant",
     "MaskNoising",
 ]
 
@@ -257,13 +259,28 @@ class PeriodicGaussianInterpolant(GaussianInterpolant):
     target is linear in x1, so the eps target becomes GEODE's wrapped-normal
     one (its Eq. 6) and the eps, score and x0 conversions stay as they are.
     Theory: ``docs_new/generation/new_variables.md`` §5.4.
+
+    The noise shifts all atoms of a structure by its mean, and a network that
+    sees relative positions cannot tell that shift. With ``center_target`` the
+    mean over each structure's atoms is taken out of the effective endpoint, and
+    so out of every target: for the eps target at small noise, eps minus its mean
+    over the structure. The noisy positions and the best translation-invariant
+    network stay the same; the part of the loss that no such network can reduce
+    (3 / n_atoms per structure for the eps target) is gone.
     """
 
-    def __init__(self, schedule: GaussianSchedule, n_images: int = 3):
+    def __init__(
+        self,
+        schedule: GaussianSchedule,
+        n_images: int = 3,
+        center_target: bool = False,
+    ):
         """
         Args:
             schedule: a variance-exploding schedule, a(t) = 1
             n_images: the image box spans this many cells on every side
+            center_target: take each structure's mean out of the effective
+                endpoint
 
         Raises:
             ValueError: if the schedule contracts towards an origin
@@ -280,6 +297,7 @@ class PeriodicGaussianInterpolant(GaussianInterpolant):
         )
         r = torch.arange(-n_images, n_images + 1)
         self.images = torch.cartesian_prod(r, r, r)  # (K, 3) cell shifts
+        self.center_target = center_target
 
     def perturb(self, x0, t=None, batch=None, groups=None):
         """
@@ -299,7 +317,10 @@ class PeriodicGaussianInterpolant(GaussianInterpolant):
         x_t, x0, _, t = super().perturb(x0, t, batch)
         cells = atom_cells(batch)
         x_t = wrap(x_t, cells)
-        return x_t, x0, self.effective_x1(x_t, x0, cells, t), t
+        x1 = self.effective_x1(x_t, x0, cells, t)
+        if self.center_target:
+            x1 = GaussianPrior.center(x1, structure_index(batch))
+        return x_t, x0, x1, t
 
     def effective_x1(
         self, x_t: torch.Tensor, x0: torch.Tensor, cells: torch.Tensor, t: torch.Tensor
@@ -323,6 +344,78 @@ class PeriodicGaussianInterpolant(GaussianInterpolant):
     def sampling_prior(self) -> Prior:
         """Uniform in the cell: the wrapped Gaussian at sigma_max."""
         return UniformCellPrior()
+
+
+class PeriodicInterpolant(Interpolant):
+    """
+    Interpolant of positions in a periodic cell, from the data to a point
+    drawn uniformly in the cell, along the straight line in fractional
+    coordinates (the geodesic of the flat torus, as in FlowMM [#flowmm1]_):
+
+        x_t = wrap(x0 + b(t) d),    d = minimum_image(x1 - x0).
+
+    The positions are Cartesian; the cell is read from the batch, so a cell
+    noised before the positions is the cell they move in. The schedule has
+    a + b = 1 (flow matching), for which the path does not depend on the
+    origin. The endpoint returned is x0 + d, the image of x1 next to x0, so
+    every target is that of the unwrapped pair: a velocity head regresses
+    b'(t) d.
+
+    With ``center_target`` the mean of d over each structure's atoms is taken
+    out of the endpoint, as in :class:`PeriodicGaussianInterpolant`: a network
+    that sees relative positions cannot tell a shift of all atoms.
+
+    References:
+
+    .. [#flowmm1] Miller, Chen, Sriram, Wood:
+       FlowMM: Generating Materials with Riemannian Flow Matching.
+       ICML 2024.
+    """
+
+    def __init__(self, schedule: Schedule, center_target: bool = False):
+        """
+        Args:
+            schedule: a schedule with a(t) + b(t) = 1, e.g.
+                :class:`~schnetpack.generative.schedules.FlowMatching`
+            center_target: take each structure's mean out of the endpoint
+
+        Raises:
+            ValueError: if a + b is not 1: the path would depend on the
+                origin, and a crystal has none.
+        """
+        ts = torch.linspace(schedule.t_min, schedule.t_max, 5, dtype=torch.float64)
+        if not torch.allclose(schedule.a(ts) + schedule.b(ts), torch.ones_like(ts)):
+            raise ValueError(
+                "periodic positions have no origin: use a schedule with "
+                "a(t) + b(t) = 1, e.g. FlowMatching"
+            )
+        super().__init__(schedule, prior=UniformCellPrior())
+        self.center_target = center_target
+
+    def perturb(self, x0, t=None, batch=None, groups=None):
+        """
+        Move the positions towards a uniform draw in their cell and wrap them.
+
+        Args:
+            x0: positions, shape (n_atoms, 3)
+            t: times, per atom or scalar; drawn if not given
+            batch: the batch x0 was taken from; its cell is read
+            groups: unused, the coupling is independent
+
+        Returns:
+            (x_t, x0, x1, t) with x_t wrapped and x1 the image of the draw
+            next to x0.
+        """
+        if batch is None or properties.cell not in batch:
+            raise KeyError("periodic positions are noised in the batch's cell")
+        if t is None:
+            t = self.sample_t(x0.shape[0], x0.device).to(x0.dtype)
+        cells = atom_cells(batch)
+        d = minimum_image(self.prior.draw(batch, like=x0) - x0, cells)
+        x_t = wrap(x0 + expand_t(self.schedule.b(t), x0) * d, cells)
+        if self.center_target:
+            d = GaussianPrior.center(d, structure_index(batch))
+        return x_t, x0, x0 + d, t
 
 
 class MaskNoising(ForwardNoising):

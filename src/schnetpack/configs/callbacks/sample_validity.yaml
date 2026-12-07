@@ -1,0 +1,9 @@
+# generative models of molecules: every 100 epochs, sample molecules with the model
+# as validation sees it (spk sample's settings, the run's sample: block) and log
+# validity_<n>steps and uniqueness_<n>steps; needs RDKit (pip install schnetpack[rdkit])
+sample_validity:
+  _target_: schnetpack.lightning.SampleValidity
+  every_n_epochs: 100
+  n_samples: 1000
+  n_steps: null  # default: the run's sample.n_steps
+  seed: 0

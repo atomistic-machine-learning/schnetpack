@@ -9,9 +9,14 @@ import torch.nn.functional as F
 import schnetpack.properties as properties
 from schnetpack.model_format import register
 from schnetpack.nn.activations import shifted_softplus
-from schnetpack.nn.blocks import ResidualMLP
+from schnetpack.nn.blocks import ResidualMLP, build_mlp
 
-__all__ = ["NuclearEmbedding", "ElectronicEmbedding"]
+__all__ = [
+    "NuclearEmbedding",
+    "ElectronicEmbedding",
+    "ConditionEmbedding",
+    "TimeEmbedding",
+]
 
 
 """
@@ -351,3 +356,104 @@ class ElectronicEmbedding(nn.Module):
             anorm = torch.gather(anorm, 0, idx_m)
         # return probability distribution of scaled normalized attention weights, eps is added for numerical stability (sum / batchsize equals 1)
         return self.resblock((a / (anorm + self.epsilon)).unsqueeze(-1) * v)
+
+
+@register
+class ConditionEmbedding(nn.Module):
+    """
+    Embeds a property a model is conditioned on, one scalar per structure, e.g.
+    the HOMO-LUMO gap a generated molecule should have.
+
+    The standardized value and a flag that says whether it is given go through
+    one linear layer, and the result is added to the embedding of every atom of
+    the structure: the condition appended to the atom embedding and mapped back
+    to its width, as EDM appends its context to the node features.
+
+    NaN stands for no condition: the value enters as 0 with the flag 0.
+    :class:`~schnetpack.generative.DropCondition` writes it for a share of the
+    training structures, so that one model learns the conditional and the
+    unconditional field, which classifier-free guidance combines
+    (:class:`~schnetpack.dynamics.FieldCalculator`).
+
+    Passed to a representation among its ``electronic_embeddings``.
+    """
+
+    def __init__(
+        self,
+        property_key: str,
+        num_features: int,
+        mean: float = 0.0,
+        std: float = 1.0,
+    ):
+        """
+        Args:
+            property_key: key of the condition in the spk 'inputs' dictionary,
+                one value per structure
+            num_features: dimension of the atom embedding
+            mean: mean of the condition over the training data
+            std: its standard deviation
+        """
+        super().__init__()
+        self.property_key = property_key
+        self.mean = mean
+        self.std = std
+        self.linear = nn.Linear(2, num_features)
+
+    def forward(self, input_embedding, inputs) -> torch.Tensor:
+        """
+        Args:
+            input_embedding: embedding of the nuclear charges (not read)
+            inputs: spk style input dictionary
+
+        Returns:
+            What is added to the embedding, shape (n_atoms, num_features).
+        """
+        value = inputs[self.property_key].reshape(-1, 1)
+        given = ~torch.isnan(value)
+        value = torch.where(given, (value - self.mean) / self.std, 0.0)
+        condition = torch.cat([value, given.to(value.dtype)], dim=-1)
+        return self.linear(condition)[inputs[properties.idx_m]]
+
+
+@register
+class TimeEmbedding(nn.Module):
+    """
+    Embeds a scalar per atom of the batch, e.g. the diffusion time of a generative
+    model, with a small MLP. Pass it in the ``electronic_embeddings`` of a
+    representation (SchNet, PaiNN, SO3net): it is added to the atoms' embeddings, so
+    the interactions and every head see it.
+
+    :class:`~schnetpack.model.TimeConditioning` instead adds the time to the scalar
+    features after the representation, which the interactions and the heads that
+    read other features (e.g. :class:`~schnetpack.model.AtomwiseTensor`) do not see.
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        key: str = properties.t,
+        n_hidden: int | None = None,
+        n_layers: int = 2,
+        activation: Callable = F.silu,
+    ):
+        """
+        Args:
+            num_features: dimension of the embedding
+            key: input key holding the scalar, one per atom
+            n_hidden: number of hidden units of the MLP (default: num_features)
+            n_layers: number of layers of the MLP
+            activation: activation function of the MLP
+        """
+        super().__init__()
+        self.key = key
+        self.net = build_mlp(
+            1, num_features, n_hidden or num_features, n_layers, activation
+        )
+
+    def forward(self, input_embedding, inputs) -> torch.Tensor:
+        """
+        Args:
+            input_embedding: the embedding so far (its dtype is used)
+            inputs: spk style input dictionary
+        """
+        return self.net(inputs[self.key].to(input_embedding.dtype).unsqueeze(-1))

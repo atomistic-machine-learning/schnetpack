@@ -37,6 +37,7 @@ __all__ = [
     "predict_without_postprocessing",
     "calculate_loss",
     "calculate_padded_loss",
+    "padded_loss_terms",
     "padding_mask",
 ]
 
@@ -309,6 +310,26 @@ def padding_mask(value: torch.Tensor, batch: dict[str, torch.Tensor]) -> torch.T
     return batch[properties.structure_mask]
 
 
+def padded_loss_terms(
+    outputs: list[ModelOutput],
+    pred: dict[str, torch.Tensor],
+    targets: dict[str, torch.Tensor],
+    batch: dict[str, torch.Tensor],
+) -> torch.Tensor:
+    """
+    The weighted loss of every output of a padded batch over its real rows, in the
+    order of ``outputs``, shape (n_outputs,): the terms that
+    :func:`calculate_padded_loss` sums, e.g. to log each variable of a generative
+    model beside the total.
+    """
+    terms = []
+    for output in outputs:
+        mask = padding_mask(pred[output.name], batch)
+        term = output.calculate_loss(pred, targets, weight=mask)
+        terms.append(torch.as_tensor(term, dtype=mask.dtype, device=mask.device))
+    return torch.stack(terms)
+
+
 def calculate_padded_loss(
     outputs: list[ModelOutput],
     pred: dict[str, torch.Tensor],
@@ -319,8 +340,4 @@ def calculate_padded_loss(
     Weighted composite loss of a padded batch over its real rows, with fixed shapes
     and no host sync (so it can be recorded in a CUDA graph).
     """
-    loss: torch.Tensor | float = 0.0
-    for output in outputs:
-        mask = padding_mask(pred[output.name], batch)
-        loss = loss + output.calculate_loss(pred, targets, weight=mask)
-    return loss if isinstance(loss, torch.Tensor) else torch.tensor(loss)
+    return padded_loss_terms(outputs, pred, targets, batch).sum()

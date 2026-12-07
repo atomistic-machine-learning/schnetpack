@@ -1,11 +1,15 @@
 import pytest
 import torch
+from ase.build import bulk
 
+import schnetpack as spk
+import schnetpack.transform as trn
 from schnetpack import properties
 from schnetpack.dynamics import (
     LBFGS,
     Calculator,
     DirectDenoising,
+    EnsembleCalculator,
     FieldCalculator,
     ForceCalculator,
     Heun,
@@ -19,6 +23,7 @@ from schnetpack.generative import (
     Variable,
     VelocityParametrization,
 )
+from schnetpack.model.compile import compile_supported
 
 
 class InPlaceNeighborList:
@@ -361,3 +366,168 @@ def test_a_pseudo_force_has_no_energy_and_no_stress():
         ForceCalculator(zero_model, kind="pseudo", stress_key="stress")
     with pytest.raises(ValueError, match="kind"):
         ForceCalculator(zero_model, kind="virtual")
+
+
+# ------------------------------------------------------------------ classifier-free guidance
+
+
+class ConditionalModel:
+    """eps = gap * R with a condition and -R without one, per atom."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, batch):
+        self.calls += 1
+        gap = batch["gap"][batch[properties.idx_m], None]
+        positions = batch[properties.R]
+        eps = torch.where(torch.isnan(gap), -positions, gap * positions)
+        return {"eps_pred": eps}
+
+
+def conditioned_batch():
+    n_atoms = torch.tensor([2, 3])
+    return {
+        properties.R: torch.randn(5, 3),
+        properties.n_atoms: n_atoms,
+        properties.idx_m: torch.repeat_interleave(torch.arange(2), n_atoms),
+        "gap": torch.tensor([2.0, 5.0]),
+    }
+
+
+def test_cfg_combines_the_conditional_and_the_unconditional_heads():
+    torch.manual_seed(0)
+    batch = conditioned_batch()
+    model = ConditionalModel()
+    calculator = FieldCalculator(model, cfg_scale=1.5, condition_keys=["gap"])
+
+    eps = calculator(batch)["eps_pred"]
+
+    positions = batch[properties.R]
+    conditional = batch["gap"][batch[properties.idx_m], None] * positions
+    torch.testing.assert_close(eps, 2.5 * conditional + 1.5 * positions)
+    assert model.calls == 2
+    # the sampler's batch keeps its condition
+    torch.testing.assert_close(batch["gap"], torch.tensor([2.0, 5.0]))
+
+
+def test_cfg_scale_zero_is_one_call_of_the_conditional_model():
+    torch.manual_seed(0)
+    batch = conditioned_batch()
+    model = ConditionalModel()
+    eps = FieldCalculator(model)(batch)["eps_pred"]
+    gap = batch["gap"][batch[properties.idx_m], None]
+    torch.testing.assert_close(eps, gap * batch[properties.R])
+    assert model.calls == 1
+
+
+def test_cfg_scale_minus_one_is_the_unconditional_model():
+    torch.manual_seed(0)
+    batch = conditioned_batch()
+    calculator = FieldCalculator(
+        ConditionalModel(), cfg_scale=-1.0, condition_keys=["gap"]
+    )
+    torch.testing.assert_close(calculator(batch)["eps_pred"], -batch[properties.R])
+
+
+def test_cfg_needs_the_condition_keys():
+    with pytest.raises(ValueError, match="condition_keys"):
+        FieldCalculator(ConditionalModel(), cfg_scale=2.0)
+
+
+def test_cfg_on_the_head_is_cfg_on_the_field_an_update_steps_on():
+    # eps -> x0 is affine at a given x_t and t, and the two weights add up to 1
+    torch.manual_seed(0)
+    batch = conditioned_batch()
+    schedule, w = VP(), 1.5
+    x_t, t = batch[properties.R], torch.tensor(0.4)
+
+    def x0(calculator):
+        eps = calculator(batch)["eps_pred"]
+        return EpsParametrization().to_x0(schedule, eps, x_t, t)
+
+    guided = x0(
+        FieldCalculator(ConditionalModel(), cfg_scale=w, condition_keys=["gap"])
+    )
+    conditional = x0(FieldCalculator(ConditionalModel()))
+    unconditional = x0(
+        FieldCalculator(ConditionalModel(), cfg_scale=-1.0, condition_keys=["gap"])
+    )
+    torch.testing.assert_close(guided, (1 + w) * conditional - w * unconditional)
+
+
+# --- the stress of a potential trained without it -------------------------- #
+
+
+def potential(stress: bool, forces: bool = True):
+    """A small seeded SchNet potential; with ``stress`` it is built to return it."""
+    torch.manual_seed(0)
+    outputs = [spk.model.Atomwise(n_in=8, output_key=properties.energy)]
+    if forces:
+        outputs.append(spk.model.Forces(calc_stress=stress))
+    return spk.model.NeuralNetworkPotential(
+        representation=spk.model.SchNet(
+            n_atom_basis=8,
+            n_interactions=1,
+            radial_basis=spk.nn.GaussianRBF(n_rbf=8, cutoff=3.0),
+            cutoff_fn=spk.nn.CosineCutoff(3.0),
+        ),
+        input_modules=([spk.model.Strain()] if stress else [])
+        + [spk.model.PairwiseDistances()],
+        output_modules=outputs,
+    ).double()
+
+
+def crystal_batch():
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True).repeat((2, 1, 1))
+    atoms.rattle(0.05, seed=0)
+    converter = spk.interfaces.AtomsConverter(
+        neighbor_list=trn.MatScipyNeighborList(cutoff=3.0), dtype=torch.float64
+    )
+    return converter(atoms)
+
+
+def test_stress_key_makes_a_potential_without_stress_compute_it():
+    batch = crystal_batch()
+    expected = ForceCalculator(potential(stress=True), stress_key="stress").stress(
+        batch
+    )
+
+    stress = ForceCalculator(potential(stress=False), stress_key="stress").stress(batch)
+
+    torch.testing.assert_close(stress, expected)
+    assert stress.abs().max() > 1e-6
+
+
+def test_stress_key_makes_every_ensemble_member_compute_it():
+    batch = crystal_batch()
+    expected = ForceCalculator(potential(stress=True), stress_key="stress").stress(
+        batch
+    )
+    members = [potential(stress=False), potential(stress=False)]
+
+    calculator = EnsembleCalculator(members, stress_key="stress")
+
+    assert all("stress" in member.model_outputs for member in members)
+    # equal members: their mean is each one's
+    torch.testing.assert_close(calculator.stress(batch), expected)
+
+
+def test_stress_key_on_a_potential_without_forces_raises():
+    with pytest.raises(ValueError, match="no Forces or Response"):
+        ForceCalculator(potential(stress=False, forces=False), stress_key="stress")
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not compile_supported(), reason="compiling needs torch >= 2.14")
+def test_stress_key_makes_the_potential_compute_it_before_compiling():
+    batch = crystal_batch()
+    expected = ForceCalculator(potential(stress=True), stress_key="stress").stress(
+        batch
+    )
+
+    calculator = ForceCalculator(
+        potential(stress=False).eval(), stress_key="stress", compile=True
+    )
+
+    torch.testing.assert_close(calculator.stress(batch), expected)

@@ -13,7 +13,9 @@ def test_log_hyperparameters_covers_every_logger(tmp_path):
     ]
     trainer = pl.Trainer(logger=loggers, accelerator="cpu")
 
-    log_hyperparameters(OmegaConf.create({"lr": 0.1}), trainer=trainer)
+    config = OmegaConf.create({"lr": 0.1, "task": {"lr": "${lr}"}})
+    log_hyperparameters(config, trainer=trainer)
 
     for hparams in (loggers[0].experiment.hparams, loggers[1].hparams):
-        assert hparams == {"lr": 0.1}
+        assert hparams == {"lr": 0.1, "task": {"lr": 0.1}}
+        assert type(hparams["task"]) is dict

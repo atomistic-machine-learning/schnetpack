@@ -2,22 +2,22 @@
 # # Molecular dynamics in SchNetPack
 #
 # The [force field tutorial](force_fields.py) trained a model on forces and ran
-# molecular dynamics (MD) with it through ASE. SchNetPack also has an MD engine of
-# its own, `schnetpack.md` ([API](../api/md.rst)). It keeps the whole simulation in
-# PyTorch tensors, so it
+# molecular dynamics (MD) with it through ASE. SchNetPack also runs MD itself, with
+# {class}`~schnetpack.dynamics.MolecularDynamics` in `schnetpack.dynamics`
+# ([API](../api/dynamics.rst)). It keeps the whole simulation in PyTorch tensors, so it
 #
-# - runs on a GPU and propagates many molecules and replicas in one model call,
-# - adds sampling methods such as thermostats, barostats and ring-polymer MD,
-# - is built from small modules that are easy to swap or extend.
+# - runs on a GPU and moves many molecules, or the beads of a ring polymer, with one
+#   model call per step,
+# - offers thermostats, barostats and ring-polymer MD,
+# - shares its calculators, neighbor list and hooks with batch-wise relaxation and
+#   sampling.
 #
-# This page sets up a simulation of ethanol piece by piece, adds a thermostat,
-# logging and checkpoints, reads the results, and then runs ring-polymer MD and
-# MD through ASE. The [MD command line guide](../guides/md_cli.md) runs the same
-# simulations from config files with `spkmd`.
-#
-# To relax many structures at once rather than run MD, `schnetpack.dynamics` has
-# batched optimizers, shown in the
-# [batch-wise relaxation guide](../guides/batchwise_relaxations.py).
+# This page sets up a simulation of ethanol piece by piece, adds a thermostat, a
+# trajectory file and checkpoints, reads the results, and then runs ring-polymer MD
+# and MD through ASE. The [MD command line guide](../guides/md_cli.md) runs the same
+# simulations from config files with `spk md`. Coming from SchNetPack 2's
+# `schnetpack.md`? The [migration page](../migrating_md.md) sets each old run next to
+# its new form.
 
 # %%
 import os
@@ -31,7 +31,6 @@ from ase.io import read, write
 
 import schnetpack as spk
 from schnetpack import properties
-from schnetpack import units as spk_units
 
 # the example model is a pickled file saved by an older SchNetPack, which warns
 # about it on loading; `spk.load_model` loads such files as well as model folders
@@ -62,304 +61,224 @@ molecule = read(molecule_path)
 print(molecule.get_chemical_formula())
 
 # %% [markdown]
-# ## How the MD code is organised
+# ## The pieces of a simulation
 #
 # An MD code keeps track of the positions $\mathbf{R}$ and momenta $\mathbf{p}$ of
 # all nuclei. In every step it computes the forces $\mathbf{F}$ and uses them to
-# integrate Newton's equations of motion. SchNetPack splits these jobs into
-# modules:
+# integrate Newton's equations of motion. In SchNetPack three objects share this
+# work:
 #
-# ```{image} figures/md_flowchart.svg
-# :alt: The Simulator calls the Integrator, the Calculator and the System in turn.
-# :width: 200px
-# :align: center
-# ```
+# - the **batch** holds the state: atom types, positions, cells, masses and momenta,
+#   the same dictionary of tensors a data loader yields;
+# - the **calculator** computes energies and forces for the current positions,
+#   here with the trained model;
+# - the **driver**, `MolecularDynamics`, moves the batch forward in time steps,
+#   calling the calculator once per step.
 #
-# - The {class}`~schnetpack.md.System` holds the state: positions, momenta, atom
-#   types, cells and the properties the model computed.
-# - The integrator moves positions and momenta forward by one time step.
-# - The calculator computes the forces for the current positions, here with the
-#   trained model.
-# - The {class}`~schnetpack.md.Simulator` holds the other three and runs the MD
-#   loop, calling them in the right order.
+# Everything is in ASE's units: positions in Å, energies in eV, masses in amu.
+# Time steps and time constants are given in fs, temperatures in K.
 #
-# ### System
+# ### The state: a batch
 #
-# The `System` stores everything in tensors of shape
-# $N_\mathrm{replicas} \times N_\mathrm{atoms} \times \ldots$. The first dimension
-# counts copies of the same molecule, used by ring-polymer MD below; for plain MD it
-# is 1. The second runs over the atoms of all molecules, so molecules of different
-# size need no padding.
-#
-# `load_molecules` takes one ASE `Atoms` object or a list of them, the number of
-# replicas, and the length unit of the input. The MD code works in its own units
-# internally (kJ/mol, nm, Dalton) and converts the inputs.
+# `atoms_to_batch` turns ASE `Atoms` into a batch. A list of structures gives one
+# batch in which the atoms of all structures follow each other, so structures of
+# different size need no padding. We keep the state in float64; the calculator
+# runs the model in its own precision.
 
 # %%
-from schnetpack.md import System, UniformInit
+from schnetpack.interfaces.ase_interface import atoms_to_batch
 
-system = System()
-system.load_molecules(molecule, n_replicas=1, position_unit_input="Angstrom")
+batch = atoms_to_batch(molecule, dtype=torch.float64)
+print(sorted(batch))
 
 # %% [markdown]
-# All momenta are zero after loading. An initializer draws them for a given
-# temperature in K. `UniformInit` draws random momenta and rescales them to the
-# temperature; `MaxwellBoltzmannInit` draws them from the Maxwell–Boltzmann
-# distribution. Both can also move the molecule to its center of mass and remove
-# overall translation and rotation.
+# The batch has masses but no momenta yet, so the molecule would start at rest.
+# {func}`~schnetpack.dynamics.maxwell_boltzmann` draws momenta from the
+# Maxwell–Boltzmann distribution at a temperature in K. It removes the motion of
+# the centre of mass, here also the overall rotation, and `exact=True` rescales the
+# momenta so that every structure starts exactly at the temperature.
 
 # %%
-temperature = 300  # K
+from schnetpack.dynamics import maxwell_boltzmann
 
-initializer = UniformInit(
-    temperature,
-    remove_center_of_mass=True,
-    remove_translation=True,
-    remove_rotation=True,
-)
-initializer.initialize_system(system)
+temperature = 300.0  # K
 
-# %% [markdown]
-# ### Integrator
-#
-# The integrator propagates the equations of motion with a fixed time step, given
-# in fs. {class}`~schnetpack.md.integrators.VelocityVerlet` is the standard choice
-# for classical MD; 0.5 fs is
-# small enough for the fast O–H and C–H vibrations of ethanol.
-
-# %%
-from schnetpack.md.integrators import VelocityVerlet
-
-time_step = 0.5  # fs
-integrator = VelocityVerlet(time_step)
+batch = maxwell_boltzmann(batch, temperature, exact=True, remove_rotation=True)
 
 # %% [markdown]
 # ### Calculator
 #
-# The calculator connects the model to the MD code. It needs a neighbor list first.
-# {class}`~schnetpack.md.neighborlist_md.NeighborListMD` wraps any SchNetPack
-# neighbor list transform for MD. It adds a
-# buffer shell to the cutoff, so the list is only rebuilt after an atom has moved
-# far enough to cross it. Both lengths are in the units of the model, here Å.
-
-# %%
-from schnetpack.md.neighborlist_md import NeighborListMD
-
-neighbor_list = NeighborListMD(
-    cutoff=cutoff,
-    cutoff_shell=2.0,  # Angstrom
-    base_nbl=spk.transform.MatScipyNeighborList,
-)
-
-# %% [markdown]
-# {class}`~schnetpack.md.calculators.SchNetPackCalculator` loads the model from its
-# file. It needs the name of the
-# force output and the units the model works in: energies in kcal/mol and
-# positions in Å (write `"Angstrom"` or `"Ang"`; `"A"` would mean ampere). It
-# derives the force unit from these two. With `energy_key`, it also stores the
-# potential energy in the `System`. Further outputs of the model can be requested
-# with `required_properties`.
+# The calculator connects the model to the driver. It needs a neighbor list first.
+# {class}`~schnetpack.dynamics.BatchNeighborList` wraps any SchNetPack neighbor list
+# transform. It adds a skin to the cutoff and only rebuilds the list of a structure
+# after one of its atoms has moved far enough to cross it.
 #
-# The calculator switches off the model's postprocessing, so energies come out
-# without the constant mean energy the model otherwise adds back. Energy
-# differences are unaffected.
+# {class}`~schnetpack.dynamics.ForceCalculator` loads the model from its file and
+# runs it in the given precision and on the given device; single precision is
+# enough for MD with this model. It needs the units the model works in, energies
+# in kcal/mol and positions in Å (the default; write `"Angstrom"` or `"Ang"`, since
+# `"A"` would mean ampere), and converts the model's outputs to eV and Å. The
+# energies include the model's mean energy per atom (its `AddOffsets`), so they
+# match `spk predict` and ASE.
 
 # %%
-from schnetpack.md.calculators import SchNetPackCalculator
-
-calculator = SchNetPackCalculator(
-    model_path,
-    force_key="forces",
-    energy_unit="kcal/mol",
-    position_unit="Angstrom",
-    neighbor_list=neighbor_list,
-    energy_key="energy",
-)
-
-# %% [markdown]
-# ### Simulator
-#
-# The `Simulator` brings the three together. Like any PyTorch module it moves to a
-# device and a precision with `.to`; single precision is enough for MD with this
-# model. `progress=False` turns off the progress bar.
-
-# %%
-from schnetpack.md import Simulator
+from schnetpack.dynamics import BatchNeighborList, ForceCalculator
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
-simulator = Simulator(system, integrator, calculator, progress=False)
-simulator = simulator.to(torch.float32).to(device)
+calculator = ForceCalculator(
+    model_path,
+    energy_unit="kcal/mol",
+    neighbor_list=BatchNeighborList(
+        spk.transform.MatScipyNeighborList(cutoff=cutoff),
+        cutoff_skin=2.0,  # Angstrom
+    ),
+    device=device,
+    dtype=torch.float32,
+)
 
 # %% [markdown]
-# `simulate` runs a number of steps. The simulator keeps its state, so a second
-# call continues the trajectory. 100 steps of 0.5 fs are 50 fs.
+# ### Driver
+#
+# {class}`~schnetpack.dynamics.MolecularDynamics` integrates the equations of motion
+# with velocity Verlet steps of a fixed length; 0.5 fs is small enough for the fast
+# O–H and C–H vibrations of ethanol. Without a thermostat it keeps the total energy
+# constant (an $NVE$ simulation).
+#
+# `run` takes a batch and a number of steps and returns the batch after the last
+# step, with the momenta, the energy and forces of that step, and the step count.
+# Running the returned batch again continues the trajectory: two runs of 100 steps
+# are one run of 200. 100 steps of 0.5 fs are 50 fs. `spk.dynamics.temperature`
+# computes the temperature of every structure from the momenta of a batch.
 
 # %%
-simulator.simulate(100)
-simulator.simulate(100)
-print("steps:", simulator.step)
-print(f"temperature: {simulator.system.temperature.item():.0f} K")
+from schnetpack.dynamics import MolecularDynamics
+
+
+def batch_temperature(batch):
+    """The temperature of every structure in a batch, in K."""
+    return spk.dynamics.temperature(
+        batch[properties.momenta],
+        batch[properties.masses],
+        batch[properties.idx_m],
+        batch[properties.n_atoms],
+    )
+
+
+md = MolecularDynamics(calculator, time_step=0.5)  # fs
+
+batch = md.run(batch, 100)
+batch = md.run(batch, 100)
+print("steps:", batch[md.step_key].item())
+print(f"temperature: {batch_temperature(batch).item():.0f} K")
 
 # %% [markdown]
-# This run kept no record of what happened. Collecting data, like most other
-# additions to plain MD, is the job of simulation hooks.
+# This run kept no record of what happened. A thermostat changes the dynamics, and
+# hooks record it.
 #
-# ## Simulation hooks
-#
-# A hook is a set of instructions the simulator runs at fixed points of every step:
-#
-# ```{image} figures/integrator.svg
-# :alt: One MD step, with the points where hooks are called.
-# :width: 370px
-# :align: center
-# ```
-#
-# - Hooks around the two half steps of the integrator control the temperature
-#   (thermostats) or the pressure (barostats).
-# - Hooks right after the force computation can change forces and energies, for
-#   enhanced sampling such as metadynamics.
-# - Hooks at the end of the step collect and store data.
-#
-# A simulator takes any number of hooks. We add a thermostat, a log file,
-# checkpoints and a TensorBoard log.
+# ## Thermostat and hooks
 #
 # ### Thermostat
 #
 # A thermostat keeps the temperature close to that of a heat bath. The number of
-# particles $N$, the volume $V$ and the mean temperature $T$ stay constant, so
-# this is called an $NVT$ or canonical simulation. `LangevinThermostat` takes the
-# bath temperature in K and a time constant in fs, which sets how fast it pulls
-# the system towards the bath temperature. 100 fs is short, which speeds up
-# equilibration. `schnetpack.md.simulation_hooks` has more thermostats, e.g.
-# Berendsen, Nosé–Hoover chains and GLE.
+# particles $N$, the volume $V$ and the mean temperature $T$ stay constant, so this
+# is called an $NVT$ or canonical simulation. The driver calls the thermostat on the
+# momenta before and after every step.
+# {class}`~schnetpack.dynamics.LangevinThermostat` takes the bath temperature in K
+# and a time constant in fs, which sets how fast it pulls the system towards the
+# bath temperature. 100 fs is short, which speeds up equilibration.
+# `schnetpack.dynamics` also has the Berendsen, Nosé–Hoover chain
+# ({class}`~schnetpack.dynamics.NHCThermostat`) and GLE thermostats.
+#
+# A stochastic thermostat draws its noise from the driver's own random generator,
+# seeded with `seed`.
 
 # %%
-from schnetpack.md.simulation_hooks import LangevinThermostat
+from schnetpack.dynamics import LangevinThermostat
 
-thermostat = LangevinThermostat(temperature, time_constant=100)  # K, fs
+thermostat = LangevinThermostat(temperature, time_constant=100.0)  # K, fs
 
 # %% [markdown]
-# ### Logging to an HDF5 file
+# ### Hooks
 #
-# {class}`~schnetpack.md.simulation_hooks.FileLogger` writes the trajectory to an
-# HDF5 file. What it writes is set by
-# data streams:
+# A hook is called by the driver at fixed points of a run: once at its start and
+# end, and before and after every step. It can change the batch, e.g. to wrap atoms
+# back into their cell (`WrapPositions`), or record it. We add three that record:
 #
-# - `MoleculeStream` stores the positions and, optionally, the velocities.
-# - `PropertyStream` stores properties computed by the calculator, here the
-#   energy, in the calculator's units.
-#
-# The logger collects `buffer_size` steps in memory before writing them, to save
-# disk access. `every_n_steps` sets how often it records.
+# - {class}`~schnetpack.dynamics.TrajectoryWriter` writes the trajectory to an HDF5
+#   file: positions, velocities and the properties listed, here the energy. It
+#   holds `buffer_size` entries in memory between writes, and `every_n_steps` sets
+#   how often it records.
+# - {class}`~schnetpack.dynamics.Checkpoint` saves the batch every `every_n_steps`
+#   steps and at the end of the run, so the simulation can be continued after a
+#   crash or used as the start of another run.
+# - {class}`~schnetpack.dynamics.TensorBoardLogger` logs the energies and the
+#   temperature, and for constant-pressure runs the pressure and volume, to watch
+#   a running simulation with `tensorboard --logdir=<log directory>`.
 
 # %%
-from schnetpack.md.simulation_hooks import FileLogger, MoleculeStream, PropertyStream
+from schnetpack.dynamics import Checkpoint, TensorBoardLogger, TrajectoryWriter
 
 log_file = os.path.join(workdir, "simulation.hdf5")
-
-file_logger = FileLogger(
-    log_file,
-    buffer_size=100,
-    data_streams=[
-        MoleculeStream(store_velocities=True),
-        PropertyStream(target_properties=[properties.energy]),
-    ],
-    every_n_steps=1,
-    precision=32,  # store floats in single precision
-)
-
-# %% [markdown]
-# ### Checkpoints
-#
-# A checkpoint stores the full state of the simulation, so it can be continued
-# after a crash or used as the start of a new run. `Checkpoint` writes one every
-# `every_n_steps` steps and at the end of the run.
-
-# %%
-from schnetpack.md.simulation_hooks import Checkpoint
-
 checkpoint_file = os.path.join(workdir, "simulation.chk")
-checkpoint = Checkpoint(checkpoint_file, every_n_steps=100)
+
+hooks = [
+    TrajectoryWriter(log_file, every_n_steps=1, properties=[properties.energy]),
+    Checkpoint(checkpoint_file, every_n_steps=100),
+    TensorBoardLogger(os.path.join(workdir, "logs"), every_n_steps=100),
+]
 
 # %% [markdown]
-# ### TensorBoard
+# ### Running with a thermostat and hooks
 #
-# `TensorBoardLogger` logs scalars to watch a running simulation: `"energy"`
-# (potential and kinetic), `"temperature"`, and for constant-pressure runs
-# `"pressure"` and `"volume"`. View them with `tensorboard --logdir=<log directory>`.
+# A new driver with the thermostat and the hooks starts from a fresh batch, since
+# the trajectory file should start at step 0. 2000 steps are 1 ps.
 
 # %%
-from schnetpack.md.simulation_hooks import TensorBoardLogger
-
-tensorboard_logger = TensorBoardLogger(
-    os.path.join(workdir, "logs"), ["energy", "temperature"], every_n_steps=100
+md = MolecularDynamics(
+    calculator, time_step=0.5, thermostat=thermostat, hooks=hooks, seed=0
 )
 
-# %% [markdown]
-# ### Running with hooks
-#
-# The hooks go into a new simulator, which continues from the current state of the
-# `System`. 2000 steps are 1 ps.
-
-# %%
-hooks = [thermostat, file_logger, checkpoint, tensorboard_logger]
-
-simulator = Simulator(
-    system, integrator, calculator, simulator_hooks=hooks, progress=False
+start = maxwell_boltzmann(
+    atoms_to_batch(molecule, dtype=torch.float64),
+    temperature,
+    exact=True,
+    remove_rotation=True,
 )
-simulator = simulator.to(torch.float32).to(device)
-simulator.simulate(2000)
+batch = md.run(start, 2000)
 
 print(sorted(os.listdir(workdir)))
 
 # %% [markdown]
 # ## Restarting a simulation
 #
-# A checkpoint is a dictionary, read with `torch.load`. `restart_simulation`
-# restores the step count, the system and the thermostat state on a simulator. The
-# `System` can be empty: the checkpoint fills it. The file logger sees the restart
-# and appends to the existing log, which now holds 2200 steps.
+# A checkpoint is the batch, saved with `torch.save` and read back with
+# {func}`~schnetpack.dynamics.load_checkpoint`. It holds the step count and the
+# state of the random generator, so the same driver continues the run as if it had
+# never stopped. The trajectory writer sees a batch that has already run and
+# appends to its file, which now holds 2200 steps.
 
 # %%
-state = torch.load(checkpoint_file, weights_only=False)
+from schnetpack.dynamics import load_checkpoint
 
-restarted = Simulator(
-    System(),
-    integrator,
-    calculator,
-    simulator_hooks=[
-        LangevinThermostat(temperature, time_constant=100),
-        FileLogger(
-            log_file,
-            buffer_size=100,
-            data_streams=[
-                MoleculeStream(store_velocities=True),
-                PropertyStream(target_properties=[properties.energy]),
-            ],
-        ),
-    ],
-    progress=False,
-)
-restarted.restart_simulation(state)
-restarted = restarted.to(torch.float32).to(device)
-print("restarting at step", restarted.step)
+batch = load_checkpoint(checkpoint_file)
+print("restarting at step", batch[md.step_key].item())
 
-restarted.simulate(200)
+batch = md.run(batch, 200)
 
 # %% [markdown]
-# To take only positions and momenta, e.g. to start a production run from an
-# equilibrated structure with a different thermostat, load the system state alone
-# with `system.load_system_state(state["system"])`.
+# To take only the structures, masses and momenta, e.g. to start a production run
+# from an equilibrated structure with a different thermostat, load the checkpoint
+# with `load_checkpoint(checkpoint_file, extended=False)`.
 
 # %% [markdown]
-# ## Reading the HDF5 log
+# ## Reading the trajectory
 #
-# {class}`~schnetpack.md.data.HDF5Loader` reads the log file. Its `properties`
-# holds everything the file contains.
+# {class}`~schnetpack.dynamics.HDF5Loader` reads the trajectory file. Its
+# `properties` holds everything the file contains, in Å, eV and fs.
 
 # %%
-from schnetpack.md.data import HDF5Loader
+from schnetpack.dynamics import HDF5Loader
 
 data = HDF5Loader(log_file)
 print(list(data.properties))
@@ -367,25 +286,14 @@ print("entries:", data.entries)
 
 # %% [markdown]
 # Most keys are the standard SchNetPack
-# [batch keys](../concepts/glossary.md#batch-keys). The energy
-# is there twice. `energy` comes from the `PropertyStream` and is in the
-# calculator's units, kcal/mol. `energy_system` is the potential energy stored in
-# the `System` because we set `energy_key`, and is in the MD's internal unit,
-# kJ/mol.
+# [batch keys](../concepts/glossary.md#batch-keys). The energy is there twice:
+# `energy_system` is stored with the positions, and `energy` is the property the
+# writer was asked for; both are the model's potential energy in eV. `get_property`
+# reads any of them.
+# It needs to know whether the property is per atom (`atomistic=True`, e.g. forces)
+# or per molecule (e.g. energies). Helpers such as `get_potential_energy`,
+# `get_kinetic_energy` and `get_temperature` compute common quantities.
 #
-# `get_property` reads any of them. It needs to know whether the property is per
-# atom (`atomistic=True`, e.g. forces) or per molecule (e.g. energies). Helpers such
-# as `get_potential_energy`, `get_kinetic_energy` and `get_temperature` compute
-# common quantities. Converted to the same unit, both energies agree:
-
-# %%
-energy = data.get_property(properties.energy, atomistic=False)  # kcal/mol
-energy_system = data.get_potential_energy() * spk_units.convert_units(
-    "kJ/mol", "kcal/mol"
-)
-print("energies agree:", np.allclose(energy, energy_system, atol=1e-3))
-
-# %% [markdown]
 # The temperature of the run, with the bath temperature as a dotted line. A single
 # molecule of 9 atoms has few degrees of freedom, so its temperature fluctuates
 # strongly, and its running mean approaches 300 K only slowly.
@@ -393,7 +301,7 @@ print("energies agree:", np.allclose(energy, energy_system, atol=1e-3))
 # %%
 temperature_trace = data.get_temperature()  # K
 running_mean = np.cumsum(temperature_trace) / np.arange(1, data.entries + 1)
-time = np.arange(data.entries) * data.time_step / spk_units.fs
+time = np.arange(1, data.entries + 1) * data.time_step  # fs
 
 fig, ax = plt.subplots(figsize=(5, 3))
 ax.plot(time, temperature_trace, lw=0.8, label="instantaneous")
@@ -417,15 +325,10 @@ print("entries:", equilibrated.entries)
 print(f"mean temperature: {equilibrated.get_temperature().mean():.0f} K")
 
 # %% [markdown]
-# A note on units: positions, velocities and kinetic energies in the file are in
-# the internal MD units (kJ/mol, nm, Dalton, ps), temperatures in K. Properties from
-# the calculator stay in the model's units unless the calculator was given a
-# conversion, so the energies here are in kcal/mol.
-#
 # ### Structures
 #
-# `convert_to_atoms` returns the trajectory as a list of ASE `Atoms` in Å, which
-# ASE can write to any of its file formats:
+# `convert_to_atoms` returns the trajectory as a list of ASE `Atoms`, which ASE can
+# write to any of its file formats:
 
 # %%
 trajectory = data.convert_to_atoms()
@@ -435,18 +338,19 @@ print(len(trajectory), "structures")
 # %% [markdown]
 # ### Vibrational spectrum
 #
-# `schnetpack.md.data` computes vibrational spectra from a log file:
-# `PowerSpectrum` from the velocities, and `IRSpectrum` and `RamanSpectrum` for
-# models that also predict dipole moments or polarizabilities. A power spectrum is
-# the vibrational density of states. It shows every mode that *can* appear in an
-# IR or Raman spectrum, but not which ones do, or how strongly.
+# `schnetpack.dynamics` computes vibrational spectra from a trajectory:
+# {class}`~schnetpack.dynamics.PowerSpectrum` from the velocities, and `IRSpectrum`
+# and `RamanSpectrum` for models that also predict dipole moments or
+# polarizabilities. A power spectrum is the vibrational density of states. It shows
+# every mode that *can* appear in an IR or Raman spectrum, but not which ones do, or
+# how strongly.
 #
 # `resolution` is the number of time lags of the velocity autocorrelation. More
 # lags give sharper peaks but need a longer trajectory. Ours is under 1 ps, so the
 # peaks are broad.
 
 # %%
-from schnetpack.md.data import PowerSpectrum
+from schnetpack.dynamics import PowerSpectrum
 
 spectrum = PowerSpectrum(equilibrated, resolution=512)
 spectrum.compute_spectrum(molecule_idx=0)
@@ -476,68 +380,50 @@ plt.show()
 # beads, the closer the result to quantum mechanics.
 #
 # RPMD needs a model evaluation for every bead in every step, which makes cheap
-# machine-learned potentials a good fit. The beads are the replica dimension of the
-# `System`, so one model call computes all of them. Compared to classical MD, three
+# machine-learned potentials a good fit. The beads are copies of the structures in
+# one batch, so one model call computes all of them. Compared to classical MD, two
 # things change:
 #
-# - the `System` gets one replica per bead,
-# - the `RingPolymer` integrator replaces `VelocityVerlet`,
-# - the thermostat must be one for ring polymers.
+# - {func}`~schnetpack.dynamics.ring_polymer` copies the batch into beads,
+# - the driver gets `n_beads`, which adds the springs to its step.
 #
-# We use 4 beads to keep the run short; converged results need more. The
-# initializer from above handles the replicas.
+# We use 4 beads to keep the run short; converged results need more.
+# `maxwell_boltzmann` draws each bead on its own, and in equilibrium the beads are
+# at `n_beads` times the temperature, so we draw them there.
 
 # %%
+from schnetpack.dynamics import ring_polymer
+
 n_beads = 4
 
-rpmd_system = System()
-rpmd_system.load_molecules(molecule, n_replicas=n_beads, position_unit_input="Angstrom")
-initializer.initialize_system(rpmd_system)
+beads = ring_polymer(atoms_to_batch(molecule, dtype=torch.float64), n_beads)
+beads = maxwell_boltzmann(beads, n_beads * temperature)
 
 # %% [markdown]
-# The {class}`~schnetpack.md.integrators.RingPolymer` integrator needs the number
-# of beads and the temperature of the ring polymer, which sets the stiffness of the
-# springs; usually this is the bath temperature. RPMD needs a smaller time step than
-# classical MD to stay stable.
-#
-# {class}`~schnetpack.md.simulation_hooks.PILELocalThermostat` is the ring-polymer
-# counterpart of the Langevin thermostat.
-# Other ring-polymer thermostats are listed in the [MD API](../api/md.rst).
+# The springs are as stiff as the temperature of the ring polymer sets them;
+# by default it is the thermostat's. RPMD needs a smaller time step than classical
+# MD to stay stable. On a ring polymer, `LangevinThermostat` acts on the normal
+# modes of the ring: it is the PILE-L thermostat. `centroid="global"` makes it
+# PILE-G, and `centroid=None` TRPMD; `NHCThermostat` and `GLEThermostat` have
+# ring-polymer forms too ([API](../api/dynamics.rst)).
 
 # %%
-from schnetpack.md.integrators import RingPolymer
-from schnetpack.md.simulation_hooks import PILELocalThermostat
-
-rpmd_time_step = 0.25  # fs
-rpmd_integrator = RingPolymer(rpmd_time_step, n_beads, temperature)
-
 rpmd_log_file = os.path.join(workdir, "rpmd.hdf5")
-rpmd_hooks = [
-    PILELocalThermostat(temperature, time_constant=100),
-    FileLogger(
-        rpmd_log_file,
-        buffer_size=100,
-        data_streams=[
-            MoleculeStream(store_velocities=True),
-            PropertyStream(target_properties=[properties.energy]),
-        ],
-    ),
-]
+
+rpmd = MolecularDynamics(
+    calculator,
+    time_step=0.25,  # fs
+    thermostat=LangevinThermostat(temperature, time_constant=100.0),
+    n_beads=n_beads,
+    hooks=[TrajectoryWriter(rpmd_log_file, properties=[properties.energy])],
+    seed=0,
+)
 
 # %% [markdown]
-# The calculator and the simulator work as before. 800 steps of 0.25 fs are
-# 200 fs.
+# 800 steps of 0.25 fs are 200 fs.
 
 # %%
-rpmd_simulator = Simulator(
-    rpmd_system,
-    rpmd_integrator,
-    calculator,
-    simulator_hooks=rpmd_hooks,
-    progress=False,
-)
-rpmd_simulator = rpmd_simulator.to(torch.float32).to(device)
-rpmd_simulator.simulate(800)
+beads = rpmd.run(beads, 800)
 
 # %% [markdown]
 # For a ring polymer, `HDF5Loader` returns the centroid, the mean over all beads,
@@ -552,21 +438,20 @@ rpmd_simulator.simulate(800)
 # %%
 rpmd_data = HDF5Loader(rpmd_log_file, skip_initial=200)
 
-# potential energy of every bead, in kcal/mol, averaged over beads and steps
+# potential energy of every bead, averaged over beads and steps, in eV
 rpmd_energy = np.mean(
-    [
-        rpmd_data.get_property(properties.energy, atomistic=False, replica_idx=k)
-        for k in range(n_beads)
-    ]
+    [rpmd_data.get_potential_energy(replica_idx=k) for k in range(n_beads)]
 )
-classical_energy = equilibrated.get_property(properties.energy, atomistic=False)
-print(f"mean potential energy, classical MD: {classical_energy.mean():6.1f} kcal/mol")
-print(f"mean potential energy, RPMD:         {rpmd_energy:6.1f} kcal/mol")
+classical_energy = equilibrated.get_potential_energy().mean()
+print(
+    "mean potential energy, RPMD - classical MD: "
+    f"{rpmd_energy - classical_energy:.2f} eV"
+)
 
 # distance of every bead from its centroid, in Angstrom
-beads = np.stack([rpmd_data.get_positions(replica_idx=k) for k in range(n_beads)])
-spread = np.linalg.norm(beads - beads.mean(axis=0), axis=-1)
-spread = spread.mean(axis=(0, 1)) / spk_units.unit2internal("Angstrom")
+positions = np.stack([rpmd_data.get_positions(replica_idx=k) for k in range(n_beads)])
+spread = np.linalg.norm(positions - positions.mean(axis=0), axis=-1)
+spread = spread.mean(axis=(0, 1))
 
 symbols = np.array(molecule.get_chemical_symbols())
 for element in ["H", "C", "O"]:
@@ -574,21 +459,24 @@ for element in ["H", "C", "O"]:
 
 # %% [markdown]
 # Over long runs, RPMD also shifts vibrational bands: the O–H and C–H stretches
-# move to lower wavenumbers and closer to experiment. Power spectra of RPMD logs
-# are computed exactly as above.
+# move to lower wavenumbers and closer to experiment. Power spectra of RPMD
+# trajectories are computed exactly as above.
 #
 # ## MD with ASE
 #
-# The ASE interface runs SchNetPack models in ASE's MD and optimizers.
 # {class}`~schnetpack.interfaces.ase_interface.SpkCalculator` is an ASE calculator
-# for one structure at a time. It builds the
-# neighbor list for each structure and converts the model's units to ASE's eV and
-# Å. Here it drives ASE's Langevin dynamics at 300 K for 500 steps of 0.5 fs.
+# for one structure at a time, so every ASE method runs on a SchNetPack model. It
+# builds the neighbor list for each structure and converts the model's units to
+# ASE's eV and Å. Here it relaxes the molecule with ASE's `QuasiNewton`, computes
+# its normal modes with `Vibrations`, and drives ASE's Langevin dynamics at 300 K
+# for 500 steps of 0.5 fs. Relaxation and normal modes need double precision.
 
 # %%
 from ase import units
 from ase.md.langevin import Langevin
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+from ase.optimize import QuasiNewton
+from ase.vibrations import Vibrations
 
 atoms = molecule.copy()
 atoms.calc = spk.interfaces.SpkCalculator(
@@ -597,7 +485,15 @@ atoms.calc = spk.interfaces.SpkCalculator(
     energy_unit="kcal/mol",
     position_unit="Angstrom",
     device=device,
+    dtype=torch.float64,
 )
+
+QuasiNewton(atoms, logfile=None).run(fmax=1e-4)  # eV/Angstrom
+
+vibrations = Vibrations(atoms, name=os.path.join(workdir, "vibrations"))
+vibrations.run()
+wavenumbers = vibrations.get_frequencies()[6:].real  # cm^-1, rotations dropped
+print("highest normal modes (cm⁻¹):", np.round(wavenumbers[-3:]))
 
 rng = np.random.default_rng(0)
 MaxwellBoltzmannDistribution(atoms, temperature_K=temperature, rng=rng)
@@ -616,14 +512,14 @@ print(f"mean temperature: {np.mean(ase_temperatures):.0f} K")
 
 # %% [markdown]
 # ASE is the simpler route for a single structure, and it offers ASE's whole set of
-# integrators and optimizers. `schnetpack.md` is the one for GPUs, many molecules
-# or replicas at once, ring-polymer MD and custom hooks.
+# integrators, optimizers and analysis tools. `MolecularDynamics` is the one for
+# GPUs, many molecules or beads at once, ring-polymer MD and custom hooks.
 #
 # ## Summary
 #
-# A simulation in `schnetpack.md` is a `System`, an integrator and a calculator,
-# run by a `Simulator`. Hooks add thermostats, logging and checkpoints, and
-# `HDF5Loader` reads the log back for analysis. Ring-polymer MD needs only more
-# replicas, another integrator and another thermostat. For routine runs, the
-# [`spkmd` command line](../guides/md_cli.md) sets all of this up from config
-# files.
+# A simulation in SchNetPack is a batch, a `ForceCalculator` and a
+# `MolecularDynamics` driver. Thermostats and barostats are arguments of the
+# driver, hooks write the trajectory and checkpoints, and `HDF5Loader` reads the
+# trajectory back for analysis. Ring-polymer MD needs only `ring_polymer` and
+# `n_beads`. For routine runs, the [`spk md` command line](../guides/md_cli.md) sets
+# all of this up from config files.

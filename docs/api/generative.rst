@@ -133,6 +133,18 @@ Time samplers
 
 Where along the path training draws its times.
 
+The density of the times weights the noise levels against each other.
+:class:`UniformTimes`, :class:`NormalTimes` and :class:`LogNormalTimes` are fixed before
+training. :class:`AdaptiveTimes` holds a density over bins of the noise axis
+ln(b / a), which the :class:`~schnetpack.lightning.AdaptTimes` callback sets from the
+validation loss after every validation pass (``callbacks=adapt_times``); without the
+callback it is uniform on that axis.
+
+A sampler may also draw one time per variable: :class:`IndependentTimes` draws them
+independently, :class:`PathTimes` scales one drawn time per variable. The network then
+reads each variable's time under its own key, and sampling takes one time grid per
+variable (``sample.grids``).
+
 .. autosummary::
     :toctree: generated
     :nosignatures:
@@ -142,6 +154,9 @@ Where along the path training draws its times.
     UniformTimes
     NormalTimes
     LogNormalTimes
+    AdaptiveTimes
+    IndependentTimes
+    PathTimes
 
 
 Variables and views
@@ -161,7 +176,6 @@ time.
     KeyView
     PeriodicPositions
     CellParameters
-    ViewInput
 
 .. autosummary::
     :toctree: generated
@@ -173,7 +187,9 @@ time.
 Training
 --------
 
-The training step, as a data-pipeline transform over a list of variables.
+The training step, as a data-pipeline transform over a list of variables, and the
+transform that drops the condition of a share of the structures for classifier-free
+guidance.
 
 .. autosummary::
     :toctree: generated
@@ -181,3 +197,4 @@ The training step, as a data-pipeline transform over a list of variables.
     :template: classtemplate.rst
 
     Diffuse
+    DropCondition

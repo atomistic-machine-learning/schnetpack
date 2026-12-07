@@ -12,9 +12,6 @@ back into a copy, together with everything that has to follow it, so
   into the cell.
 - :class:`CellParameters`: the cell as six standardized parameters; the
   atoms follow it at fixed fractional coordinates.
-
-:class:`ViewInput` writes a view's read into a network's inputs, for a
-network conditioned on it.
 """
 
 import abc
@@ -23,10 +20,8 @@ from collections.abc import Mapping
 from typing import Any
 
 import torch
-from torch import nn
 
 from schnetpack import properties
-from schnetpack.model_format import register
 from schnetpack.utils.cell import (
     atom_cells,
     cell_to_params,
@@ -36,7 +31,7 @@ from schnetpack.utils.cell import (
     wrap,
 )
 
-__all__ = ["View", "KeyView", "PeriodicPositions", "CellParameters", "ViewInput"]
+__all__ = ["View", "KeyView", "PeriodicPositions", "CellParameters"]
 
 
 class View(abc.ABC):
@@ -197,26 +192,3 @@ class CellParameters(View):
             standard = params_to_cell(cell_to_params(old[placed]))
             rotation[placed] = torch.linalg.solve(standard, old[placed])
         return with_cell(batch, cell @ rotation)
-
-
-@register
-class ViewInput(nn.Module):
-    """
-    Writes a view's read of the inputs under ``key``: an input module for a
-    network conditioned on a variable its representation does not see, such
-    as the cell parameters of a crystal larger than the cutoff.
-    """
-
-    def __init__(self, view: View, key: str):
-        """
-        Args:
-            view: the view to read
-            key: input key the state is written to
-        """
-        super().__init__()
-        self.view = view
-        self.key = key
-
-    def forward(self, inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        inputs[self.key] = self.view.read(inputs)
-        return inputs

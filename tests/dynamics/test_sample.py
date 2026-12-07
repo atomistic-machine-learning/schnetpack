@@ -4,6 +4,7 @@ write order, centered noise and the checks at assembly.
 """
 
 import dataclasses
+import math
 
 import pytest
 import torch
@@ -14,6 +15,7 @@ from schnetpack.dynamics import (
     FieldCalculator,
     Heun,
     ODEUpdate,
+    RedrawUpdate,
     Sampler,
     SDEUpdate,
     StatisticsStructures,
@@ -37,10 +39,13 @@ from schnetpack.generative import (
     MaskedTypeWeight,
     MaskNoising,
     PeriodicGaussianInterpolant,
+    PeriodicInterpolant,
     PeriodicPositions,
+    PseudoForceParametrization,
     Variable,
     VelocityParametrization,
     VPCosine,
+    VPFlowMatching,
     X0Parametrization,
 )
 from schnetpack.generative.noising import ForwardNoising
@@ -49,6 +54,7 @@ from schnetpack.utils.cell import (
     minimum_image,
     to_cart,
     to_frac,
+    wrap,
 )
 
 N_ATOMS = (3, 4)
@@ -133,6 +139,7 @@ def counting(calls, model=network):
         (lambda v: AncestralUpdate(v), 1),
         (lambda v: ODEUpdate(v), 1),
         (lambda v: ODEUpdate(v, integrator=Heun()), 2),
+        (lambda v: RedrawUpdate(v, rate=2.0), 1),
     ],
     ids=[
         "euler-sde",
@@ -141,6 +148,7 @@ def counting(calls, model=network):
         "ancestral",
         "euler-ode",
         "heun-ode",
+        "redraw",
     ],
 )
 def test_model_calls_per_step(update, n_calls):
@@ -605,6 +613,101 @@ def test_the_exact_periodic_denoiser_recovers_a_pair_from_the_uniform_start(nois
     assert error.max() < 0.1  # sigma(t_min) = 0.01 per atom remains
 
 
+# --- the redraw step ------------------------------------------------------------ #
+
+
+def one_structure(x, cell=None):
+    batch = {
+        properties.n_atoms: torch.tensor([x.shape[0]]),
+        properties.idx_m: torch.zeros(x.shape[0], dtype=torch.long),
+        properties.R: x,
+    }
+    if cell is not None:
+        batch[properties.cell] = cell[None].clone()
+    return batch
+
+
+def test_a_redraw_without_rate_is_the_euler_step_on_flow_matching():
+    v = Variable(
+        "positions",
+        properties.R,
+        "atom",
+        Interpolant(FlowMatching(t_max=1.0), prior=GaussianPrior(centered=False)),
+        VelocityParametrization(),
+        "velocity",
+    )
+    calculator = FieldCalculator(network)
+    t, s = (
+        torch.tensor(0.6, dtype=torch.float64),
+        torch.tensor(0.5, dtype=torch.float64),
+    )
+    batch = calculator.with_time(structures(), t)
+    outputs = calculator(batch)
+    _, redrawn = RedrawUpdate(v, rate=0.0).stage(0, batch, outputs, t, batch, t, s, [])
+    _, euler = ODEUpdate(v).stage(0, batch, outputs, t, batch, t, s, [])
+    torch.testing.assert_close(redrawn, euler)
+
+
+def test_a_redraw_renews_its_share_of_the_gaussian_draw_and_keeps_its_variance():
+    torch.manual_seed(0)
+    schedule = VPFlowMatching()
+    v = Variable(
+        "positions",
+        properties.R,
+        "atom",
+        Interpolant(schedule, prior=GaussianPrior(centered=False)),
+        X0Parametrization(),
+        "x0_R",
+    )
+    t, s = (
+        torch.tensor(0.5, dtype=torch.float64),
+        torch.tensor(0.4, dtype=torch.float64),
+    )
+    x0, eps = torch.randn(2, 20000, 3, dtype=torch.float64)
+    batch = one_structure(schedule.a(t) * x0 + schedule.b(t) * eps)
+    # an exact denoiser: the implied draw is eps
+    _, x_s = RedrawUpdate(v, rate=1.0).stage(0, batch, {"x0_R": x0}, t, batch, t, s, [])
+    drawn = (x_s - schedule.a(s) * x0) / schedule.b(s)
+    rho = 1.0 - schedule.b(s) / schedule.b(t)
+    assert drawn.var().item() == pytest.approx(1.0, abs=0.02)
+    kept = (drawn * eps).mean() / eps.var()
+    assert kept.item() == pytest.approx(math.sqrt(1.0 - rho), abs=0.01)
+
+
+def test_a_redraw_of_periodic_positions_sends_its_share_of_atoms_to_new_points():
+    torch.manual_seed(0)
+    v = Variable(
+        "positions",
+        PeriodicPositions(),
+        "atom",
+        PeriodicInterpolant(FlowMatching(t_max=1.0)),
+        VelocityParametrization(),
+        "velocity",
+    )
+    n = 4000
+    cells = PAIR_CELL.expand(n, 3, 3)
+    x = to_cart(torch.rand(n, 3, dtype=torch.float64), cells)
+    velocity = torch.randn(n, 3, dtype=torch.float64)
+    t, s = (
+        torch.tensor(0.4, dtype=torch.float64),
+        torch.tensor(0.2, dtype=torch.float64),
+    )
+    batch = one_structure(x, PAIR_CELL)
+    x0 = x - t * velocity
+    _, x_s = RedrawUpdate(v, rate=1.0).stage(
+        0, batch, {"velocity": velocity}, t, batch, t, s, []
+    )
+    kept = minimum_image(x_s - wrap(x0 + s * velocity, cells), cells).norm(dim=1) < 1e-9
+    assert (~kept).double().mean().item() == pytest.approx(0.5, abs=0.05)  # rho = 1/2
+    # a renewed atom moved s times the shortest way to a uniform point
+    frac = to_frac(minimum_image(x_s - x0, cells), cells)[~kept] / s
+    assert frac.abs().max() <= 0.5 + 1e-9
+    assert frac.var().item() == pytest.approx(1.0 / 12.0, abs=0.005)
+    with pytest.raises(TypeError, match="interpolant"):
+        z = types()
+        Sampler(FieldCalculator(network), [RedrawUpdate(z, rate=1.0)], [z])
+
+
 # --- hooks and guidance --------------------------------------------------------- #
 
 
@@ -730,10 +833,13 @@ def test_updates_must_fit_the_noising():
         SDEUpdate(flow)
     with pytest.raises(TypeError, match="Gaussian interpolant"):
         Sampler(calculator, [AncestralUpdate(flow)], [flow])
-    # a head that is no velocity reaches it through the score
+    # an x0 head gives the velocity on any interpolant
     denoised = dataclasses.replace(flow, parametrization=X0Parametrization())
+    Sampler(calculator, [ODEUpdate(denoised)], [denoised])
+    # a pseudo force reaches it through the score
+    force = dataclasses.replace(flow, parametrization=PseudoForceParametrization())
     with pytest.raises(TypeError, match="through the score"):
-        Sampler(calculator, [ODEUpdate(denoised)], [denoised])
+        Sampler(calculator, [ODEUpdate(force)], [force])
 
     class Swap(ForwardNoising):
         schedule = VP()

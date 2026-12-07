@@ -75,8 +75,8 @@ jobs:
       - run: pipx run build
       - run: pipx run twine check --strict dist/*
       - name: Assert the wheel ships every hydra config and py.typed
-        # Guards the packaging bug where md_configs/**/*.yaml was absent from
-        # every build, leaving `spkmd` broken in wheel/sdist installs.
+        # Guards the packaging bug where md configs were absent from every
+        # build, leaving molecular dynamics broken in wheel/sdist installs.
         run: |
           python - <<'EOF'
           import glob, zipfile
@@ -98,9 +98,10 @@ jobs:
           python -m venv /tmp/v
           /tmp/v/bin/pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
           /tmp/v/bin/pip install --no-cache-dir dist/*.whl
-          for c in spkconvert spkdeploy spktrain spkpredict spktest spksample spkevaluate spkmd; do
-            echo "--- $c ---"
-            /tmp/v/bin/$c --help > /dev/null
+          /tmp/v/bin/spk --help
+          for c in train test predict sample md evaluate convert deploy; do
+            echo "--- spk $c ---"
+            /tmp/v/bin/spk $c --help > /dev/null
           done
 
   docs:

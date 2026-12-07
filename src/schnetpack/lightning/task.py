@@ -100,12 +100,12 @@ class AtomisticTask(pl.LightningModule):
 
     Its checkpoints hold weights and training state only, and load with
     ``torch.load(weights_only=True)``: to resume or test, build the task again (as
-    ``spktrain`` does from the run's config) and load the checkpoint into it. Outside
+    ``spk train`` does from the run's config) and load the checkpoint into it. Outside
     a resumed fit, load with ``task.load_state_dict(state, assign=True)``, so that
     the statistics keep the dtype they were trained with.
 
     ``model_blocks`` (None by default) are further plain-JSON entries that
-    ``save_model`` writes into the model's hyperparameters.json; ``spktrain`` sets
+    ``save_model`` writes into the model's hyperparameters.json; ``spk train`` sets
     them to the run's ``generative:`` and ``sample:`` blocks.
     """
 
@@ -277,8 +277,8 @@ class AtomisticTask(pl.LightningModule):
                 )
 
     def _step(self, batch, subset):
-        """Loss of one batch, summed over the outputs; logs the metrics of
-        ``subset``.
+        """Loss of one batch, summed over the outputs, and the model's predictions;
+        logs the metrics of ``subset``.
 
         Without distillation, the model is compared with the batch's labels.
         With distillation, ``Distillation.step`` also adds the teacher's
@@ -304,7 +304,7 @@ class AtomisticTask(pl.LightningModule):
                 self.log_padded_metrics(pred, targets, batch, subset)
             else:
                 self.log_metrics(pred, targets, subset)
-        return loss
+        return loss, pred
 
     def writes_train_logs(self) -> bool:
         """Whether Lightning writes this training step's logs (every
@@ -337,7 +337,7 @@ class AtomisticTask(pl.LightningModule):
     def training_step(self, batch, batch_idx):
         if self.cuda_graph:
             return self._graph_training_step(batch)
-        loss = self._step(batch, "train")
+        loss, _ = self._step(batch, "train")
         if self.writes_train_logs():
             self.log("train_loss", loss, on_step=True, on_epoch=False, prog_bar=False)
         if self.skip_loss_above is not None:
@@ -359,8 +359,10 @@ class AtomisticTask(pl.LightningModule):
         return len(batch[properties.idx])
 
     def validation_step(self, batch, batch_idx):
+        """The batch's loss, and the predictions (``pred``) for callbacks that
+        look at single rows, e.g. :class:`LossPerTime`."""
         torch.set_grad_enabled(self.grad_enabled)
-        loss = self._step(batch, "val")
+        loss, pred = self._step(batch, "val")
         self.log(
             "val_loss",
             loss,
@@ -369,11 +371,11 @@ class AtomisticTask(pl.LightningModule):
             prog_bar=True,
             batch_size=self._batch_size(batch),
         )
-        return {"val_loss": loss}
+        return {"val_loss": loss, "pred": pred}
 
     def test_step(self, batch, batch_idx):
         torch.set_grad_enabled(self.grad_enabled)
-        loss = self._step(batch, "test")
+        loss, _ = self._step(batch, "test")
         self.log(
             "test_loss",
             loss,

@@ -1,0 +1,14 @@
+# an ensemble of trained models, run as one: model_dir=<folder of spk train runs>, or
+# calculator.models=[<model folder>, ...]. The outputs are the models' mean, and the
+# uncertainty (default: AbsoluteUncertainty) is written per structure.
+defaults:
+  - neighbor_list: matscipy
+
+_target_: schnetpack.dynamics.EnsembleCalculator
+models: ${model_dir}
+energy_unit: kcal/mol  # the units the models were trained in
+position_unit: Angstrom
+energy_key: energy
+force_key: forces
+stress_key: null
+compile: false  # the compiled graph takes one AtomisticModel, not an ensemble

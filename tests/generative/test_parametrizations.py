@@ -267,6 +267,20 @@ def test_target_round_trips_to_x0(process, parametrization):
     assert torch.allclose(x0_hat, x0, rtol=1e-5, atol=1e-7)
 
 
+def test_x0_and_velocity_heads_convert_without_a_sigma():
+    # flow matching has no sigma, and its chart diverges at t = 1, where a = 0
+    schedule = FlowMatching(t_max=1.0)
+    torch.manual_seed(0)
+    x0, x1 = torch.randn(2, 16, 3, dtype=torch.float64)
+    t = torch.linspace(schedule.t_min, 1.0, 16, dtype=torch.float64)
+    x_t = (1.0 - t)[:, None] * x0 + t[:, None] * x1
+
+    velocity = X0Parametrization().to_velocity(schedule, x0, x_t, t)
+    torch.testing.assert_close(velocity, x1 - x0)
+    x0_hat = VelocityParametrization().to_x0(schedule, x1 - x0, x_t, t)
+    torch.testing.assert_close(x0_hat, x0)
+
+
 def test_parametrizations_agree_on_every_field(process):
     # All five heads, each fed its own target, must describe one and the same
     # process.

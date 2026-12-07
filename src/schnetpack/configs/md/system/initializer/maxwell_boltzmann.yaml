@@ -1,0 +1,8 @@
+# momenta drawn from the Maxwell-Boltzmann distribution at the temperature; every bead
+# of a ring polymer is drawn at it (n_replicas times it starts the centroid there)
+_target_: schnetpack.dynamics.maxwell_boltzmann
+_partial_: true
+temperature: 300.0  # K
+exact: false
+remove_translation: true
+remove_rotation: true

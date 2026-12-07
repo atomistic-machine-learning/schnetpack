@@ -27,7 +27,7 @@ other properties.
 :::{grid-item-card} Molecular dynamics
 :class-card: spk-feature
 :shadow: none
-Batched MD, relaxations and ensembles in `schnetpack.md` and
+Batched MD, ring polymers, relaxations and ensembles in
 `schnetpack.dynamics`, plus ASE and LAMMPS interfaces.
 :::
 
@@ -51,7 +51,7 @@ PyTorch Lightning.
 ```bash
 pip install --upgrade schnetpack
 mkdir spk_workdir && cd spk_workdir
-spktrain experiment=qm9_atomwise
+spk train experiment=qm9_atomwise
 ```
 
 ---
@@ -117,11 +117,13 @@ tutorials/materials
 :caption: Guides
 
 guides/configs
+guides/saving_models
 guides/training_speed
 guides/md_cli
 guides/batchwise_relaxations
 guides/ensembles_uncertainty
 guides/guidance
+guides/guided_sampling
 guides/lammps
 ```
 
@@ -139,6 +141,7 @@ concepts/glossary
 :caption: Migrating
 
 migrating
+migrating_md
 ```
 
 ```{toctree}
@@ -154,7 +157,6 @@ api/nn
 api/objectives
 api/lightning
 api/train
-api/md
 api/dynamics
 api/generative
 api/interfaces

@@ -12,7 +12,8 @@ A calculator runs a model for one family of drivers:
 - :class:`FieldCalculator` hands the
   :class:`~schnetpack.dynamics.sample.sampler.Sampler` the model's raw
   outputs at time t. Each update of the sampler converts its variable's head
-  into the field it steps on and adds its own guidance.
+  into the field it steps on and adds its own guidance. Classifier-free
+  guidance is the calculator's: it takes two model calls.
 
 Both share the plumbing of :class:`Calculator`: the device and dtype, the
 neighbor list, the gradient policy, the optional cache of the last outputs,
@@ -36,8 +37,10 @@ from torch import nn
 from schnetpack import properties
 from schnetpack.dynamics.guidance import Guidance, guidance_terms, weighted_sum
 from schnetpack.generative.variables import STRUCTURE_TIME_KEY
+from schnetpack.model.base import AtomisticModel
 from schnetpack.model.compile import CompiledPotential
 from schnetpack.model.ensemble import NNEnsemble
+from schnetpack.model.utils import activate_model_stress
 from schnetpack.uncertainty import AbsoluteUncertainty, Uncertainty
 from schnetpack.units import convert_units
 
@@ -208,8 +211,9 @@ class ForceCalculator(Calculator):
 
     :meth:`forces` adds the guidance terms — restraints such as
     :class:`~schnetpack.dynamics.guidance.HarmonicRestraint` — to the
-    model's forces, each scaled by its ``weight``; the outputs of a plain
-    call are the model's alone. On a physical force the weight is a plain
+    model's forces, each scaled by its ``weight``, and :meth:`energy` adds
+    the energies of the terms that have one; the outputs of a plain call are
+    the model's alone. On a physical force the weight is a plain
     factor. A pseudo-force is minus the gradient of the pseudo-energy
     ||x - x0||^2, in Angstrom^2, and a term of energy E enters it as w E: the
     weight converts eV to Angstrom^2, so it is in Angstrom^2/eV, and the
@@ -255,7 +259,12 @@ class ForceCalculator(Calculator):
                 ``properties.forces`` for a physical force, ``"prediction"``
                 for a pseudo-force, the raw head of a generative model)
             stress_key: model output holding the stress; None if the model
-                predicts none. Physical forces only.
+                predicts none. Physical forces only. An
+                :class:`~schnetpack.model.AtomisticModel` that lacks this
+                output, or such a member of an
+                :class:`~schnetpack.model.NNEnsemble`, is made to compute it
+                (:func:`~schnetpack.model.utils.activate_model_stress`, in
+                place, before compiling).
             time_key: batch key the zero path time is written to for a
                 pseudo-force model
             enable_grad: run the model with autograd enabled (default: for a
@@ -271,6 +280,13 @@ class ForceCalculator(Calculator):
             raise ValueError("a pseudo-force has no energy, and so no stress")
         if enable_grad is None:
             enable_grad = physical
+        if stress_key is not None:
+            if isinstance(model, str):
+                model = _load_model(model)
+            members = model.models if isinstance(model, NNEnsemble) else [model]
+            for member in members:
+                if isinstance(member, AtomisticModel):
+                    activate_model_stress(member, stress_key)
         super().__init__(model, enable_grad=enable_grad, **kwargs)
         self.kind = kind
         self.guidance = guidance_terms(guidance)
@@ -311,10 +327,27 @@ class ForceCalculator(Calculator):
         return forces
 
     def energy(self, batch: Mapping[str, Any]) -> torch.Tensor:
-        """The energy per structure at ``batch``, in eV. Physical forces only."""
+        """
+        The energy per structure at ``batch``, in eV: the model's plus that of
+        every guidance term with an energy. Physical forces only.
+        """
         if not self.physical:
             raise TypeError("a pseudo-force has no energy behind it")
-        return self(batch)[self.energy_key]
+        energy = self(batch)[self.energy_key]
+        for term in self.guidance:
+            term_energy = term.energy(batch)
+            if term_energy is not None:
+                energy = energy + term.weight * term_energy.to(energy)
+        return energy
+
+    def stress(self, batch: Mapping[str, Any]) -> torch.Tensor:
+        """
+        The stress per structure at ``batch``, ``(n_structures, 3, 3)`` in
+        eV/Angstrom^3 and positive under tension. Needs a ``stress_key``.
+        """
+        if self.stress_key is None:
+            raise TypeError("the calculator has no stress_key to read a stress from")
+        return self(batch)[self.stress_key].view(-1, 3, 3)
 
     def _evaluate(self, batch: Mapping[str, Any]) -> dict[str, torch.Tensor]:
         if self.position_conversion != 1.0:
@@ -342,10 +375,19 @@ class ForceCalculator(Calculator):
                 f"a {self.kind} force model must return {required}; "
                 f"got {sorted(outputs)}"
             )
-        return {
+        outputs = {
             key: value * self.output_units[key] if key in self.output_units else value
             for key, value in outputs.items()
         }
+        # a model's CastTo64 postprocessor returns float64 even on a float32 batch:
+        # the force and stress go back to the dtype of the positions the driver
+        # integrates; the energy keeps the model's precision (the AddOffsets mean
+        # of a large molecule, about -1.8e4 eV for aspirin, needs float64)
+        dtype = batch[properties.R].dtype
+        for key in (self.force_key, self.stress_key):
+            if key in outputs:
+                outputs[key] = outputs[key].to(dtype)
+        return outputs
 
 
 class FieldCalculator(Calculator):
@@ -359,6 +401,20 @@ class FieldCalculator(Calculator):
     :class:`~schnetpack.generative.transforms.Diffuse` writes it in
     training: per atom under ``time_key`` and per structure under
     ``structure_time_key``.
+
+    With a ``cfg_scale`` w other than 0 it applies classifier-free guidance.
+    The model is called a second time without the conditions (NaN under
+    every one of ``condition_keys``, as
+    :class:`~schnetpack.generative.transforms.DropCondition` writes them in
+    training), and every head comes back as
+
+        (1 + w) conditional - w unconditional.
+
+    The two weights add up to 1 and eps, score, x0 and velocity are affine
+    in one another at a given x_t and t, so the field an update converts the
+    head into is combined the same way. For the logits of a masked variable
+    it is p_conditional^(1 + w) / p_unconditional^w, normalized. w = 0 is
+    the conditional model, w = -1 the unconditional one.
     """
 
     def __init__(
@@ -366,6 +422,8 @@ class FieldCalculator(Calculator):
         model: str | Callable[[dict[str, torch.Tensor]], dict[str, torch.Tensor]],
         time_key: str = properties.t,
         structure_time_key: str = STRUCTURE_TIME_KEY,
+        cfg_scale: float = 0.0,
+        condition_keys: Sequence[str] = (),
         **kwargs,
     ):
         """
@@ -374,12 +432,35 @@ class FieldCalculator(Calculator):
                 updates step, or the path to a model saved on disk
             time_key: batch key for the time per atom
             structure_time_key: batch key for the time per structure
+            cfg_scale: scale w of the classifier-free guidance; 0 calls the
+                model once
+            condition_keys: batch keys of the conditions the guidance acts on
 
         Remaining keyword arguments are those of :class:`Calculator`.
         """
         super().__init__(model, **kwargs)
         self.time_key = time_key
         self.structure_time_key = structure_time_key
+        self.cfg_scale = cfg_scale
+        self.condition_keys = tuple(condition_keys)
+        if cfg_scale != 0.0 and not self.condition_keys:
+            raise ValueError(
+                f"cfg_scale = {cfg_scale} needs the condition_keys it acts on"
+            )
+
+    def _evaluate(self, batch: Mapping[str, Any]) -> dict[str, torch.Tensor]:
+        outputs = super()._evaluate(batch)
+        if self.cfg_scale == 0.0:
+            return outputs
+        no_condition = {
+            key: torch.full_like(batch[key], float("nan"))
+            for key in self.condition_keys
+        }
+        unconditional = super()._evaluate({**batch, **no_condition})
+        return {
+            key: value + self.cfg_scale * (value - unconditional[key])
+            for key, value in outputs.items()
+        }
 
     def with_time(self, batch: Mapping[str, Any], t: torch.Tensor) -> dict[str, Any]:
         """

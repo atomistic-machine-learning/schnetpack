@@ -24,7 +24,9 @@ weighted term to its field:
 The weight carries a term into the unit of its field.
 :class:`HarmonicRestraint`, a force on the positions in eV/Angstrom, enters a
 physical force with a plain factor, a pseudo-force with Angstrom^2/eV, and a
-score with 1/kT, in 1/eV.
+score with 1/kT, in 1/eV. :class:`ClassifierGuidance`, the gradient of a
+squared property error, enters a score with one over the variance of the
+property.
 """
 
 from collections.abc import Mapping, Sequence
@@ -35,7 +37,7 @@ from torch import nn
 
 from schnetpack import properties
 
-__all__ = ["Guidance", "HarmonicRestraint"]
+__all__ = ["Guidance", "HarmonicRestraint", "ClassifierGuidance"]
 
 
 class Guidance(nn.Module):
@@ -75,6 +77,16 @@ class Guidance(nn.Module):
         """
         raise NotImplementedError
 
+    def energy(self, batch: dict[str, torch.Tensor]) -> torch.Tensor | None:
+        """
+        The energy whose negative gradient :meth:`forward` is, per structure
+        ``(n_structures,)``, unweighted; None for a term without one (the
+        default). A :class:`~schnetpack.dynamics.calculator.ForceCalculator`
+        adds the weighted energy to the model's, so that molecular dynamics
+        conserves the guided total.
+        """
+        return None
+
 
 class HarmonicRestraint(Guidance):
     """
@@ -98,7 +110,11 @@ class HarmonicRestraint(Guidance):
 
     :meth:`forward` returns the forces -dE/dR ``(n_atoms, 3)`` in
     eV/Angstrom, at the positions ``batch[properties.R]`` in Angstrom;
-    :meth:`energy` gives E itself.
+    :meth:`energy` gives E itself. In a structure with periodic boundaries
+    (``batch[properties.pbc]``) a pair is measured to the nearest image of
+    its second atom, found by rounding the fractional coordinates of their
+    distance vector along the periodic cell vectors; this is the closest
+    image unless the cell is strongly skewed.
     """
 
     restraint_pairs = "_restraint_pairs"  #: default key of the restrained pairs
@@ -172,6 +188,16 @@ class HarmonicRestraint(Guidance):
         idx = pairs + first[idx_pair_m].unsqueeze(-1)
 
         r_ij = positions[idx[:, 1]] - positions[idx[:, 0]]
+        pbc = batch.get(properties.pbc)
+        if pbc is not None and bool(pbc.any()):
+            cell = batch[properties.cell].view(-1, 3, 3).to(positions)
+            periodic = pbc.view(-1, 3).to(positions.device)[idx_pair_m]
+            # pinv: a non-periodic cell vector may be zero
+            fractional = torch.einsum(
+                "pi,pij->pj", r_ij, torch.linalg.pinv(cell)[idx_pair_m]
+            )
+            shifts = torch.where(periodic, torch.round(fractional), 0.0)
+            r_ij = r_ij - torch.einsum("pi,pij->pj", shifts, cell[idx_pair_m])
         d = torch.norm(r_ij, dim=-1)
         return idx, idx_pair_m, r_ij, d, d - lengths, constants
 
@@ -196,6 +222,74 @@ class HarmonicRestraint(Guidance):
         forces.index_add_(0, idx[:, 1], f_j)
         forces.index_add_(0, idx[:, 0], -f_j)
         return forces
+
+
+class ClassifierGuidance(Guidance):
+    """
+    Guidance toward structures with a requested property y, from a model
+    that predicts the property on noised structures.
+
+    With a Gaussian likelihood of width s around the prediction,
+    log p_t(y | x) = -(model(x, t) - y)^2 / (2 s^2) up to a constant, and
+    :meth:`forward` returns its gradient by the positions for s = 1,
+
+        G = -1/2 grad_R sum_structures (model(x, t) - y)^2,
+
+    shaped like the positions. Added to the score of an
+    :class:`~schnetpack.dynamics.sample.sampler.SDEUpdate` with the weight
+    omega / s^2, this is classifier guidance [#cg1]_ of strength omega.
+
+    The model is called on the batch as the sampler holds it, which carries
+    the time per atom and per structure and the neighbor list of the
+    sampled model. It has to live on the sampler's device and dtype, and has
+    to compute its pair vectors from the positions
+    (:class:`~schnetpack.model.PairwiseDistances`), so that the prediction
+    can be differentiated by them.
+
+    References:
+
+    .. [#cg1] Dhariwal, Nichol: Diffusion models beat GANs on image
+       synthesis. NeurIPS 2021.
+    """
+
+    def __init__(
+        self,
+        model: nn.Module,
+        output_key: str,
+        target_key: str,
+        weight: float = 1.0,
+    ):
+        """
+        Args:
+            model: batch -> outputs, time-aware and trained on noised
+                structures
+            output_key: the model's output that holds the property, one
+                value per structure
+            target_key: batch key of the requested property, one value per
+                structure, in the unit of the model's output
+            weight: factor the gradient is scaled by; on a score, the
+                guidance strength over the variance of the likelihood
+        """
+        super().__init__(weight=weight)
+        self.model = model
+        self.output_key = output_key
+        self.target_key = target_key
+
+    def forward(self, batch):
+        with torch.enable_grad():
+            positions = batch[properties.R].detach().requires_grad_()
+            # a copy: the model writes its intermediate results into its inputs
+            outputs = self.model({**batch, properties.R: positions})
+            prediction = outputs[self.output_key].reshape(-1)
+            target = batch[self.target_key].reshape(-1).to(prediction)
+            if prediction.shape != target.shape:
+                raise ValueError(
+                    f"{self.output_key!r} holds {prediction.shape[0]} values, "
+                    f"{self.target_key!r} {target.shape[0]}: both need one per "
+                    "structure"
+                )
+            log_likelihood = -0.5 * ((prediction - target) ** 2).sum()
+            return torch.autograd.grad(log_likelihood, positions)[0]
 
 
 def guidance_terms(terms: Sequence) -> list[Guidance]:

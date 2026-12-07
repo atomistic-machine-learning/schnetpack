@@ -1,0 +1,8 @@
+# Nose-Hoover chains on the internal modes, one chain on the centroid of each structure
+_target_: schnetpack.dynamics.NHCThermostat
+temperature_bath: 300.0  # K
+time_constant: 100.0  # fs, of the centroid
+centroid: global
+chain_length: 3
+multi_step: 2
+integration_order: 3
