@@ -39,13 +39,16 @@ requires_compile = pytest.mark.skipif(
 )
 
 
-def potential(representation, seed=0, output_modules=None, postprocessors=None):
+def potential(
+    representation, seed=0, output_modules=None, postprocessors=None, shared=False
+):
     torch.manual_seed(seed)
     kwargs = dict(
         n_atom_basis=16,
         n_interactions=2,
         radial_basis=spk.nn.GaussianRBF(n_rbf=10, cutoff=CUTOFF),
         cutoff_fn=spk.nn.CosineCutoff(CUTOFF),
+        shared_interactions=shared,
     )
     if representation is spk.model.SO3net:
         kwargs["lmax"] = 2
@@ -255,9 +258,12 @@ def test_potential_needs_a_neural_network_potential():
 
 @pytest.mark.slow
 @requires_compile
+@pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("representation", REPRESENTATIONS)
-def test_deployed_package_matches_model(representation, tmp_path):
-    model = potential(representation).eval()
+def test_deployed_package_matches_model(representation, shared, tmp_path):
+    # shared: a shared interaction is one module under two names, which broke the
+    # export while functional_call tied weights
+    model = potential(representation, shared=shared).eval()
     path = deploy_lammps(model, str(tmp_path / "model.pt2"), dtype=torch.float64)
 
     runner = torch._inductor.aoti_load_package(path)

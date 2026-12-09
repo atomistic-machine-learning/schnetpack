@@ -292,7 +292,12 @@ def deploy_lammps(
     potential = LammpsPotential(model).to(device=device, dtype=dtype).eval()
 
     def forward(params, buffers, inputs):
-        return functional_call(potential, (params, buffers), (), inputs)
+        # tie_weights=False, as in CompiledPotential: a shared interaction is one
+        # module under two names; untying would swap it twice and leave the traced
+        # tensor in place of the parameter
+        return functional_call(
+            potential, (params, buffers), (), inputs, tie_weights=False
+        )
 
     example = _example(potential, n_atoms=7, n_edges=20, seed=0)
     # recent torch guards on whether a dynamic size is 1 (see export_mace);
