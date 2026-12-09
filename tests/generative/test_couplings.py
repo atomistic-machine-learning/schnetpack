@@ -91,6 +91,18 @@ def test_minibatch_hands_each_molecule_the_draw_that_fits_it():
     assert sq_distance(x0, exchanged) < 1e-12 < sq_distance(x0, kept)
 
 
+def test_batch_ot_with_the_molecule_index_alone_reorders_across_elements():
+    sizes = (5, 7)
+    groups = batch_groups(sizes)
+    x0 = torch.cat([cloud(n, 50 + i) for i, n in enumerate(sizes)])
+    x1 = torch.cat([cloud(n, 60 + i) for i, n in enumerate(sizes)])
+    _, by_element = BatchOTCoupling().pair(x0, x1, groups)
+    _, whole = BatchOTCoupling().pair(x0, x1, groups[:, :1])
+    _, whole_minibatch = BatchOTCoupling(minibatch=True).pair(x0, x1, groups[:, :1])
+    assert sq_distance(x0, whole) < sq_distance(x0, by_element)
+    assert torch.allclose(whole_minibatch, whole)  # no two molecules of equal size
+
+
 def test_ot_couplings_refuse_the_wrong_layout():
     x = torch.randn(6, 3)
     with pytest.raises(ValueError, match="BatchOTCoupling"):

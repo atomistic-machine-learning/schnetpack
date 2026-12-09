@@ -272,7 +272,9 @@ class BatchOTCoupling(OTCoupling):
     :class:`OTCoupling` for a collated batch: each molecule's prior draw is
     rotated and reassigned onto that molecule. ``groups`` must hold the
     molecule index in its first column, as :class:`~schnetpack.generative.
-    transforms.Diffuse` passes it (``(idx_m, Z)``).
+    transforms.Diffuse` passes it: ``(idx_m, Z)`` reassigns atoms within each
+    element, ``group_keys=(idx_m,)`` over the whole molecule (for models that
+    generate the atom types too).
 
     With ``minibatch``, molecules of equal size first exchange whole prior
     draws by an assignment over the cost left after aligning each draw to each
@@ -291,10 +293,11 @@ class BatchOTCoupling(OTCoupling):
         self.minibatch = minibatch
 
     def pair(self, x0, x1, groups=None):
-        if groups is None or groups.ndim != 2 or groups.shape[1] < 2:
+        if groups is None or groups.ndim != 2:
             raise ValueError(
-                "BatchOTCoupling needs groups with the molecule index in the "
-                "first column, (idx_m, Z, ...); for one structure use OTCoupling"
+                "BatchOTCoupling needs groups of shape (n_atoms, k) with the "
+                "molecule index in the first column, (idx_m, Z) or (idx_m,); "
+                "for one structure use OTCoupling"
             )
         segments = groups[:, 0].long()
         if self.minibatch:
