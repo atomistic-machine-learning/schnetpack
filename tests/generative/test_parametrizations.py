@@ -5,6 +5,7 @@ from schnetpack import properties
 from schnetpack.generative import (
     VE,
     VP,
+    BatchOTCoupling,
     Coupling,
     EpsParametrization,
     FlowMatching,
@@ -93,11 +94,13 @@ def test_couplings_declare_marginal_and_conditional_facts_separately():
     assert IdentityCoupling.preserves_marginal
     assert PermutationCoupling.preserves_marginal
     assert OTCoupling.preserves_marginal
+    assert BatchOTCoupling.preserves_marginal
     assert not PCVarianceCoupling.preserves_marginal
 
     assert IdentityCoupling.independent_pairs
     assert not PermutationCoupling.independent_pairs
     assert not OTCoupling.independent_pairs
+    assert not BatchOTCoupling.independent_pairs
     assert not PCVarianceCoupling.independent_pairs
 
 
@@ -190,11 +193,6 @@ def test_couplings_never_draw():
 def test_coupling_is_abstract():
     with pytest.raises(TypeError):
         Coupling()
-
-
-def test_unimplemented_couplings_raise():
-    with pytest.raises(NotImplementedError):
-        OTCoupling().pair(torch.randn(4, 3), torch.randn(4, 3))
 
 
 # --- assembly-time validity ------------------------------------------------ #
