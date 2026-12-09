@@ -21,6 +21,8 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0.0",
     "sympy>=1.13",
+    # imported directly (dynamics/md/thermostats.py), not only through ase
+    "scipy",
     "ase>=3.23",
     "h5py",
     "pyyaml",

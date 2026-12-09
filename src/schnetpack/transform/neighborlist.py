@@ -123,10 +123,6 @@ class VesinNeighborList(NeighborListTransform):
     """
 
     def _build_neighbor_list(self, Z, positions, cell, pbc, cutoff):
-        if vesin_nl is None:
-            raise ImportError(
-                "VesinNeighborList requires the 'vesin' package (pip install vesin)."
-            )
         _, pos_np, cell_np, pbc_np_bool, _ = self._convert_inputs_to_numpy(
             Z, positions, cell, pbc
         )
