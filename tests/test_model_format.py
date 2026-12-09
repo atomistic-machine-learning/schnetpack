@@ -134,6 +134,7 @@ EXPERIMENTS = {
     "qm9_dipole": [],
     "md17": [],
     "rmd17": [],
+    "forcefield": ["data.dataset.datapath=x", "data.num_train=1", "data.num_val=1"],
     "response": [],  # FieldSchNet
     "distillation": [],
     # the generative benchmarks: a time-agnostic and a time-conditioned model

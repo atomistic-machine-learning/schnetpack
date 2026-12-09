@@ -1,0 +1,100 @@
+# @package _global_
+#
+# A diffusion model of QM9 positions: given the atom types of a molecule, it generates
+# the positions. Training adds noise x_t = x0 + sigma eps with sigma = sigma_max t and
+# ln sigma ~ N(-0.7, 1.2^2); a time-aware PaiNN predicts eps. All pairs of a molecule
+# are neighbors, so the cutoff spans the noised molecule (5 sigma_max).
+#
+#   spk train experiment=qm9_diffusion
+#   spk sample model_dir=<run folder>           # the compositions of the test split
+#   spk evaluate 'dbs=<run folder>/samples/*.db'  # validity and uniqueness (RDKit)
+#
+# On a GPU, the fast route: data.cache=true task.compile=true task.cuda_graph=true
+# task.optimizer_args.fused=true
+
+defaults:
+  - override /model: nnp
+  - override /data: qm9
+
+run:
+  experiment: qm9_diffusion
+
+globals:
+  lr: 1e-4
+  sigma_max: 30.0
+  cutoff: 150.0
+  n_atom_basis: 256
+
+# the generated variable, shared by the data (Diffuse), the task (VariableOutput) and
+# spk sample, which reads it from the model folder
+generative:
+  noising:
+    _target_: schnetpack.generative.GaussianInterpolant
+    schedule:
+      _target_: schnetpack.generative.VELinear
+      sigma_max: ${globals.sigma_max}
+      t_min: 0.0
+    prior:
+      _target_: schnetpack.generative.GaussianPrior
+      std: ${globals.sigma_max}
+  positions:
+    _target_: schnetpack.generative.Variable
+    name: positions
+    view: _positions
+    per: atom
+    noising: ${generative.noising}
+    parametrization:
+      _target_: schnetpack.generative.EpsParametrization
+    output_key: eps_pred
+
+data:
+  dataset:
+    load_properties: []
+    # once per molecule: the pairs do not depend on the noise
+    transforms:
+      - _target_: schnetpack.transform.SubtractCenterOfGeometry
+      - _target_: schnetpack.transform.AllToAllNeighborList
+  batch_transforms:
+    - _target_: schnetpack.generative.Diffuse
+      # plain lists: OmegaConf cannot hold a Variable
+      _convert_: all
+      variables:
+        - ${generative.positions}
+      t_sampler:
+        _target_: schnetpack.generative.LogNormalTimes
+        process: ${generative.noising}
+        mean: -4.101197327  # -0.7 - ln(sigma_max): ln sigma ~ N(-0.7, 1.2^2)
+        std: 1.2
+    - _target_: schnetpack.transform.CastTo32
+  batch_size: 256
+
+model:
+  representation:
+    n_atom_basis: ${globals.n_atom_basis}
+    n_interactions: 4
+    norm_epsilon: 1.0
+    radial_basis:
+      n_rbf: 600  # resolves short distances on the long cutoff
+  output_modules:
+    - _target_: schnetpack.model.TimeConditioning
+      n_atom_basis: ${globals.n_atom_basis}
+      condition_key: t
+    - _target_: schnetpack.model.AtomwiseVector
+      n_in: ${globals.n_atom_basis}
+      n_layers: 3
+      output_key: eps_pred
+
+task:
+  outputs:
+    - _target_: schnetpack.generative.VariableOutput
+      variable: ${generative.positions}
+  grad_clip: 1.0
+  skip_loss_above: 1000.0
+
+# spk sample's defaults for this model: the ancestral update on a Karras grid from
+# sigma_max down to sigma = 0.01
+sample:
+  n_steps: [64]
+  grid:
+    t_min: 0.0003333333333333333  # 0.01 / sigma_max
+    rho: 5.0

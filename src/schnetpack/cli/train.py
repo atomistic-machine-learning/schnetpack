@@ -60,6 +60,12 @@ def main(config: DictConfig):
         )
         return
 
+    # spk train changes into the run folder; a relative database path is meant
+    # from the folder the command was started in
+    datapath = OmegaConf.select(config, "data.dataset.datapath", default=None)
+    if isinstance(datapath, str) and not os.path.isabs(datapath):
+        config.data.dataset.datapath = os.path.join(config.run.work_dir, datapath)
+
     resume = os.path.exists("config.yaml")
     if resume:
         log.info(
