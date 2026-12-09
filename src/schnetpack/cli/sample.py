@@ -27,9 +27,10 @@ log = logging.getLogger(__name__)
 def main(config: DictConfig):
     """spk sample: sample structures with the generative model ``model`` (a model
     folder or a spk train run folder) and write one ASE db per number of steps to
-    ``out``. The compositions are those of ``db``, or else of the run's test split.
-    The settings are the model's ``sample:`` block over the ``sample:`` block of
-    configs/sample.yaml, under the command line's ``sample.*`` keys.
+    ``out``, with each structure's cell and pbc. The compositions are those of
+    ``db``, or else of the run's test split. The settings are the model's
+    ``sample:`` block over the ``sample:`` block of configs/sample.yaml, under the
+    command line's ``sample.*`` keys.
 
     ``sample.condition`` holds values written into every structure, by batch key: the
     condition of a conditional model, the target of a guidance term. A conditional
@@ -82,7 +83,15 @@ def main(config: DictConfig):
             sample.n_samples, n_steps, sample.batch_size
         ):
             n_atoms = batch[properties.n_atoms].cpu()  # waits for the run
-            results.append((n_atoms, batch[properties.Z].cpu(), batch[properties.R]))
+            results.append(
+                (
+                    n_atoms,
+                    batch[properties.Z].cpu(),
+                    batch[properties.R],
+                    batch[properties.cell].view(-1, 3, 3),
+                    batch[properties.pbc].view(-1, 3),
+                )
+            )
             seconds.append(time.perf_counter() - start - sum(seconds))
         total = sum(seconds)
         log.info(
@@ -95,12 +104,21 @@ def main(config: DictConfig):
         name = f"steps{n_steps}_seed{sample.seed}.db"
         local = os.path.join(tempfile.mkdtemp(), name)
         with connect(local) as db:
-            for n_atoms, zs, rs in results:
-                for z, r in zip(
+            for n_atoms, zs, rs, cells, pbcs in results:
+                for z, r, cell, pbc in zip(
                     zs.split(n_atoms.tolist()),
                     rs.cpu().double().split(n_atoms.tolist()),
+                    cells.cpu().double(),
+                    pbcs.cpu(),
                 ):
-                    db.write(Atoms(numbers=z.numpy(), positions=r.numpy()))
+                    db.write(
+                        Atoms(
+                            numbers=z.numpy(),
+                            positions=r.numpy(),
+                            cell=cell.numpy(),
+                            pbc=pbc.numpy(),
+                        )
+                    )
             db.metadata = {
                 "model": model_path,
                 "n_samples": sample.n_samples,
