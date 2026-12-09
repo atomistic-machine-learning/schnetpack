@@ -307,6 +307,9 @@ class FieldSchNet(nn.Module):
         self.n_filters = n_filters or self.n_atom_basis
         self.radial_basis = radial_basis
         self.cutoff_fn = cutoff_fn
+        # a buffer, so that .to() moves it (spk predict and spk md read it); not in
+        # the state dict
+        self.register_buffer("cutoff", cutoff_fn.cutoff.clone(), persistent=False)
 
         if response_properties is not None:
             external_fields = required_fields_from_properties(response_properties)

@@ -24,6 +24,7 @@ from torch import nn
 import schnetpack as spk
 import schnetpack.transform as trn
 from schnetpack import properties
+from schnetpack.cli import _model_cutoff
 from schnetpack.data import ASEAtomsData
 from schnetpack.lightning import AtomisticTask, AtomsDataModule, ModelCheckpoint
 from schnetpack.model_format import FORMAT
@@ -155,6 +156,8 @@ def test_the_model_of_an_experiment_config_round_trips(name, tmp_path):
         "model.safetensors",
     ]
     assert_same_model(model, loaded, float(config.globals.cutoff))
+    # spk predict and spk md build their neighbor list at this cutoff
+    assert _model_cutoff(loaded) == pytest.approx(float(config.globals.cutoff))
 
 
 def test_statistics_from_the_data_keep_their_shape_and_dtype(tmp_path, monkeypatch):

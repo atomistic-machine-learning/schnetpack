@@ -8,6 +8,7 @@ from omegaconf import DictConfig
 from pytorch_lightning import LightningModule, Trainer
 
 from schnetpack import properties
+from schnetpack.cli import _model_cutoff
 from schnetpack.data import ASEAtomsData, AtomsLoader
 from schnetpack.lightning import PredictionWriter
 from schnetpack.model.compile import CompiledPotential
@@ -21,11 +22,13 @@ log = logging.getLogger(__name__)
 def main(config: DictConfig):
     """spk predict: run ``model_dir`` (a model folder or a spk train run folder) on every
     structure of ``db`` and write the predictions to ``out``. The neighbor list
-    uses the cutoff of the model's representation."""
+    uses the cutoff of the model's representation, or MACE's r_max."""
     model = load_model(config.model_dir)
-    cutoff = getattr(getattr(model, "representation", None), "cutoff", None)
+    cutoff = _model_cutoff(model)
     if cutoff is None:
-        raise ValueError(f"{config.model_dir}: the model has no representation.cutoff")
+        raise ValueError(
+            f"{config.model_dir}: the model has no representation.cutoff or r_max"
+        )
 
     log.info(f"Load data from `{config.db}`")
     dataset = ASEAtomsData(

@@ -59,3 +59,19 @@ def _run_config(run_dir: str, data_dir: str | None = None) -> DictConfig:
     if data_dir is not None:
         config.run.data_dir = os.path.abspath(data_dir)
     return config
+
+
+def _model_cutoff(model) -> float | None:
+    """MACE's ``r_max``, or else the cutoff of the model's representation (of the
+    first model of an ensemble); None if the model has neither."""
+    from schnetpack.model.compile import CompiledPotential
+
+    if isinstance(model, CompiledPotential):
+        model = model.model
+    for module in model.modules():
+        if hasattr(module, "r_max"):
+            return float(module.r_max)
+        cutoff = getattr(getattr(module, "representation", None), "cutoff", None)
+        if cutoff is not None:
+            return float(cutoff)
+    return None

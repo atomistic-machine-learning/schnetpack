@@ -12,6 +12,7 @@ from hydra.core.override_parser.overrides_parser import OverridesParser
 from omegaconf import DictConfig, OmegaConf
 
 from schnetpack import properties
+from schnetpack.cli import _model_cutoff
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +106,11 @@ def _calculator(config: DictConfig, device: str, dtype: torch.dtype):
     )
     if neighbors is not None:
         cutoff = neighbors["cutoff"] or _model_cutoff(calculator.model)
+        if cutoff is None:
+            raise ValueError(
+                "the model has no representation.cutoff or r_max: give "
+                "calculator.neighbor_list.cutoff=<cutoff>"
+            )
         calculator.neighbor_list = BatchNeighborList(
             hydra.utils.get_class(neighbors["transform"])(cutoff=cutoff),
             cutoff_skin=neighbors["cutoff_skin"],
@@ -113,22 +119,3 @@ def _calculator(config: DictConfig, device: str, dtype: torch.dtype):
             ),
         )
     return calculator
-
-
-def _model_cutoff(model) -> float:
-    """MACE's ``r_max``, or else the cutoff of the model's representation (of the
-    first model of an ensemble)."""
-    from schnetpack.model.compile import CompiledPotential
-
-    if isinstance(model, CompiledPotential):
-        model = model.model
-    for module in model.modules():
-        if hasattr(module, "r_max"):
-            return float(module.r_max)
-        cutoff = getattr(getattr(module, "representation", None), "cutoff", None)
-        if cutoff is not None:
-            return float(cutoff)
-    raise ValueError(
-        "the model has no representation.cutoff or r_max: give "
-        "calculator.neighbor_list.cutoff=<cutoff>"
-    )
