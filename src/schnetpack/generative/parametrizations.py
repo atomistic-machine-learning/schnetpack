@@ -9,7 +9,7 @@ Consumers that pair it with a schedule call :meth:`Parametrization.validate`
 at construction. The model stays a bare callable that returns the raw head;
 the sampler's updates convert it with the parametrization of its
 :class:`~schnetpack.generative.variables.Variable`.
-Theory and the catalog: ``docs_new/parametrizations.md``.
+Theory and the catalog: :doc:`/generative/theory/parametrizations`.
 """
 
 import abc
@@ -30,6 +30,7 @@ __all__ = [
     "VelocityParametrization",
     "PseudoForceParametrization",
     "LogitsParametrization",
+    "CategoricalParametrization",
     "MaskedTypeWeight",
     "SNRWeight",
 ]
@@ -295,7 +296,7 @@ class LogitsParametrization(Parametrization):
     a masked atom, since no clean type is masked, and one-hot at z_t for a
     revealed one. The loss is the cross-entropy of the same softmax. A masked
     variable has no score, velocity or noise; it is stepped by unmasking.
-    Theory: ``docs_new/generation/new_variables.md`` §4.2–4.3.
+    Theory: :doc:`/generative/theory/variables`, "Denoiser" and "Loss".
     """
 
     def __init__(self, n_classes: int = 101):
@@ -348,6 +349,57 @@ class LogitsParametrization(Parametrization):
         return self.to_score(schedule, output, x_t, t)
 
 
+class CategoricalParametrization(Parametrization):
+    """
+    The head predicts logits over the classes of a non-absorbing categorical
+    type (:class:`~schnetpack.generative.noising.CategoricalNoising`), class
+    index = Z.
+
+    Read as the denoiser p(z0 | z_t) = softmax(logits): unlike
+    :class:`LogitsParametrization` there is no MASK token and no revealed atom,
+    so every atom is predicted over all classes and counts in the loss. The
+    loss is the weighted cross-entropy; the step is the categorical posterior
+    of :class:`~schnetpack.dynamics.sample.sampler.AncestralUpdate`. A
+    categorical type has no score, velocity or noise.
+    """
+
+    def __init__(self, n_classes: int = 101):
+        """
+        Args:
+            n_classes: number of classes; Z < n_classes
+        """
+        self.n_classes = n_classes
+
+    def target(self, schedule, x0, x1, t):
+        # the clean types; the loss weight decides which atoms count
+        return x0
+
+    def loss(
+        self, logits: torch.Tensor, label: torch.Tensor, weight: torch.Tensor
+    ) -> torch.Tensor:
+        """
+        Cross-entropy weighted per atom, summed over the atoms with a positive
+        weight and divided by their number.
+        """
+        counted = weight > 0
+        ce = F.nll_loss(logits.log_softmax(-1), label, reduction="none")
+        weighted = torch.where(counted, weight * ce, torch.zeros_like(ce))
+        return weighted.sum() / counted.sum().clamp(min=1)
+
+    def to_x0(self, schedule, output, x_t, t):
+        """p(z0 | z_t) = softmax(logits), shape (n_atoms, n_classes)."""
+        return output.softmax(-1)
+
+    def to_score(self, schedule, output, x_t, t):
+        raise TypeError(
+            "a categorical type has no score, velocity or noise; read it as x0 "
+            "and step it with AncestralUpdate"
+        )
+
+    def to_pseudo_force(self, schedule, output, x_t, t):
+        return self.to_score(schedule, output, x_t, t)
+
+
 class MaskedTypeWeight:
     """
     Loss weight of a masked type: the KL of one reverse step per unit
@@ -356,7 +408,7 @@ class MaskedTypeWeight:
     The step of a T-step sampler reveals a masked atom with probability
     -a'(t) / (T (1 - a(t))), which is 1 / (T t) for a = 1 - t: GEODE's Eq. 16.
     Use as a :class:`~schnetpack.generative.variables.Variable` weight.
-    Theory: ``docs_new/generation/new_variables.md`` §4.3.
+    Theory: :doc:`/generative/theory/variables`, "Loss" (atom types).
     """
 
     def __init__(self, n_steps: int = 1000, lambda_ce: float = 0.005):
@@ -393,7 +445,7 @@ class SNRWeight:
     (its Eq. 8 and 9). With ``max_weight=1.0`` on a VE schedule it is GPFF's
     weight min(1, 1 / sigma^2). Use as a
     :class:`~schnetpack.generative.variables.Variable` weight. Theory:
-    ``docs_new/generation/new_variables.md`` §5.3.
+    :doc:`/generative/theory/variables`, "Head and loss" (cell).
     """
 
     def __init__(self, max_weight: float | None = None):

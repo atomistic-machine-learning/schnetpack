@@ -150,3 +150,30 @@ def test_the_chart_refuses_a_plain_schedule():
     process = Interpolant(FlowMatching())
     with pytest.raises(TypeError, match="chart"):
         SDE(process.schedule)
+
+
+# --- non-absorbing categorical noise (uniform / marginal D3PM) ------------- #
+
+
+def test_categorical_noising_keeps_then_resamples_from_base():
+    from schnetpack.generative import CategoricalNoising, uniform_base
+
+    torch.manual_seed(0)
+    base = uniform_base(n_classes=10)  # excludes class 0 (MASK)
+    noising = CategoricalNoising(FlowMatching(0.0, 1.0), base=base)  # a = 1 - t
+    z0 = torch.randint(1, 10, (4000,))
+    kept_lo, *_ = noising.perturb(z0, t=torch.full((4000,), 0.02))
+    kept_hi, *_ = noising.perturb(z0, t=torch.full((4000,), 0.98))
+    assert (kept_lo == z0).float().mean() > 0.95  # a ~ 1: almost all kept
+    assert (kept_hi == z0).float().mean() < 0.25  # a ~ 0: almost all redrawn
+    assert (kept_hi == 0).sum() == 0  # the base never draws the MASK class
+
+
+def test_categorical_noising_defaults_to_uniform_base():
+    from schnetpack.generative import CategoricalNoising
+
+    noising = CategoricalNoising(FlowMatching(0.0, 1.0))
+    assert noising.base[0] == 0.0
+    assert torch.allclose(
+        noising.base.sum(), torch.tensor(1.0, dtype=noising.base.dtype)
+    )

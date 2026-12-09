@@ -198,3 +198,72 @@ def test_the_types_loss_runs_through_the_variable():
     assert loss.item() > 0
     assert (logits.grad[revealed] == 0).all()
     assert (logits.grad[~revealed] != 0).any()
+
+
+# --- non-absorbing categorical types: parametrization and posterior -------- #
+
+
+def test_categorical_parametrization_denoiser_and_loss():
+    from schnetpack.generative import CategoricalParametrization
+
+    p = CategoricalParametrization(n_classes=N_CLASSES)
+    logits = torch.randn(7, N_CLASSES)
+    probs = p.to_x0(None, logits, None, None)
+    assert torch.allclose(probs, logits.softmax(-1))  # plain softmax, no MASK masking
+    # a confident head on the clean type has near-zero cross-entropy
+    label = torch.randint(0, N_CLASSES, (7,))
+    confident = torch.full((7, N_CLASSES), -20.0)
+    confident[torch.arange(7), label] = 20.0
+    loss = p.loss(confident, label, torch.ones(7))
+    assert loss < 1e-6
+
+
+def test_categorical_posterior_recovers_a_confident_denoiser():
+    from schnetpack.generative import (
+        CategoricalNoising,
+        CategoricalParametrization,
+        uniform_base,
+    )
+
+    noising = CategoricalNoising(
+        FlowMatching(1.0 / T, 1.0), base=uniform_base(N_CLASSES)
+    )
+    v = Variable(
+        name="types",
+        view=properties.Z,
+        per="atom",
+        noising=noising,
+        parametrization=CategoricalParametrization(N_CLASSES),
+        output_key="type_logits",
+    )
+    update = AncestralUpdate(v)
+    update.check()  # categorical noising is accepted
+    z0 = torch.tensor([1, 2, 3, 4, 5])
+    logits = torch.full((5, N_CLASSES), -20.0)
+    logits[torch.arange(5), z0] = 20.0
+    probs = v.parametrization.to_x0(None, logits, None, None)
+    z_s = update.categorical(
+        z0.clone(), probs, t=torch.tensor(0.1), s=torch.tensor(1.0 / T)
+    )
+    assert torch.equal(z_s, z0)  # a confident denoiser near t_min returns z0
+
+
+def test_categorical_noising_rejects_reverse_diffusion_noise():
+    from schnetpack.generative import (
+        CategoricalNoising,
+        CategoricalParametrization,
+        uniform_base,
+    )
+
+    v = Variable(
+        name="types",
+        view=properties.Z,
+        per="atom",
+        noising=CategoricalNoising(
+            FlowMatching(1.0 / T, 1.0), base=uniform_base(N_CLASSES)
+        ),
+        parametrization=CategoricalParametrization(N_CLASSES),
+        output_key="type_logits",
+    )
+    with pytest.raises(ValueError, match="no Gaussian noise"):
+        AncestralUpdate(v, noise="reverse_diffusion").check()

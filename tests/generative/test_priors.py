@@ -295,3 +295,65 @@ def test_diffuse_per_structure_centers_the_one_molecule():
     )
     assert out["label_eps"].mean(0).norm().item() == pytest.approx(0.0, abs=1e-5)
     assert out[properties.R].mean(0).norm().item() == pytest.approx(0.0, abs=1e-4)
+
+
+# --- categorical prior: a fixed type distribution -------------------------- #
+
+
+def test_categorical_prior_draws_from_its_base():
+    from schnetpack.generative import CategoricalPrior, uniform_base
+
+    torch.manual_seed(0)
+    prior = CategoricalPrior(uniform_base(n_classes=6))
+    batch = {properties.n_atoms: torch.tensor([5000])}
+    z = prior(batch)[properties.Z]
+    assert z.shape == (5000,)
+    assert (z == 0).sum() == 0  # class 0 has zero base probability
+    counts = torch.bincount(z, minlength=6).float()
+    assert counts[1:].min() > 0.8 * counts[1:].mean()  # roughly uniform over 1..5
+
+
+def test_categorical_prior_rejects_a_base_that_is_not_normalized():
+    from schnetpack.generative import CategoricalPrior
+
+    with pytest.raises(ValueError, match="sum to one"):
+        CategoricalPrior([0.3, 0.3, 0.3])
+
+
+# --- harmonic (graph-Laplacian) prior -------------------------------------- #
+
+
+def _path_graph_batch(n=4):
+    """One structure, a path graph 0-1-...-(n-1), as an undirected edge list."""
+    i = torch.arange(n - 1)
+    idx_i = torch.cat([i, i + 1])
+    idx_j = torch.cat([i + 1, i])
+    return {
+        properties.idx_i: idx_i,
+        properties.idx_j: idx_j,
+        properties.idx_m: torch.zeros(n, dtype=torch.long),
+        properties.n_atoms: torch.tensor([n]),
+        properties.R: torch.empty(n, 3),
+    }
+
+
+def test_harmonic_prior_is_mean_free_and_pulls_bonded_atoms_together():
+    from schnetpack.generative import HarmonicPrior
+
+    torch.manual_seed(0)
+    prior = HarmonicPrior(alpha=1.0)
+    draws = torch.stack(
+        [prior(_path_graph_batch(4))[properties.R] for _ in range(5000)]
+    )
+    assert draws.mean(1).abs().max() < 0.05  # centered per structure
+    near = (draws[:, 0] - draws[:, 1]).norm(dim=1).mean()
+    far = (draws[:, 0] - draws[:, 3]).norm(dim=1).mean()
+    assert near < far  # bonded neighbours are closer than the ends of the path
+
+
+def test_harmonic_prior_needs_a_graph():
+    from schnetpack.generative import HarmonicPrior
+
+    batch = {properties.n_atoms: torch.tensor([4]), properties.R: torch.empty(4, 3)}
+    with pytest.raises(KeyError, match="graph"):
+        HarmonicPrior()(batch)

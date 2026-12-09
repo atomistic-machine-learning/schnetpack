@@ -43,7 +43,8 @@ Samplers
 --------
 
 The time-indexed loop and its step rules on the reverse process's drift and
-diffusion, and the grids its steps land on.
+diffusion, the correctors that take extra Langevin steps at a fixed time, and the
+grids its steps land on.
 
 .. autosummary::
     :toctree: generated
@@ -55,6 +56,7 @@ diffusion, and the grids its steps land on.
     SDEUpdate
     ODEUpdate
     AncestralUpdate
+    LangevinCorrector
     Euler
     Heun
     TimeGrid

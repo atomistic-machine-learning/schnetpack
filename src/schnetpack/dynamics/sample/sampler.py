@@ -22,8 +22,8 @@ every generated variable along a time grid.
   implied prior draw, a share of it drawn anew: noise for any interpolant,
   flow matching included.
 
-Theory: ``docs_new/generation/generation.md`` (one variable) and
-``docs_new/generation/new_variables.md`` (several).
+Theory: :doc:`/generative/theory/generation` (one variable) and
+:doc:`/generative/theory/variables` (several).
 """
 
 import math
@@ -40,6 +40,7 @@ from schnetpack.dynamics.sample.grids import TimeGrid, UniformGrid
 from schnetpack.dynamics.sample.integrators import Euler, Integrator
 from schnetpack.dynamics.structures import StructureProvider
 from schnetpack.generative.noising import (
+    CategoricalNoising,
     GaussianInterpolant,
     Interpolant,
     MaskNoising,
@@ -58,6 +59,7 @@ __all__ = [
     "ODEUpdate",
     "AncestralUpdate",
     "RedrawUpdate",
+    "LangevinCorrector",
     "gaussian_posterior",
 ]
 
@@ -372,7 +374,12 @@ class AncestralUpdate(Update):
     ``excluded`` classes. Revealed types stay. The step that reaches the
     schedule's t_min reveals every remaining atom.
 
-    Guidance is added to the field: x0_hat, or p(z0 | z_t) of a masked
+    On a :class:`~schnetpack.generative.noising.CategoricalNoising`, the D3PM
+    categorical posterior q(z_s | z_t) marginalized over the predicted denoiser
+    p(z0 | z_t): every atom may change type at every step. The ``excluded``
+    classes do not apply.
+
+    Guidance is added to the field: x0_hat, or p(z0 | z_t) of a discrete
     variable.
     """
 
@@ -401,18 +408,24 @@ class AncestralUpdate(Update):
 
     def check(self):
         noising = self.variable.noising
-        if isinstance(noising, MaskNoising):
+        if isinstance(noising, (MaskNoising, CategoricalNoising)):
             if self.noise != "posterior":
                 raise ValueError(
-                    f"{self.variable.name!r} is unmasked, which draws no noise; "
-                    f"noise={self.noise!r} applies to a Gaussian interpolant"
+                    f"{self.variable.name!r} is a discrete type, which draws no "
+                    f"Gaussian noise; noise={self.noise!r} applies to a Gaussian "
+                    "interpolant"
+                )
+            if self.excluded and not isinstance(noising, MaskNoising):
+                raise ValueError(
+                    f"excluded classes apply to a masked variable; "
+                    f"{self.variable.name!r} is categorical"
                 )
             return
         if not isinstance(noising, GaussianInterpolant):
             raise TypeError(
                 f"AncestralUpdate takes the posterior of a Gaussian interpolant "
-                f"or unmasks a MaskNoising; {self.variable.name!r} is noised by "
-                f"{type(noising).__name__}"
+                f"or steps a discrete type (MaskNoising, CategoricalNoising); "
+                f"{self.variable.name!r} is noised by {type(noising).__name__}"
             )
         if self.excluded:
             raise ValueError(
@@ -443,6 +456,8 @@ class AncestralUpdate(Update):
         x = self.variable.read(batch)
         if isinstance(self.variable.noising, MaskNoising):
             return self.unmask(x, x0, t, s)
+        if isinstance(self.variable.noising, CategoricalNoising):
+            return self.categorical(x, x0, t, s)
         schedule = self.variable.noising.schedule
         mean, std = gaussian_posterior(schedule, x, x0, t, s)
         if self.noise == "reverse_diffusion":
@@ -481,6 +496,43 @@ class AncestralUpdate(Update):
         z = z.clone()
         z[reveal] = torch.multinomial(probs, 1).squeeze(-1).to(z.dtype)
         return z
+
+    def categorical(
+        self, z: torch.Tensor, probs: torch.Tensor, t: torch.Tensor, s: torch.Tensor
+    ) -> torch.Tensor:
+        """
+        D3PM categorical posterior q(z_s | z_t), marginalized over the
+        predicted denoiser p(z0 | z_t).
+
+        With keep probabilities a_t = a(t), a_s = a(s), single-step a = a_t/a_s
+        and base pi, the posterior given a clean type z0 is proportional over
+        the class k to
+            A_k [ (1 - a_s) pi_k c + a_s p0_k / Z_k ],
+        A_k = (1 - a) pi_{z_t} + a [k = z_t],  Z_k = (1 - a_s) <A, pi> + a_s A_k,
+        c = sum_k p0_k / Z_k, with p0 = p(z0 | z_t) the ``probs`` field.
+
+        Args:
+            z: types at t, shape (n_atoms,)
+            probs: p(z0 | z_t), shape (n_atoms, n_classes)
+            t: time at the start of the step (0-dim)
+            s: time at the end of the step (0-dim)
+
+        Returns:
+            The types at s.
+        """
+        schedule = self.variable.noising.schedule
+        pi = self.variable.noising.base.to(device=probs.device, dtype=probs.dtype)
+        a_t, a_s = schedule.a(t).to(probs), schedule.a(s).to(probs)
+        a = a_t / a_s
+        rows = torch.arange(z.shape[0], device=z.device)
+        A = (1.0 - a) * pi[z][:, None].expand(-1, pi.shape[0]).clone()
+        A[rows, z] += a
+        Api = (A * pi).sum(-1, keepdim=True)
+        Z = (1.0 - a_s) * Api + a_s * A
+        c = (probs / Z).sum(-1, keepdim=True)
+        q = A * ((1.0 - a_s) * pi[None, :] * c + a_s * probs / Z)
+        q = q / q.sum(-1, keepdim=True).clamp(min=1e-12)
+        return torch.multinomial(q, 1).squeeze(-1).to(z.dtype)
 
 
 class RedrawUpdate(Update):
@@ -544,6 +596,69 @@ class RedrawUpdate(Update):
             renew = torch.rand_like(x[:, :1]) < rho
             x_new = torch.where(renew, fresh, a_s * x0 + b_s * x1)
         return self.variable.write(batch, x_new), x_new
+
+
+class LangevinCorrector(Update):
+    """
+    A Langevin (predictor-corrector) step on the score, at a fixed time.
+
+    After a predictor step reaches t, the sampler may run a few corrector
+    rounds that leave the time unchanged and only sharpen the sample towards
+    the score, as in score-based predictor-corrector sampling. One round,
+
+        x <- x + eps score + sqrt(2 eps) z,
+        eps = 2 (snr |z| / |score|)^2,
+
+    with z a prior draw and the norms their per-row means over the batch, the
+    step size set so the injected noise matches the score as in Song et al.
+    Guidance is added to the score. It is not a predictor: it is passed to the
+    :class:`Sampler` as a ``corrector``, not as one of its ``updates``, and the
+    sampler calls it ``corrector_steps`` times after each step.
+    """
+
+    def __init__(self, variable: Variable, snr: float = 0.16, **kwargs):
+        """
+        Args:
+            variable: the variable this corrector sharpens
+            snr: signal-to-noise ratio setting the step size
+
+        Remaining keyword arguments are those of :class:`Update`.
+        """
+        super().__init__(variable, **kwargs)
+        self.snr = snr
+
+    def check(self):
+        if not isinstance(self.variable.noising, GaussianInterpolant):
+            raise TypeError(
+                f"LangevinCorrector steps the score of a Gaussian interpolant; "
+                f"{self.variable.name!r} is noised by "
+                f"{type(self.variable.noising).__name__}"
+            )
+
+    def score(
+        self, batch: Mapping[str, Any], outputs: Mapping[str, Any], t: torch.Tensor
+    ) -> torch.Tensor:
+        """The score, guidance added."""
+        v = self.variable
+        s = v.parametrization.to_score(
+            v.noising.schedule, self.head(outputs), v.read(batch), t
+        )
+        return self.guide(batch, s)
+
+    def correct(
+        self, batch: Mapping[str, Any], outputs: Mapping[str, Any], t: torch.Tensor
+    ) -> dict[str, Any]:
+        """One Langevin step at the current time, written through the view."""
+        x = self.variable.read(batch)
+        grad = self.score(batch, outputs, t)
+        noise = noise_like(self.variable.noising.prior, x, batch)
+
+        def rownorm(a):
+            return a.reshape(a.shape[0], -1).norm(dim=1).mean()
+
+        eps = 2.0 * (self.snr * rownorm(noise) / rownorm(grad).clamp(min=1e-12)) ** 2
+        x_new = x + eps * grad + torch.sqrt(2.0 * eps) * noise
+        return self.variable.write(batch, x_new)
 
 
 def reaches(t: torch.Tensor | float, t_min: float) -> bool:
@@ -630,6 +745,8 @@ class Sampler(Dynamics):
         grid: TimeGrid | Mapping[str, TimeGrid] | None = None,
         structures: StructureProvider | None = None,
         hooks: Sequence = (),
+        correctors: Sequence["LangevinCorrector"] = (),
+        corrector_steps: int = 1,
     ):
         """
         Args:
@@ -644,10 +761,15 @@ class Sampler(Dynamics):
                 smallest t_max to the largest t_min of the schedules)
             structures: source of the structures :meth:`sample` starts from
             hooks: run around every step, in order
+            correctors: Langevin correctors run after each step, each on a
+                variable that also has an update; a corrector needs a model
+                call, so every round is one more call per step
+            corrector_steps: how many corrector rounds per step
 
         Raises:
             ValueError: if a mapping of grids leaves out a variable or names
-                one that is not in ``start``.
+                one that is not in ``start``, or a corrector names a variable
+                that is not among ``start``.
         """
         if not isinstance(calculator, FieldCalculator):
             raise TypeError(
@@ -686,6 +808,19 @@ class Sampler(Dynamics):
                     f"{v.noising.schedule.t_min} of {v.name!r}: some of its "
                     "atoms would stay masked"
                 )
+        self.correctors = list(correctors)
+        self.corrector_steps = corrector_steps
+        if self.correctors and corrector_steps < 1:
+            raise ValueError("corrector_steps must be at least 1 with correctors")
+        for c in self.correctors:
+            if not isinstance(c, LangevinCorrector):
+                raise TypeError(f"{type(c).__name__} is not a LangevinCorrector")
+            if all(c.variable is not v for v in self.start):
+                raise ValueError(
+                    f"the corrector of {c.variable.name!r} names a variable that "
+                    "is not among the sampler's start variables"
+                )
+            c.check()
         super().__init__(calculator, structures=structures, hooks=hooks)
         self.grid = grid  # as given: one grid, or one per variable by its name
         self.grids = grids  # the grid of every variable, by its name
@@ -768,6 +903,7 @@ class Sampler(Dynamics):
             batch = self.before_step(batch, i, n_steps)
             batch = self.step(batch, at(i), at(i + 1))
             batch = self._with_times(batch, at(i + 1))
+            batch = self.correct(batch, at(i + 1))
             batch = self.after_step(batch, i + 1, n_steps)
         self.end_run(batch)
         return batch
@@ -822,4 +958,27 @@ class Sampler(Dynamics):
         batch = start
         for u, d in zip(self.updates, data):
             batch = u.combine(batch, d)
+        return batch
+
+    def correct(
+        self,
+        batch: Mapping[str, Any],
+        t: torch.Tensor | Mapping[str, torch.Tensor],
+    ) -> dict[str, Any]:
+        """
+        Run the Langevin correctors ``corrector_steps`` times at the fixed
+        time ``t``, each round one model call then one step per corrector.
+
+        Args:
+            batch: every variable at t, with its times already written
+            t: current time (0-dim), or that of each variable by its name
+        """
+        if not self.correctors:
+            return dict(batch)
+        times = t if isinstance(t, Mapping) else dict.fromkeys(self.grids, t)
+        batch = dict(batch)
+        for _ in range(self.corrector_steps):
+            outputs = self.calculator(batch)
+            for c in self.correctors:
+                batch = c.correct(batch, outputs, times[c.variable.name])
         return batch

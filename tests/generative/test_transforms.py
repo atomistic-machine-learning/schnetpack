@@ -377,3 +377,31 @@ def test_drop_condition_on_one_structure(p, dropped):
 def test_drop_condition_refuses_a_p_that_is_no_probability():
     with pytest.raises(ValueError, match="probability"):
         DropCondition("gap", p=1.5)
+
+
+# --- context-atom mask: fixed atoms are not noised and do not count -------- #
+
+
+def test_diffuse_context_mask_fixes_atoms_and_drops_them_from_the_loss():
+    torch.manual_seed(0)
+    v = positions(GaussianInterpolant(VE(0.01, 30.0)))
+    diffuse = Diffuse([v], context_key="context")
+    inp = structure(n_atoms=6)
+    clean = inp[properties.R].clone()
+    context = torch.tensor([True, True, False, False, False, False])
+    inp["context"] = context
+    out = diffuse(inp)
+    assert torch.allclose(out[properties.R][context], clean[context])  # held fixed
+    assert not torch.allclose(out[properties.R][~context], clean[~context])  # noised
+    assert (out[v.weight_key][context] == 0).all()
+    assert (out[v.weight_key][~context] > 0).all()
+
+
+def test_diffuse_without_a_context_mask_noises_every_atom():
+    torch.manual_seed(0)
+    v = positions(GaussianInterpolant(VE(0.01, 30.0)))
+    inp = structure(n_atoms=6)
+    clean = inp[properties.R].clone()
+    out = Diffuse([v], context_key="context")(inp)  # key absent from the batch
+    assert not torch.allclose(out[properties.R], clean)
+    assert (out[v.weight_key] > 0).all()

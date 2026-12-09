@@ -25,6 +25,7 @@ the one before.
     GaussianInterpolant
     PeriodicGaussianInterpolant
     MaskNoising
+    CategoricalNoising
 
 .. autosummary::
     :toctree: generated
@@ -66,6 +67,8 @@ The distribution of the x1 endpoint: what training draws and where sampling star
     Prior
     GaussianPrior
     MaskPrior
+    CategoricalPrior
+    HarmonicPrior
     UniformCellPrior
 
 .. autosummary::
@@ -73,6 +76,7 @@ The distribution of the x1 endpoint: what training draws and where sampling star
     :nosignatures:
 
     noise_like
+    uniform_base
 
 
 Couplings
@@ -110,6 +114,7 @@ fields; and the loss weights along the path.
     VelocityParametrization
     PseudoForceParametrization
     LogitsParametrization
+    CategoricalParametrization
     MaskedTypeWeight
     SNRWeight
 

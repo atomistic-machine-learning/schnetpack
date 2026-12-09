@@ -18,11 +18,12 @@ uniform draw in the cell (flow matching). :class:`MaskNoising` masks discrete at
 but no interpolation, so it stays on the first level: its only field is the
 denoiser p(z0 | z_t).
 
-Theory: ``docs_new/generation/noising.md``.
+Theory: :doc:`/generative/theory/noising`.
 """
 
 import abc
 import math
+from collections.abc import Sequence
 
 import torch
 
@@ -30,10 +31,12 @@ from schnetpack import properties
 from schnetpack.generative.couplings import Coupling, IdentityCoupling
 from schnetpack.generative.priors import (
     MASK,
+    CategoricalPrior,
     GaussianPrior,
     MaskPrior,
     Prior,
     UniformCellPrior,
+    uniform_base,
 )
 from schnetpack.generative.schedules import GaussianSchedule, Schedule
 from schnetpack.utils.cell import atom_cells, minimum_image, structure_index, wrap
@@ -46,6 +49,7 @@ __all__ = [
     "PeriodicGaussianInterpolant",
     "PeriodicInterpolant",
     "MaskNoising",
+    "CategoricalNoising",
 ]
 
 
@@ -258,7 +262,7 @@ class PeriodicGaussianInterpolant(GaussianInterpolant):
     with d the shortest displacement, over n in [-n_images, n_images]^3. Every
     target is linear in x1, so the eps target becomes GEODE's wrapped-normal
     one (its Eq. 6) and the eps, score and x0 conversions stay as they are.
-    Theory: ``docs_new/generation/new_variables.md`` §5.4.
+    Theory: :doc:`/generative/theory/variables`, "Periodic positions".
 
     The noise shifts all atoms of a structure by its mean, and a network that
     sees relative positions cannot tell that shift. With ``center_target`` the
@@ -349,7 +353,7 @@ class PeriodicGaussianInterpolant(GaussianInterpolant):
 class PeriodicInterpolant(Interpolant):
     """
     Interpolant of positions in a periodic cell, from the data to a point
-    drawn uniformly in the cell, along the straight line in fractional
+    drawn uniformly in the cell. The path is the straight line in fractional
     coordinates (the geodesic of the flat torus, as in FlowMM [#flowmm1]_):
 
         x_t = wrap(x0 + b(t) d),    d = minimum_image(x1 - x0).
@@ -428,7 +432,7 @@ class MaskNoising(ForwardNoising):
 
     There is no interpolation between x0 and x1, so this is not an
     :class:`Interpolant`: only the ancestral update can step it, by
-    unmasking. Theory: ``docs_new/generation/new_variables.md`` §4.
+    unmasking. Theory: :doc:`/generative/theory/variables`, "Atom types".
     """
 
     def __init__(self, schedule: Schedule):
@@ -462,4 +466,62 @@ class MaskNoising(ForwardNoising):
 
     def sampling_prior(self) -> Prior:
         """Every atom masked."""
+        return self.prior
+
+
+class CategoricalNoising(ForwardNoising):
+    """
+    Non-absorbing categorical noise on atom types (D3PM with a uniform or a
+    data-marginal base): each atom keeps its type with probability a(t) and is
+    otherwise redrawn from the base distribution ``base``, independently of the
+    other atoms. At t = 1 (a = 0) every type is a fresh draw from the base, the
+    start of sampling (:class:`~schnetpack.generative.priors.CategoricalPrior`).
+
+    This is the kernel the leading 3D-molecule models use for types (uniform in
+    Megalodon, data-marginal in MiDi/EQGAT-diff), where the absorbing mask of
+    :class:`MaskNoising` is replaced by a real type. Like it, there is no x0/x1
+    interpolation, so it is not an :class:`Interpolant`: an
+    :class:`~schnetpack.dynamics.sample.sampler.AncestralUpdate` steps it with
+    the categorical posterior. Pair it with a
+    :class:`~schnetpack.generative.parametrizations.CategoricalParametrization`.
+    """
+
+    def __init__(self, schedule: Schedule, base: Sequence[float] | None = None):
+        """
+        Args:
+            schedule: its a(t) is the probability to keep a type, falling from
+                1 at t = 0 to 0 at t = 1
+            base: probability per class the noise draws from (default: uniform
+                over the classes, :data:`~schnetpack.generative.priors.MASK`
+                excluded); see :func:`~schnetpack.generative.priors.uniform_base`
+                and :func:`schnetpack.utils.type_frequencies`
+        """
+        self.schedule = schedule
+        self.prior = CategoricalPrior(base if base is not None else uniform_base())
+        self.base = self.prior.base
+
+    def perturb(self, x0, t=None, batch=None, groups=None):
+        """
+        Keep each type with probability a(t), else redraw it from the base.
+
+        Args:
+            x0: clean types, shape (n_atoms,)
+            t: times, per atom or scalar; drawn uniformly on the schedule's
+                range if not given
+            batch: unused
+            groups: unused
+
+        Returns:
+            (z_t, x0, None, t)
+        """
+        if t is None:
+            t_min, t_max = self.schedule.t_min, self.schedule.t_max
+            t = t_min + (t_max - t_min) * torch.rand(x0.shape[0], device=x0.device)
+        probs = self.base.to(device=x0.device).expand(x0.shape[0], -1)
+        drawn = torch.multinomial(probs, 1).squeeze(-1).to(x0.dtype)
+        keep = torch.rand(x0.shape, device=x0.device) < expand_t(self.schedule.a(t), x0)
+        return torch.where(keep, x0, drawn), x0, None, t
+
+    def sampling_prior(self) -> Prior:
+        """Every atom drawn from the base distribution."""
         return self.prior

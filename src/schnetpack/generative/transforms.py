@@ -6,7 +6,7 @@ inside the SchNetPack data pipeline.
 of a structure at one time in the dataloader and writes each variable's x_t,
 label and loss weight into the batch dict, so training is an ordinary
 supervised loss per variable. Theory:
-``docs_new/generation/new_variables.md``.
+:doc:`/generative/theory/variables`.
 
 :class:`DropCondition` removes the condition of some structures, for a
 conditional model that is sampled with classifier-free guidance.
@@ -70,6 +70,7 @@ class Diffuse(Transform):
         structure_time_key: str | None = STRUCTURE_TIME_KEY,
         keep_clean: bool = False,
         group_keys: Sequence[str] | None = (properties.idx_m, properties.Z),
+        context_key: str | None = None,
     ):
         """
         Args:
@@ -88,6 +89,14 @@ class Diffuse(Transform):
                 coupling may exchange endpoints between. Keys absent from the
                 batch, or not one label per row of the variable, are skipped;
                 None or () leaves the assignment unrestricted.
+            context_key: batch entry, a boolean per atom, marking context
+                atoms that are held fixed (a pocket or a fragment): they keep
+                their clean value and get loss weight 0, so only the rest is
+                generated (DiffSBDD, DiffLinker). Applies to per-atom variables;
+                pair it with
+                :class:`~schnetpack.dynamics.hooks.FreezeScaffold` at sampling.
+                Use an :class:`~schnetpack.generative.couplings.IdentityCoupling`
+                with it, so a re-pairing does not move context atoms.
         """
         super().__init__()
         self.variables = list(variables)
@@ -109,6 +118,7 @@ class Diffuse(Transform):
         self.structure_time_key = structure_time_key
         self.keep_clean = keep_clean
         self.group_keys = tuple(group_keys or ())
+        self.context_key = context_key
         # a neighbor list has to come after the noise, unless only atom types
         # (or other keys that are not geometry) are noised
         geometry = (properties.R, properties.cell)
@@ -148,9 +158,10 @@ class Diffuse(Transform):
                 f"{len(self.variables)} variables"
             )
         times = [t if shared else t[:, k] for k in range(len(self.variables))]
+        context = inputs.get(self.context_key) if self.context_key is not None else None
         floating = None
         for v, t_v in zip(self.variables, times):
-            x0 = v.read(inputs)
+            x0 = x0_clean = v.read(inputs)
             dtype = x0.dtype if x0.is_floating_point() else t.dtype
             if floating is None and x0.is_floating_point():
                 floating = dtype
@@ -168,6 +179,10 @@ class Diffuse(Transform):
                 groups=self._groups(inputs, x0.shape[0]) if v.per == "atom" else None,
             )
             schedule = v.noising.schedule
+            if context is not None and v.per == "atom":
+                # hold context atoms at their clean value: only the rest is noised
+                keep = context.reshape(-1, *(1,) * (x_t.ndim - 1))
+                x_t = torch.where(keep, x0_clean, x_t)
             inputs = v.write(inputs, x_t)
             inputs[v.label_key] = v.parametrization.target(schedule, x0, x1, t_rows)
             weight = (
@@ -175,6 +190,8 @@ class Diffuse(Transform):
                 if v.weight is not None
                 else torch.ones_like(t_rows)
             )
+            if context is not None and v.per == "atom":
+                weight = weight * (~context).to(weight)  # context atoms do not count
             mask = inputs.get(
                 properties.atom_mask if v.per == "atom" else properties.structure_mask
             )

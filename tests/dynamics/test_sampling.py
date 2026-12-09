@@ -674,3 +674,73 @@ def test_trained_model_recovers_data_stats(
 
     assert samples.mean().item() == pytest.approx(mu, abs=0.15)
     assert samples.std().item() == pytest.approx(sd, abs=0.15)
+
+
+# --- Langevin corrector (predictor-corrector sampling) --------------------- #
+
+
+def _gaussian_score_calculator(process):
+    """A model returning the exact score of N(0, sigma(t)^2) on the positions."""
+
+    def model(batch):
+        x, t = batch[properties.R], batch["t_x"]
+        sigma = process.schedule.sigma(t).reshape(-1, 1)
+        return {"prediction": -x / sigma**2}
+
+    return FieldCalculator(model)
+
+
+def test_langevin_corrector_preserves_the_stationary_distribution():
+    from schnetpack.dynamics import LangevinCorrector
+
+    torch.manual_seed(0)
+    process = GaussianInterpolant(VE(0.01, 30.0))
+    v = variable(process, ScoreParametrization())
+    sampler = Sampler(
+        _gaussian_score_calculator(process),
+        [SDEUpdate(v, eta2=0.0)],
+        [v],
+        correctors=[LangevinCorrector(v, snr=0.2)],
+        corrector_steps=40,
+    )
+    t = torch.tensor(0.7)
+    sigma = float(process.schedule.sigma(t))
+    batch = {
+        properties.R: torch.randn(400, 3) * sigma,  # start at the stationary std
+        properties.idx_m: torch.zeros(400, dtype=torch.long),
+        properties.n_atoms: torch.tensor([400]),
+    }
+    batch = sampler._with_times(batch, t)
+    out = sampler.correct(batch, t)[properties.R]
+    assert torch.isfinite(out).all()
+    assert 0.5 * sigma < out.std().item() < 2.0 * sigma
+
+
+def test_langevin_corrector_rejects_a_non_gaussian_variable():
+    from schnetpack.dynamics import LangevinCorrector
+    from schnetpack.generative import FlowMatching, Interpolant, VelocityParametrization
+
+    process = Interpolant(FlowMatching(0.0, 1.0))
+    v = variable(process, VelocityParametrization())
+    with pytest.raises(TypeError, match="Gaussian interpolant"):
+        Sampler(
+            FieldCalculator(IDLE),
+            [ODEUpdate(v)],
+            [v],
+            correctors=[LangevinCorrector(v)],
+        )
+
+
+def test_corrector_variable_must_be_a_start_variable():
+    from schnetpack.dynamics import LangevinCorrector
+
+    process = GaussianInterpolant(VP())
+    v = variable(process, ScoreParametrization())
+    other = variable(process, ScoreParametrization(), key="x")
+    with pytest.raises(ValueError, match="not among"):
+        Sampler(
+            FieldCalculator(IDLE),
+            [SDEUpdate(v)],
+            [v],
+            correctors=[LangevinCorrector(other)],
+        )
