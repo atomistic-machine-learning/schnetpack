@@ -634,9 +634,12 @@ def test_spk_evaluate_relaxes_crystals_with_the_calculator_it_is_given(tmp_path)
     result = json.loads((tmp_path / "eval.json").read_text())["samples"]
     assert result["scored"] == "relaxed"
     assert (result["n_relaxed"], result["n_converged"]) == (4, 4)
-    assert result["energy_change"] < 0
+    assert result["energy_gap"] > 0  # eV per atom released
+    assert result["force_generated"] > 0
+    assert 0 <= result["near_minimum"] <= 0.8  # the invalid crystal is not
     assert result["uniqueness"] == 0.6  # copper once, the alloy, aluminium
     assert result["novelty"] == 0.2  # the alloy: its known copy is a test crystal
+    assert result["novel_unique"] == 0.2
     assert result["stability"] == 0.8
     assert result["sun"] == 0.2
     with connect(tmp_path / "relaxed" / "samples.db") as db:
@@ -644,12 +647,48 @@ def test_spk_evaluate_relaxes_crystals_with_the_calculator_it_is_given(tmp_path)
     assert [row.generated_id for row in rows] == [1, 2, 3, 5]
     assert all(row.converged for row in rows)
     assert all(row.data["energy"] < row.data["energy_generated"] for row in rows)
+    assert [row.data["forces_generated"].shape for row in rows] == [
+        (4, 3),
+        (4, 3),
+        (8, 3),
+        (4, 3),
+    ]
     # relaxed with EMT: its own lattice constant of copper, to the stop test
     assert rows[0].toatoms().cell.lengths() == pytest.approx([3.59] * 3, abs=0.01)
 
     assert (
         spk("evaluate", "dbs=samples.db", "hull=hull.db", cwd=tmp_path, check=False)
     ).returncode != 0  # the energies of a hull come from a calculator
+
+
+def test_spk_evaluate_matches_predicted_crystals_with_their_truth(tmp_path):
+    pytest.importorskip("pymatgen")
+    pytest.importorskip("smact")
+    from ase.build import bulk
+
+    def rattled(atoms, seed):
+        atoms = atoms.copy()
+        atoms.rattle(0.05, seed=seed)
+        return atoms
+
+    salt = bulk("NaCl", "rocksalt", a=5.64)  # primitive cells, which the matcher
+    magnesia = bulk("MgO", "rocksalt", a=4.21)  # does not reduce further
+    potash = bulk("KCl", "rocksalt", a=6.29)
+    with connect(tmp_path / "truth.db") as db:
+        for atoms in (salt, magnesia, potash):
+            db.write(atoms)
+    with connect(tmp_path / "samples.db") as db:
+        db.write(rattled(salt, 1), source_idx=0)  # a match
+        db.write(bulk("MgO", "cesiumchloride", a=2.6), source_idx=1)  # no match
+        db.write(bulk("KCl", "cesiumchloride", a=3.6), source_idx=2)  # two samples,
+        db.write(rattled(potash, 2), source_idx=2)  # one matches
+
+    spk("evaluate", "dbs=samples.db", "truth=truth.db", cwd=tmp_path)
+
+    result = json.loads((tmp_path / "eval.json").read_text())["samples"]
+    assert result["n_compositions"] == 3
+    assert result["match_rate"] == pytest.approx(2 / 3)
+    assert 0 < result["match_rmse"] < 0.1  # no unit: per (volume per atom)^(1/3)
 
 
 def test_spk_convert_updates_the_metadata_of_an_old_db(tmp_path):

@@ -28,6 +28,23 @@ the stable share and S.U.N. (stable, unique and novel) are added::
 
 (``configs/evaluate.yaml`` has the line with a neighbor list and a device.)
 
+The relaxation also gives, per crystal, the energy released per atom (the energy gap)
+and the mean force on an atom of the generated crystal; a crystal is near a minimum
+when its relaxation moves it less than ``near_minimum_rmsd`` and changes its energy by
+less than ``near_minimum_energy`` per atom. The mean force is over every crystal that
+was relaxed, the RMSD and energy gap over those that stay valid, the near-minimum
+share over all crystals.
+
+Crystal structure prediction: with a ``truth`` db, every generated row names the true
+crystal of its composition by ``source_idx``, its 0-based index in ``truth`` (ASE row
+id minus 1, as :class:`~schnetpack.data.ASEAtomsData` counts). The match rate is the
+share of the sampled compositions (``n_compositions``; a composition without a sample
+does not count) whose sample matches its true crystal
+(:func:`~schnetpack.generative.validation.match_rms`), the RMSE the mean distance of
+the matches, as DiffCSP computes them: a pair is compared only if both crystals are
+valid, or with several samples per composition only the sample, which then matches
+if one of them does, at the smallest distance.
+
 Every share is of all crystals of the db: one that is structurally invalid, before or
 after its relaxation, counts as neither unique, novel nor stable. Needs pymatgen and
 smact (``pip install schnetpack[crystals]``).
@@ -52,6 +69,7 @@ from schnetpack.generative.validation import (
     composition_valid,
     energy_above_hull,
     hull_reference,
+    match_rms,
     molecule_smiles,
     novel_crystals,
     relaxation_rmsd,
@@ -137,15 +155,18 @@ def _crystals(
         "validity": float((structure & composition).mean()),
         "scored": "generated" if calculator is None else "relaxed",
     }
+    if config.truth is not None:
+        result.update(_csp(path, generated, structure & composition, config.truth))
 
     # the crystals the set metrics see; None for one left out
     scored = [atoms if valid else None for atoms, valid in zip(generated, structure)]
     energies = np.full(n, np.nan)
     if calculator is not None:
         before, rmsd = np.full(n, np.nan), np.full(n, np.nan)
+        force, forces = np.full(n, np.nan), [None] * n
         converged = np.zeros(n, dtype=bool)
         valid = np.flatnonzero(structure)
-        relaxed, e_generated, e_relaxed, done = _relax(
+        relaxed, e_generated, e_relaxed, done, f_generated = _relax(
             [generated[i] for i in valid],
             calculator,
             config.fmax,
@@ -153,24 +174,30 @@ def _crystals(
             config.batch_size,
         )
         for j, i in enumerate(valid):
+            forces[i] = f_generated[j]
+            force[i] = np.linalg.norm(f_generated[j], axis=1).mean()
             if not structure_valid(relaxed[j]):  # also one the model sent to NaN
                 scored[i] = None
                 continue
             scored[i] = relaxed[j]
             before[i], energies[i], converged[i] = e_generated[j], e_relaxed[j], done[j]
             rmsd[i] = relaxation_rmsd(generated[i], relaxed[j])
-        _write_relaxed(path, scored, before, energies, converged)
+        _write_relaxed(path, scored, before, energies, converged, forces)
         n_atoms = np.array([len(atoms) for atoms in generated])
         relaxed = np.isfinite(energies)
+        gap = (before - energies) / n_atoms  # eV per atom released
+        near = (
+            relaxed
+            & (rmsd < config.near_minimum_rmsd)
+            & (np.abs(gap) < config.near_minimum_energy)
+        )
         result.update(
             n_relaxed=int(relaxed.sum()),
             n_converged=int(converged.sum()),
-            rmsd=float(np.mean(rmsd[relaxed])) if relaxed.any() else float("nan"),
-            energy_change=(
-                float(np.mean(((energies - before) / n_atoms)[relaxed]))
-                if relaxed.any()
-                else float("nan")
-            ),
+            rmsd=_mean(rmsd[relaxed]),
+            energy_gap=_mean(gap[relaxed]),
+            force_generated=_mean(force),
+            near_minimum=float(near.mean()),
         )
 
     kept = [i for i, atoms in enumerate(scored) if atoms is not None]
@@ -182,34 +209,66 @@ def _crystals(
         novel = np.zeros(n, dtype=bool)
         novel[kept] = novel_crystals(crystals, known)
         result["novelty"] = float(novel.mean())
+        result["novel_unique"] = float((novel & unique).mean())
     if reference is not None:
         above = np.full(n, np.nan)
         above[kept] = energy_above_hull(crystals, energies[kept], reference)
         stable = above <= config.stable_below
-        on_hull = np.isfinite(above)
-        result.update(
-            energy_above_hull=(
-                float(above[on_hull].mean()) if on_hull.any() else float("nan")
-            ),
-            stability=float(stable.mean()),
-        )
+        result.update(energy_above_hull=_mean(above), stability=float(stable.mean()))
         if novel is not None:
             result["sun"] = float((stable & unique & novel).mean())
     result.update(pymatgen=version("pymatgen"), smact=version("smact"))
     return result
 
 
+def _mean(values: np.ndarray) -> float:
+    """The mean of the finite values; nan if there is none."""
+    finite = values[np.isfinite(values)]
+    return float(finite.mean()) if finite.size else float("nan")
+
+
+def _csp(path: str, generated: list[Atoms], valid: np.ndarray, truth: str) -> dict:
+    """The match rate and RMSE of the generated crystals against their true crystals
+    in the db ``truth``, which every row of ``path`` names by ``source_idx`` (DiffCSP's
+    ``RecEval`` with one sample per composition, ``RecEvalBatch`` with several)."""
+    with connect(path) as db:
+        sources = [row.get("source_idx") for row in db.select()]
+    if None in sources:
+        raise ValueError(f"{path}: truth= needs a source_idx in every row")
+    samples: dict[int, list[int]] = {}
+    for i, source in enumerate(sources):
+        samples.setdefault(int(source), []).append(i)
+    rms = np.full(len(samples), np.nan)
+    with connect(truth) as db:
+        for k, (source, rows) in enumerate(samples.items()):
+            true = db.get(id=source + 1).toatoms()
+            if len(rows) == 1 and not (
+                structure_valid(true) and composition_valid(true)
+            ):
+                continue
+            distances = [match_rms(generated[i], true) for i in rows if valid[i]]
+            if np.isfinite(distances).any():
+                rms[k] = np.nanmin(distances)
+    matched = np.isfinite(rms)
+    return {
+        "n_compositions": len(samples),
+        "match_rate": float(matched.mean()),
+        "match_rmse": _mean(rms),
+    }
+
+
 def _relax(crystals: list[Atoms], calculator, fmax: float, steps: int, batch_size: int):
     """The crystals relaxed with ``calculator``, cell and positions, ``batch_size`` at
-    a time; their energies before and after, in eV; and which are converged: at the
+    a time; their energies before and after, in eV; which are converged: at the
     relaxed crystal the largest force on an atom, and on the cell (a row of the
-    virial over the number of atoms), is below ``fmax``."""
+    virial over the number of atoms), is below ``fmax``; and the forces on the atoms
+    before, in eV/Å."""
     from schnetpack.dynamics import LBFGS
     from schnetpack.interfaces.ase_interface import atoms_to_batch, batch_to_atoms
 
     relaxer = LBFGS(calculator, fmax=fmax, relax_cell=True)
     calculator = relaxer.calculator
-    relaxed, before, after, converged = [], [], [], []
+    relaxed, before, after, converged, forces = [], [], [], [], []
     for start in range(0, len(crystals), batch_size):
         batch = atoms_to_batch(
             crystals[start : start + batch_size], dtype=torch.float64
@@ -217,6 +276,10 @@ def _relax(crystals: list[Atoms], calculator, fmax: float, steps: int, batch_siz
         batch = calculator.prepare(batch)
         calculator.reset()  # the neighbor lists of the batch before
         before += calculator.energy(batch).flatten().tolist()
+        split = batch[properties.n_atoms].tolist()
+        forces += [
+            f.numpy() for f in calculator.forces(batch).detach().cpu().split(split)
+        ]
         batch = relaxer.run(batch, steps)
         after += calculator.energy(batch).flatten().tolist()
         n_atoms = batch[properties.n_atoms]
@@ -228,13 +291,13 @@ def _relax(crystals: list[Atoms], calculator, fmax: float, steps: int, batch_siz
         )
         converged += (largest < fmax).tolist()
         relaxed += batch_to_atoms(batch)
-    return relaxed, before, after, converged
+    return relaxed, before, after, converged, forces
 
 
-def _write_relaxed(path: str, scored, before, energies, converged):
+def _write_relaxed(path: str, scored, before, energies, converged, forces):
     """The relaxed crystals to ``relaxed/<db name>.db`` beside ``path`` (a file of
-    an earlier call is replaced): the energies before and after in ``data``, the
-    row of the generated crystal as ``generated_id``."""
+    an earlier call is replaced): the energies before and after and the forces
+    before in ``data``, the row of the generated crystal as ``generated_id``."""
     folder = os.path.join(os.path.dirname(os.path.abspath(path)), "relaxed")
     os.makedirs(folder, exist_ok=True)
     out = os.path.join(folder, os.path.basename(path))
@@ -248,6 +311,7 @@ def _write_relaxed(path: str, scored, before, energies, converged):
                     data={
                         "energy": np.array([energies[i]]),
                         "energy_generated": np.array([before[i]]),
+                        "forces_generated": forces[i],
                     },
                     generated_id=i + 1,
                     converged=bool(converged[i]),

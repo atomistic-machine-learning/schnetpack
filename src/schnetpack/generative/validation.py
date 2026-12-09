@@ -30,6 +30,9 @@ its ``mattergen.evaluation``). Per crystal:
 - :func:`composition_valid`: a charge-neutral assignment of oxidation states that
   respects the electronegativities exists (SMACT).
 - :func:`relaxation_rmsd`: the displacement of the atoms in a relaxation.
+- :func:`match_rms`: whether a crystal predicted for a composition matches the true
+  crystal, and how close it is (crystal structure prediction, after DiffCSP: Jiao et
+  al., NeurIPS 2023).
 
 Over a sample set, as one bool or number per crystal:
 
@@ -73,6 +76,7 @@ __all__ = [
     "hull_reference",
     "energy_above_hull",
     "relaxation_rmsd",
+    "match_rms",
 ]
 
 
@@ -520,3 +524,35 @@ def relaxation_rmsd(generated: Atoms, relaxed: Atoms) -> float:
     )
     length = (mean_cell.volume / len(after)) ** (1 / 3)
     return float((stol if match is None else match[0]) * length)
+
+
+def match_rms(
+    predicted: Atoms,
+    truth: Atoms,
+    ltol: float = 0.3,
+    stol: float = 0.5,
+    angle_tol: float = 10.0,
+) -> float:
+    """How far a predicted crystal is from the true crystal of its composition: the
+    root mean square distance of the matched sites from pymatgen's
+    ``StructureMatcher``, in units of (volume per atom)^(1/3), so without unit; nan if
+    the matcher finds no match. The match rate of crystal structure prediction is the
+    share of compositions with a finite value, its RMSE the mean over those. The
+    tolerances are DiffCSP's (``RecEval``); DiffCSP compares a pair only if both
+    crystals are valid, which is left to the caller.
+
+    Args:
+        predicted: the generated crystal
+        truth: the true crystal of the same composition
+        ltol: fractional tolerance of the cell lengths
+        stol: tolerance of the site distances, in units of (volume per atom)^(1/3)
+        angle_tol: tolerance of the cell angles in degrees
+    """
+    from pymatgen.analysis.structure_matcher import StructureMatcher
+
+    matcher = StructureMatcher(ltol=ltol, stol=stol, angle_tol=angle_tol)
+    try:
+        match = matcher.get_rms_dist(_structure(predicted), _structure(truth))
+    except Exception:  # as DiffCSP: a crystal pymatgen cannot compare does not match
+        return float("nan")
+    return float("nan") if match is None else float(match[0])

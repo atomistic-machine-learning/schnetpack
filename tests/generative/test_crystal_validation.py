@@ -13,6 +13,7 @@ from schnetpack.generative.validation import (
     composition_valid,
     energy_above_hull,
     hull_reference,
+    match_rms,
     novel_crystals,
     relaxation_rmsd,
     structure_valid,
@@ -199,3 +200,13 @@ def test_relaxation_rmsd_misses_the_rattle_of_a_supercell():
     # MatterGen's measure: the primitive-cell reduction (0.25 Å) averages it away
     supercell = bulk("Cu", cubic=True) * (2, 2, 2)
     assert relaxation_rmsd(rattled(supercell), supercell) == pytest.approx(0.0)
+
+
+def test_match_rms_is_finite_only_for_the_same_structure():
+    salt = bulk("NaCl", "rocksalt", a=5.64)  # a primitive cell of two atoms
+    moved = salt.copy()
+    moved.positions[1] += [0.3, 0.0, 0.0]
+
+    assert match_rms(salt, salt) == pytest.approx(0.0, abs=1e-6)
+    assert 0 < match_rms(moved, salt) < 0.1
+    assert np.isnan(match_rms(bulk("NaCl", "cesiumchloride", a=3.4), salt))
