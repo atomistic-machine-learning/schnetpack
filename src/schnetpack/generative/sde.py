@@ -12,7 +12,7 @@ an input, so evaluating the model stays with the driver. It exposes
 ``drift``/``diffusion`` for steppers that run backwards in time (dt < 0).
 Transport along a learned velocity, dx = v dt, needs no chart and is the
 :class:`~schnetpack.dynamics.sample.sampler.ODEUpdate`'s own.
-Theory: ``docs_new/generation/generation.md``.
+Theory: :doc:`/generative/theory/generation`.
 """
 
 import torch

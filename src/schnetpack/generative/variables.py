@@ -11,7 +11,7 @@ its own noising, head, loss and time (one shared by all, or one each).
 
 :class:`~schnetpack.generative.transforms.Diffuse` noises a list of them in
 the data pipeline; :class:`~schnetpack.dynamics.sample.sampler.Sampler` steps
-them with one update each. Theory: ``docs_new/generation/new_variables.md``.
+them with one update each. Theory: :doc:`/generative/theory/variables`.
 """
 
 from collections.abc import Callable, Mapping

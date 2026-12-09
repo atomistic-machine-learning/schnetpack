@@ -31,8 +31,8 @@ A model is a configuration of four independent axes plus its training:
   for molecules, pymatgen and smact for crystals.
 
 Running a trained model lives in :mod:`schnetpack.dynamics`. Training and
-sampling must share the same variables. Theory and
-design: ``docs_new/README.md``.
+sampling must share the same variables. Overview:
+:doc:`/generative/overview`.
 """
 
 from schnetpack.generative.couplings import *

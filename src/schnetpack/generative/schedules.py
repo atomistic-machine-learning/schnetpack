@@ -6,7 +6,7 @@ A :class:`Schedule` defines a(t) and b(t) directly and works with any prior
 sigma(t) for a Gaussian prior N(0, sigma_max^2 I) (diffusion); its b is the
 normalized noise level sigma / sigma_max, so it is also a plain
 :class:`Schedule`. Time derivatives default to autograd and may be overridden
-analytically. Theory and the catalog: ``docs_new/generation/schedules.md``.
+analytically. Theory and the catalog: :doc:`/generative/theory/schedules`.
 """
 
 import abc

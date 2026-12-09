@@ -39,7 +39,7 @@ __all__ = [
 
 
 def sinh_over_x(x: torch.Tensor, eps: float = 1e-4) -> torch.Tensor:
-    """sinh(x) / x, by its Taylor series for |x| < ``eps``."""
+    """``sinh(x) / x``, by its Taylor series for ``|x| < eps``."""
     x2 = x * x
     series = 1.0 + x2 / 6.0 * (1.0 + x2 / 20.0 * (1.0 + x2 / 42.0 * (1.0 + x2 / 72.0)))
     small = x.abs() < eps

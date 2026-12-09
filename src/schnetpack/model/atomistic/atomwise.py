@@ -95,8 +95,8 @@ class Atomwise(nn.Module):
 class AtomwiseVector(nn.Module):
     """
     Predicts an atom-wise vector quantity of shape (n_atoms, 3) from scalar and
-    vector features using gated equivariant blocks [#painn1]_, e.g. directly
-    predicted forces or the per-atom output of a diffusion model.
+    vector features, e.g. directly predicted forces or the per-atom output of a
+    diffusion model. It uses gated equivariant blocks [#painn1]_.
 
     Requires a representation that supplies equivariant vector features
     (e.g. PaiNN).

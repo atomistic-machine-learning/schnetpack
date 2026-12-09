@@ -5,7 +5,8 @@ The schedule fixes what sigma(t) is; the time sampler fixes where the model
 spends its capacity. :class:`~schnetpack.generative.transforms.Diffuse` takes
 the density as a plain ``(n, device) -> (n,)`` hook, so any callable works. The
 densities are stated in t; the noise levels they train on follow from the
-schedule's sigma(t). Details: ``docs_new/training.md``.
+schedule's sigma(t). Use: :doc:`/generative/training_times`; theory:
+:doc:`/generative/theory/time`.
 """
 
 import abc

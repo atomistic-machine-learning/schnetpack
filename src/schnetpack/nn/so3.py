@@ -204,10 +204,10 @@ def rsh_l2_to_matrix(x: torch.Tensor) -> torch.Tensor:
 
     Args:
         x: components in the order of :class:`RealSphericalHarmonics`,
-            m = -2 ... 2 (xy, yz, 3z^2 - r^2, xz, x^2 - y^2), shape [*, 5]
+            m = -2 ... 2 (xy, yz, 3z^2 - r^2, xz, x^2 - y^2), shape ``[*, 5]``
 
     Returns:
-        matrices of shape [*, 3, 3]
+        matrices of shape ``[*, 3, 3]``
     """
     xy, yz, zz, xz, xx_yy = (x * math.sqrt(0.5)).unbind(-1)
     zz = zz / math.sqrt(3.0)

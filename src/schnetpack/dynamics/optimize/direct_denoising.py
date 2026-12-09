@@ -3,7 +3,7 @@ GPFF's direct denoising: a relaxation on a pseudo-force, not a time-stepped
 sampler.
 
 The loop repeats "jump to the model's x0-estimate"; there is no time grid and no reverse SDE. The jump x <- x + F/2 is the Newton step on the
-pseudo-energy ||x - x0||^2. Details: ``docs_new/sampling.md`` §5.
+pseudo-energy ||x - x0||^2. Theory: :doc:`/generative/theory/generation`, "Optimization".
 """
 
 from collections.abc import Callable, Sequence

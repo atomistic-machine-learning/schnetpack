@@ -95,7 +95,7 @@ class CellParameters(View):
     degrees), implemented as a standardization so that the interpolant stays
     zero-mean and unit-scale. The prior fixes the volume per atom rather than
     the cell's size. All six parameters are free, as in space group P1.
-    Theory: ``docs_new/generation/new_variables.md`` §5.1.
+    Theory: :doc:`/generative/theory/variables`, "Cell parameters".
 
     :meth:`write` builds the cell of y in the orientation and handedness of
     the cell it replaces, and the atoms keep their fractional coordinates, so

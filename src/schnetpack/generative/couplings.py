@@ -8,7 +8,7 @@ coupling declares whether it preserves x1's marginal
 (:attr:`Coupling.preserves_marginal`, needed to reuse the training prior as
 the sampling start) and whether it pairs independently of the values
 (:attr:`Coupling.independent_pairs`, needed for the Gaussian kernel).
-Design and catalog: ``docs_new/couplings.md``.
+Theory: :doc:`/generative/theory/noising`.
 """
 
 import abc

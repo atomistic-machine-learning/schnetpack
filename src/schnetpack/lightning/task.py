@@ -85,7 +85,7 @@ class AtomisticTask(pl.LightningModule):
     without Lightning, use the model and those functions directly in your own
     training loop.
 
-    Two flags make training faster (see the user guide, "Training faster"):
+    Two flags make training faster (see :doc:`/training/training_speed`):
 
     - ``compile``: the model runs as one compiled graph including its derivatives.
     - ``cuda_graph``: the training step (the model, the loss and its gradients) is
