@@ -67,7 +67,7 @@ class NeighborListTransform(Transform):
         Z = inputs[properties.Z]
         R = inputs[properties.R]
         cell = inputs[properties.cell].view(3, 3)
-        pbc = inputs[properties.pbc]
+        pbc = inputs[properties.pbc].view(3)
 
         idx_i, idx_j, offset = self._build_neighbor_list(Z, R, cell, pbc, self._cutoff)
         inputs[properties.idx_i] = idx_i.detach()
@@ -91,9 +91,7 @@ class NeighborListTransform(Transform):
         pos_np = positions.detach().cpu().numpy()
         cell_np = cell.detach().cpu().numpy()
         pbc_np_bool = pbc.detach().cpu().numpy()
-        pbc_np_int = pbc_np_bool.astype(int)
-
-        return Z_np, pos_np, cell_np, pbc_np_bool, pbc_np_int
+        return Z_np, pos_np, cell_np, pbc_np_bool
 
 
 @register
@@ -103,7 +101,7 @@ class ASENeighborList(NeighborListTransform):
     """
 
     def _build_neighbor_list(self, Z, positions, cell, pbc, cutoff):
-        Z_np, pos_np, cell_np, pbc_np_bool, _ = self._convert_inputs_to_numpy(
+        Z_np, pos_np, cell_np, pbc_np_bool = self._convert_inputs_to_numpy(
             Z, positions, cell, pbc
         )
         at = Atoms(numbers=Z_np, positions=pos_np, cell=cell_np, pbc=pbc_np_bool)
@@ -123,21 +121,15 @@ class VesinNeighborList(NeighborListTransform):
     """
 
     def _build_neighbor_list(self, Z, positions, cell, pbc, cutoff):
-        _, pos_np, cell_np, pbc_np_bool, _ = self._convert_inputs_to_numpy(
+        _, pos_np, cell_np, pbc_np_bool = self._convert_inputs_to_numpy(
             Z, positions, cell, pbc
         )
 
         device = positions.device
         dtype = positions.dtype
 
-        if pbc_np_bool.all():
-            periodic = True
-        elif (~pbc_np_bool).all():
-            periodic = False
-        else:
-            raise ValueError("vesin neighbor list does not support mixed PBC settings.")
         results = vesin_nl(cutoff=float(cutoff), full_list=True).compute(
-            points=pos_np, box=cell_np, periodic=periodic, quantities="ijS"
+            points=pos_np, box=cell_np, periodic=pbc_np_bool, quantities="ijS"
         )
         idx_i = torch.from_numpy(results[0]).to(device).to(torch.long)
         idx_j = torch.from_numpy(results[1]).to(device).to(torch.long)
@@ -158,7 +150,7 @@ class MatScipyNeighborList(NeighborListTransform):
     def _build_neighbor_list(
         self, Z, positions, cell, pbc, cutoff, eps=1e-6, buffer=1.0
     ):
-        Z_np, pos_np, cell_np, pbc_np_bool, _ = self._convert_inputs_to_numpy(
+        Z_np, pos_np, cell_np, pbc_np_bool = self._convert_inputs_to_numpy(
             Z, positions, cell, pbc
         )
         at = Atoms(numbers=Z_np, positions=pos_np, cell=cell_np, pbc=pbc_np_bool)
@@ -273,7 +265,7 @@ class TorchNeighborList(NeighborListTransform):
         in_cutoff = torch.nonzero(distances < cutoff, as_tuple=False)
 
         # 6) Reduce tensors to relevant components
-        pair_index = in_cutoff.squeeze()
+        pair_index = in_cutoff.view(-1)
         atom_index_i = pi_all[pair_index]
         atom_index_j = pj_all[pair_index]
         offsets = shifts_all[pair_index]
@@ -299,9 +291,7 @@ class TorchNeighborList(NeighborListTransform):
         inverse_lengths = torch.norm(reciprocal_cell, dim=1)
 
         num_repeats = torch.ceil(cutoff * inverse_lengths).long()
-        num_repeats = torch.where(
-            pbc, num_repeats, torch.Tensor([0], device=cell.device).long()
-        )
+        num_repeats = torch.where(pbc, num_repeats, 0)
 
         r1 = torch.arange(1, int(num_repeats[0]) + 1, device=cell.device)
         r2 = torch.arange(1, int(num_repeats[1]) + 1, device=cell.device)
@@ -406,7 +396,8 @@ class BatchCutoffNeighborList(Transform):
     Brute force: for every structure all atom pairs over the lattice shifts
     n in [-r, r]^3, with r = ceil(cutoff / plane spacing) from its cell (0 in
     directions without periodic boundary conditions), then the pairs within the
-    cutoff. The work grows with atoms^2 times shifts per structure, which suits
+    cutoff. The search runs on the positions wrapped into the cell, so atoms
+    outside it are found too. The work grows with atoms^2 times shifts per structure, which suits
     the small cells of crystal datasets (MP-20: 1.2 ms per batch of 100 on an
     H200) and molecules; it is not meant for cells of thousands of atoms. Two
     host synchronizations per call (the numbers of candidates and of pairs), so
@@ -469,18 +460,40 @@ class BatchCutoffNeighborList(Transform):
             ],
             dim=1,
         )
-        volume = (a * faces[:, 0]).sum(1).abs()
+        signed_volume = (a * faces[:, 0]).sum(1)
+        volume = signed_volume.abs()
+        flat = pbc.any(1) & (volume < 1e-6) & (n > 0)
+        # the shifts below reach far enough for positions inside the cell: search
+        # from the positions wrapped into it along the periodic directions, and
+        # fold the wrap into the offsets
+        m = torch.repeat_interleave(
+            torch.arange(n_atoms.shape[0], device=device),
+            n_atoms,
+            output_size=R.shape[0],
+        )
+        with torch.no_grad():  # whole cells: no gradient, and none from a zero cell
+            frac = (R[:, None, :] * faces[m]).sum(-1) / signed_volume[m, None]
+            wrap = torch.where(pbc[m], torch.floor(frac), torch.zeros_like(frac))
         spacing = volume[:, None] / faces.norm(dim=2).clamp(min=1e-12)
         reps = torch.ceil(self._cutoff / spacing.clamp(min=1e-12))
         reps = torch.where(pbc, reps, torch.zeros_like(reps)).long()
         widths = 2 * reps + 1
         candidates = n * n * widths.prod(1)
-        total = int(candidates.sum())  # host sync: the size of the candidate arrays
-        if total > self.max_candidates:
+        # host sync: the size of the candidate arrays, checked in float, where a
+        # nearly flat cell cannot overflow the count
+        estimate = (n.double() ** 2 * widths.double().prod(1)).sum()
+        n_flat, estimate = torch.stack([flat.sum().double(), estimate]).tolist()
+        if n_flat:
+            raise ValueError(
+                "BatchCutoffNeighborList needs a cell with non-zero volume for a "
+                "periodic structure"
+            )
+        if estimate > self.max_candidates:
             raise RuntimeError(
-                f"{total} candidate pairs in one batch (max_candidates = "
+                f"{estimate:.3g} candidate pairs in one batch (max_candidates = "
                 f"{self.max_candidates}): a cell is nearly flat or the batch too large"
             )
+        total = int(estimate)
         # candidate k of structure s: lattice shift q, atoms i and j
         s = torch.repeat_interleave(
             torch.arange(n.shape[0], device=device), candidates, output_size=total
@@ -501,7 +514,8 @@ class BatchCutoffNeighborList(Transform):
         shift = torch.stack([q0, q1, q12 - q1 * w[:, 2]], dim=1) - reps[s]
         first = (torch.cumsum(n_atoms, 0) - n_atoms)[s]
         idx_i, idx_j = first + i, first + j
-        offsets = (shift.to(R.dtype)[:, None, :] @ cell[s]).squeeze(1)
+        shift = shift.to(R.dtype) + wrap[idx_i] - wrap[idx_j]
+        offsets = (shift[:, None, :] @ cell[s]).squeeze(1)
         Rij = R[idx_j] - R[idx_i] + offsets
         within = (Rij * Rij).sum(1) < self._cutoff**2
         kept = (within & ((i != j) | (shift != 0).any(1))).nonzero().squeeze(1)

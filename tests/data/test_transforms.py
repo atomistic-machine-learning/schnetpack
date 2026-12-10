@@ -226,6 +226,7 @@ def _inputs(atoms):
         structure.R: torch.tensor(atoms.positions),
         structure.cell: torch.tensor(np.array(atoms.cell)),
         structure.pbc: torch.tensor(atoms.pbc),
+        structure.n_atoms: torch.tensor([len(atoms)]),
     }
 
 
@@ -257,6 +258,7 @@ def _matscipy_cases():
     wire.pbc = [True, False, False]
 
     cases = {
+        "one_pair": molecule("H2"),
         "molecule_without_cell": molecule("CH3CH2OH"),
         "molecule_outside_box": molecule_outside_box,
         "slab_outside_box": slab_outside_box,
@@ -277,15 +279,45 @@ def _matscipy_cases():
 
 
 MATSCIPY_CASES = _matscipy_cases()
+NEIGHBOR_LISTS = [
+    MatScipyNeighborList,
+    VesinNeighborList,
+    TorchNeighborList,
+    BatchCutoffNeighborList,
+]
 
 
+@pytest.mark.parametrize("neighbor_list", NEIGHBOR_LISTS)
 @pytest.mark.parametrize("name", MATSCIPY_CASES)
-def test_matscipy_neighbor_list_matches_ase(name):
-    """Atoms outside the cell must not get offsets along non-periodic directions."""
+def test_neighbor_lists_match_ase(name, neighbor_list):
+    """Mixed periodicity, atoms outside the cell (no offsets along non-periodic
+    directions) and a single pair."""
     atoms = MATSCIPY_CASES[name]
-    assert _pairs(MatScipyNeighborList(3.0), atoms) == _pairs(
-        ASENeighborList(3.0), atoms
-    )
+    assert _pairs(neighbor_list(3.0), atoms) == _pairs(ASENeighborList(3.0), atoms)
+
+
+@pytest.mark.parametrize("neighbor_list", NEIGHBOR_LISTS)
+def test_neighbor_lists_take_a_batch_shaped_pbc(neighbor_list):
+    # split_batch hands one structure's pbc on as (1, 3)
+    atoms = MATSCIPY_CASES["random_0"]
+    inputs = _inputs(atoms)
+    inputs[structure.pbc] = inputs[structure.pbc][None]
+    out = neighbor_list(3.0)(inputs)
+    assert out[structure.idx_i].shape[0] == len(_pairs(ASENeighborList(3.0), atoms))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_torch_neighbor_list_on_the_gpu():
+    atoms = fcc111("Cu", size=(2, 2, 3), vacuum=5.0)
+    inputs = {k: v.cuda() for k, v in _inputs(atoms).items()}
+    out = TorchNeighborList(3.0)(inputs)
+    assert out[structure.idx_i].shape[0] == len(_pairs(ASENeighborList(3.0), atoms))
+
+
+def test_batch_cutoff_neighbor_list_rejects_a_periodic_cell_without_volume():
+    slab = fcc111("Cu", size=(2, 2, 3), vacuum=None)  # pbc=TTF, zero c-vector
+    with pytest.raises(ValueError, match="non-zero volume"):
+        BatchCutoffNeighborList(3.0)(_inputs(slab))
 
 
 def test_matscipy_neighbor_list_rejects_periodic_cell_without_volume():

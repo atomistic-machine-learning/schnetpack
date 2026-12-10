@@ -41,7 +41,7 @@ dependencies = [
     "tensorboardX>=2.6.2.2",
     "tqdm",
     "petname",
-    "vesin",
+    "vesin>=0.5.8",  # per-direction periodic flags, right for rotated cells
 ]
 
 [project.optional-dependencies]
