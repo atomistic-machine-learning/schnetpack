@@ -19,6 +19,8 @@ from schnetpack.generative import (
     OTCoupling,
     Parametrization,
     PCVarianceCoupling,
+    PeriodicGaussianInterpolant,
+    PeriodicInterpolant,
     PermutationCoupling,
     PseudoForceParametrization,
     ScoreParametrization,
@@ -39,8 +41,8 @@ PARAM_CLASSES = [
     PseudoForceParametrization,
 ]
 
-# The score and noise parametrizations demand the Gaussian kernel; the rest
-# take any process.
+# The score and noise parametrizations demand the Gaussian kernel; the x0 head
+# takes any noising, the velocity and pseudo-force heads any interpolant.
 GAUSSIAN_ONLY = [ScoreParametrization, EpsParametrization]
 ANY_PROCESS = [X0Parametrization, VelocityParametrization, PseudoForceParametrization]
 
@@ -220,10 +222,20 @@ def test_score_and_noise_parametrizations_require_the_gaussian_kernel():
         Interpolant(VP(), coupling=PermutationCoupling()),
         Interpolant(VP(), prior=HarmonicPrior()),
         Interpolant(VP(), prior=GaussianPrior(std=2.0)),
+        Interpolant(VE(0.01, 3.0), prior=GaussianPrior(std=1.0)),
+        PeriodicInterpolant(FlowMatching()),
         MaskNoising(VPCosine()),
         CategoricalNoising(VPCosine()),
     ],
-    ids=["repaired", "harmonic-prior", "prior-std", "mask", "categorical"],
+    ids=[
+        "repaired",
+        "harmonic-prior",
+        "prior-std",
+        "prior-below-sigma-max",
+        "periodic-uniform",
+        "mask",
+        "categorical",
+    ],
 )
 @pytest.mark.parametrize("cls", GAUSSIAN_ONLY, ids=lambda c: c.__name__)
 def test_the_noising_is_judged_not_the_schedule(noising, cls):
@@ -240,6 +252,16 @@ def test_the_noising_is_judged_not_the_schedule(noising, cls):
             parametrization=cls(),
             output_key="head",
         )
+
+
+@pytest.mark.parametrize(
+    "noising",
+    [GaussianInterpolant(VP()), PeriodicGaussianInterpolant(VE(0.01, 5.0))],
+    ids=["gaussian", "periodic-gaussian"],
+)
+@pytest.mark.parametrize("cls", GAUSSIAN_ONLY, ids=lambda c: c.__name__)
+def test_a_gaussian_interpolant_takes_a_score_or_noise_head(noising, cls):
+    Variable("positions", properties.R, "atom", noising, cls(), "head")
 
 
 def test_conditional_expectation_parametrizations_accept_any_process():

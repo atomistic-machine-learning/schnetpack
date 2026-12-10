@@ -180,6 +180,41 @@ def test_variable_validates_its_parametrization():
         )
 
 
+@pytest.mark.parametrize("noising", ["mask", "categorical"])
+def test_a_discrete_noising_takes_only_an_x0_or_its_own_logits_head(noising):
+    # MaskNoising and CategoricalNoising return no endpoint x1, which the
+    # velocity and pseudo-force targets are built from: refused at assembly,
+    # where they failed at the first batch before
+    from schnetpack.generative import (
+        CategoricalNoising,
+        CategoricalParametrization,
+        Diffuse,
+        FlowMatching,
+        LogitsParametrization,
+        MaskNoising,
+        PseudoForceParametrization,
+        VelocityParametrization,
+        X0Parametrization,
+    )
+
+    if noising == "mask":
+        make, own = MaskNoising, LogitsParametrization(10)
+    else:
+        make, own = CategoricalNoising, CategoricalParametrization(10)
+    for cls in (PseudoForceParametrization, VelocityParametrization):
+        with pytest.raises(TypeError, match="endpoint x1"):
+            Variable("types", properties.Z, "atom", make(FlowMatching()), cls(), "y")
+    torch.manual_seed(0)
+    batch = {
+        properties.Z: torch.randint(1, 10, (6,)),
+        properties.n_atoms: torch.tensor([6]),
+    }
+    for head in (X0Parametrization(), own):
+        v = Variable("types", properties.Z, "atom", make(FlowMatching()), head, "y")
+        out = Diffuse([v])(dict(batch))
+        assert torch.equal(out[v.label_key], batch[properties.Z])
+
+
 def test_a_per_structure_variable_needs_a_per_structure_uncentered_prior():
     # the default prior draws per atom and centers: one row per structure
     # would be left without noise

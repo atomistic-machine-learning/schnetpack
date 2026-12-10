@@ -267,3 +267,48 @@ def test_categorical_noising_rejects_reverse_diffusion_noise():
     )
     with pytest.raises(ValueError, match="no Gaussian noise"):
         AncestralUpdate(v, noise="reverse_diffusion").check()
+
+
+def test_a_discrete_head_needs_its_noising():
+    # Logits read a masked type and treat every unmasked atom as known; on
+    # categorical noise no atom is masked, so the network was ignored. The
+    # categorical head on masked types is refused for symmetry.
+    from schnetpack.generative import (
+        CategoricalNoising,
+        CategoricalParametrization,
+        uniform_base,
+    )
+
+    masked = MaskNoising(FlowMatching(1.0 / T, 1.0))
+    categorical = CategoricalNoising(
+        FlowMatching(1.0 / T, 1.0), uniform_base(N_CLASSES)
+    )
+    with pytest.raises(TypeError, match="needs a MaskNoising"):
+        Variable(
+            "types",
+            properties.Z,
+            "atom",
+            categorical,
+            LogitsParametrization(N_CLASSES),
+            "y",
+        )
+    with pytest.raises(TypeError, match="needs a CategoricalNoising"):
+        Variable(
+            "types",
+            properties.Z,
+            "atom",
+            masked,
+            CategoricalParametrization(N_CLASSES),
+            "y",
+        )
+    Variable(
+        "types", properties.Z, "atom", masked, LogitsParametrization(N_CLASSES), "y"
+    )
+    Variable(
+        "types",
+        properties.Z,
+        "atom",
+        categorical,
+        CategoricalParametrization(N_CLASSES),
+        "y",
+    )

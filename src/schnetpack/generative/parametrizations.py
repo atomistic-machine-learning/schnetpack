@@ -6,8 +6,11 @@ A parametrization is stateless field math; every method takes the
 training target (:meth:`Parametrization.target`) and the conversions of a raw
 output into the canonical fields (``to_score``, ``to_velocity``, ``to_x0``).
 A :class:`~schnetpack.generative.variables.Variable` calls
-:meth:`Parametrization.validate` with its noising when it is built. The model stays a bare callable that returns the raw head;
-the sampler's updates convert it with the parametrization of its
+:meth:`Parametrization.validate` with its noising when it is built: score and
+eps heads need a Gaussian interpolant, velocity and pseudo-force heads an
+interpolant, the logits heads their discrete noising, and an x0 head takes
+any noising. The model stays a bare callable that returns the raw head; the
+sampler's updates convert it with the parametrization of its
 :class:`~schnetpack.generative.variables.Variable`.
 Theory and the catalog: :doc:`/generative/theory/parametrizations`.
 """
@@ -18,8 +21,11 @@ import torch
 import torch.nn.functional as F
 
 from schnetpack.generative.noising import (
+    CategoricalNoising,
     ForwardNoising,
     GaussianInterpolant,
+    Interpolant,
+    MaskNoising,
     expand_t,
 )
 from schnetpack.generative.priors import MASK
@@ -40,22 +46,40 @@ __all__ = [
 ]
 
 
-def _require_gaussian(noising: ForwardNoising, cls: type) -> None:
-    """Raise unless ``noising`` is a Gaussian interpolant: a Gaussian schedule, an
-    isotropic Gaussian prior of std sigma_max and independent pairs."""
-    if not isinstance(noising, GaussianInterpolant):
+def _require(noising: ForwardNoising, kind: type, message: str) -> None:
+    """Raise a TypeError ending in ``message`` unless ``noising`` is a ``kind``."""
+    if not isinstance(noising, kind):
         parts = [
             type(getattr(noising, key)).__name__
             for key in ("schedule", "prior", "coupling")
             if hasattr(noising, key)
         ]
         raise TypeError(
-            f"{cls.__name__} regresses a target that is a statement about a "
-            "Gaussian kernel p(x_t | x0), which needs a GaussianInterpolant; got "
-            f"{type(noising).__name__}({', '.join(parts)}). Switch to a velocity, "
-            "x0 or pseudo-force parametrization — those targets are plain "
-            "conditional expectations, valid for any noising."
+            f"{message}, which needs a {kind.__name__}; got "
+            f"{type(noising).__name__}({', '.join(parts)})"
         )
+
+
+def _require_gaussian(noising: ForwardNoising, cls: type) -> None:
+    """Raise unless ``noising`` is a Gaussian interpolant: a Gaussian schedule, an
+    isotropic Gaussian prior of std sigma_max and independent pairs."""
+    _require(
+        noising,
+        GaussianInterpolant,
+        f"{cls.__name__} regresses a target that is a statement about a Gaussian "
+        "kernel p(x_t | x0). Switch to an x0 head, valid for any noising, or a "
+        "velocity or pseudo-force head, valid for any Interpolant",
+    )
+
+
+def _require_endpoint(noising: ForwardNoising, cls: type) -> None:
+    """Raise unless ``noising`` is an interpolant, which returns the endpoint x1."""
+    _require(
+        noising,
+        Interpolant,
+        f"{cls.__name__} regresses a target built from the endpoint x1 and the "
+        "schedule's a(t), b(t). Switch to an x0 head, valid for any noising",
+    )
 
 
 class Parametrization(abc.ABC):
@@ -206,7 +230,7 @@ class EpsParametrization(Parametrization):
 
 
 class X0Parametrization(Parametrization):
-    """The head predicts the clean sample x0 (denoiser convention). Any schedule."""
+    """The head predicts the clean sample x0 (denoiser convention). Any noising."""
 
     velocity_needs_chart = False  # x1_hat = (x_t - a x0_hat) / b on any interpolant
 
@@ -236,13 +260,16 @@ class X0Parametrization(Parametrization):
 class VelocityParametrization(Parametrization):
     """
     The head predicts the velocity d/dt x_t = a' x0 + b' x1 (flow matching).
-    Any schedule.
+    Any :class:`~schnetpack.generative.noising.Interpolant`.
 
     :meth:`to_score` divides by g^2, which vanishes as t -> 0 on VE and flow
     matching paths; it only runs at eta2 > 0, and the grids stop at t_min.
     """
 
     velocity_needs_chart = False  # the head *is* the velocity
+
+    def validate(self, noising):
+        _require_endpoint(noising, type(self))
 
     def target(self, schedule, x0, x1, t):
         a_dot = expand_t(schedule.a_dot(t), x0)
@@ -272,7 +299,7 @@ class VelocityParametrization(Parametrization):
 class PseudoForceParametrization(Parametrization):
     """
     The head predicts the pseudo force F = x0 - x_t, half of GPFF's
-    2 (x0 - x_t). Any schedule.
+    2 (x0 - x_t). Any :class:`~schnetpack.generative.noising.Interpolant`.
 
     Recovering x0 = x_t + F needs neither division nor sigma, which is what
     :class:`~schnetpack.dynamics.optimize.DirectDenoising` relies on. On a VE
@@ -280,6 +307,9 @@ class PseudoForceParametrization(Parametrization):
     the head needs no time input; the target's scale then runs with b, so pass
     ``weight=lambda t: (1 / schedule.b(t)**2).clamp(max=1.0)`` to the loss.
     """
+
+    def validate(self, noising):
+        _require_endpoint(noising, type(self))
 
     def target(self, schedule, x0, x1, t):
         a = expand_t(schedule.a(t), x0)
@@ -303,7 +333,8 @@ class PseudoForceParametrization(Parametrization):
 class LogitsParametrization(Parametrization):
     """
     The head predicts logits over the classes of a masked type, class index =
-    Z and :data:`~schnetpack.generative.priors.MASK` = 0.
+    Z and :data:`~schnetpack.generative.priors.MASK` = 0, on a
+    :class:`~schnetpack.generative.noising.MaskNoising`.
 
     Read as the denoiser p(z0 | z_t): a softmax with MASK's logit at -inf for
     a masked atom, since no clean type is masked, and one-hot at z_t for a
@@ -318,6 +349,9 @@ class LogitsParametrization(Parametrization):
             n_classes: number of classes, MASK included; Z < n_classes
         """
         self.n_classes = n_classes
+
+    def validate(self, noising):
+        _require(noising, MaskNoising, f"{type(self).__name__} reads a masked type")
 
     def target(self, schedule, x0, x1, t):
         # the clean types; the loss weight decides which atoms count
@@ -382,6 +416,13 @@ class CategoricalParametrization(Parametrization):
             n_classes: number of classes; Z < n_classes
         """
         self.n_classes = n_classes
+
+    def validate(self, noising):
+        _require(
+            noising,
+            CategoricalNoising,
+            f"{type(self).__name__} reads a type noised without a mask",
+        )
 
     def target(self, schedule, x0, x1, t):
         # the clean types; the loss weight decides which atoms count
