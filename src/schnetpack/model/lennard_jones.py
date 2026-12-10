@@ -18,11 +18,12 @@ class LJModel(nn.Module):
     Lennard Jones potential calculator. Primarily used for testing barostats and thermostats.
 
     Args:
-        r_equilibrium (float): equilibrium distance in position units
-        well_depth (float): depth of the Lennard-Jones potential in energy units.
-        cutoff (float): Cutoff radius for computing the neighbor interactions. If this is set to a negative number,
-                        the cutoff is determined automatically based on the model (default=-1.0). Units are the distance
-                        units used in the model.
+        r_equilibrium (float): sigma, the distance at which the pair energy is zero
+            (the minimum is at 2^(1/6) sigma), in position units.
+        well_depth (float): 4 epsilon, four times the depth of the well, in energy
+            units.
+        cutoff (float): cutoff radius of the neighbor interactions, in position
+            units.
         healing_length (float): Healing length used for the cutoff potential.
         calc_forces (bool): toggle force computation.
         calc_stress (bool): toggle stress computation.

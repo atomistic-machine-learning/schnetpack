@@ -152,9 +152,8 @@ class SO3net(nn.Module):
             inputs (dict of torch.Tensor): SchNetPack dictionary of input tensors.
 
         Returns:
-            torch.Tensor: atom-wise representation.
-            list of torch.Tensor: intermediate atom-wise representations, if
-            return_intermediate=True was used.
+            inputs, with the scalar (and, if asked for, multipole) representation
+            added.
         """
         # get tensors from input dictionary
         atomic_numbers = inputs[properties.Z]

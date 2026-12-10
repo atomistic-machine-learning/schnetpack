@@ -165,8 +165,8 @@ class PaiNN(nn.Module):
             activation: activation function
             shared_interactions: if True, share the weights across
                 interaction blocks.
-            shared_interactions: if True, share the weights across
-                filter-generating networks.
+            shared_filters: if True, share the filter-generating network across
+                interaction blocks.
             epsilon: numerical stability parameter
             norm_epsilon: offset added to the distance when normalizing pair
                 directions, ``dir_ij = r_ij / (d_ij + norm_epsilon)``. The
@@ -285,9 +285,7 @@ class PaiNN(nn.Module):
             inputs: SchNetPack dictionary of input tensors.
 
         Returns:
-            torch.Tensor: atom-wise representation.
-            list of torch.Tensor: intermediate atom-wise representations, if
-            return_intermediate=True was used.
+            inputs, with the scalar and vector representations added.
         """
         # get tensors from input dictionary
         atomic_numbers = inputs[properties.Z]

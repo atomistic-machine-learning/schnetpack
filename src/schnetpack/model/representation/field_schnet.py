@@ -380,9 +380,7 @@ class FieldSchNet(nn.Module):
             inputs (dict of torch.Tensor): SchNetPack dictionary of input tensors.
 
         Returns:
-            torch.Tensor: atom-wise representation.
-            list of torch.Tensor: intermediate atom-wise representations, if
-            return_intermediate=True was used.
+            inputs, with the scalar representation added.
         """
         atomic_numbers = inputs[structure.Z]
         r_ij = inputs[structure.Rij]
