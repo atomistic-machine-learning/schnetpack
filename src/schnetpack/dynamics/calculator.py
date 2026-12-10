@@ -43,6 +43,7 @@ from schnetpack.model.ensemble import NNEnsemble
 from schnetpack.model.utils import activate_model_stress
 from schnetpack.uncertainty import AbsoluteUncertainty, Uncertainty
 from schnetpack.units import convert_units
+from schnetpack.utils import as_dtype
 
 __all__ = [
     "Calculator",
@@ -79,7 +80,7 @@ class Calculator:
         model: str | Callable[[dict[str, torch.Tensor]], dict[str, torch.Tensor]],
         neighbor_list: Callable[[dict], dict] | None = None,
         device: torch.device | None = None,
-        dtype: torch.dtype | None = None,
+        dtype: torch.dtype | str | None = None,
         enable_grad: bool = False,
         cache_last: bool = False,
         compile: bool = False,
@@ -98,9 +99,9 @@ class Calculator:
                 driver calls once per run. A direct call, ``forces()`` or
                 ``energy()`` uses the batch as given, so call :meth:`prepare`
                 first (default: leave both where they are)
-            dtype: floating dtype to run in; the model is cast at
-                construction, the floating tensors of a batch by
-                :meth:`prepare`, as for ``device`` (default: unchanged)
+            dtype: floating dtype to run in, or its name ("float64"); the
+                model is cast at construction, the floating tensors of a batch
+                by :meth:`prepare`, as for ``device`` (default: unchanged)
             enable_grad: run the model with autograd enabled, for models that
                 differentiate their outputs (forces from an energy)
             cache_last: remember the outputs of the last call and return them
@@ -111,6 +112,8 @@ class Calculator:
         """
         if isinstance(model, str):
             model = _load_model(model)
+        if dtype is not None:
+            dtype = as_dtype(dtype)
         if isinstance(model, nn.Module) and (device is not None or dtype is not None):
             model = model.to(device=device, dtype=dtype)
         if compile:

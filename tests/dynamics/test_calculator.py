@@ -82,6 +82,16 @@ def test_prepare_moves_floats_to_the_run_dtype_and_leaves_the_rest():
     assert batch[properties.R].dtype == torch.float32
 
 
+def test_a_calculator_takes_the_dtype_by_name():
+    model = torch.nn.Linear(3, 1)
+    calculator = Calculator(model, dtype="float64")
+    assert model.weight.dtype == torch.float64
+    batch = calculator.prepare({properties.R: torch.zeros(2, 3)})
+    assert batch[properties.R].dtype == torch.float64
+    with pytest.raises(KeyError):
+        Calculator(zero_model, dtype="float65")
+
+
 def test_driver_runs_in_the_calculators_dtype():
     seen = []
 

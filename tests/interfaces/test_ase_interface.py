@@ -17,6 +17,7 @@ from schnetpack.dynamics import (
 )
 from schnetpack.interfaces.ase_interface import (
     AseModel,
+    AtomsConverter,
     SpkCalculator,
     SpkEnsembleCalculator,
     atoms_to_batch,
@@ -122,6 +123,34 @@ def test_spk_calculators_hand_a_model_its_own_length_unit():
     atoms.calc = ensemble
     assert atoms.get_potential_energy() == pytest.approx(energy, rel=1e-12)
     np.testing.assert_allclose(atoms.get_forces(), forces, rtol=1e-12)
+
+
+class StiffSpring(Spring):
+    """Spring with a stiffness parameter, so that the dtype of the model shows."""
+
+    def __init__(self):
+        super().__init__()
+        self.k = torch.nn.Parameter(torch.ones(()))
+
+    def forward(self, inputs):
+        return {key: self.k * value for key, value in super().forward(inputs).items()}
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, "float64"])
+def test_the_spk_calculators_and_converters_take_the_dtype_by_name(dtype):
+    atoms = bulk("Cu", cubic=True)
+    model = StiffSpring()
+    atoms.calc = SpkCalculator(model, ASENeighborList(cutoff=3.0), dtype=dtype)
+    atoms.get_potential_energy()
+    assert model.k.dtype == model.seen[properties.R].dtype == torch.float64
+    atoms.calc = SpkEnsembleCalculator(
+        [StiffSpring()], ASENeighborList(cutoff=3.0), dtype=dtype
+    )
+    atoms.get_potential_energy()
+    assert {p.dtype for p in atoms.calc.model.parameters()} == {torch.float64}
+    assert atoms_to_batch(atoms, dtype=dtype)[properties.R].dtype == torch.float64
+    batch = AtomsConverter(None, dtype=dtype)(atoms)
+    assert batch[properties.R].dtype == torch.float64
 
 
 # SpkEnsembleCalculator on constant models, in kcal/mol and Angstrom
