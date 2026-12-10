@@ -86,7 +86,9 @@ def activate_model_stress(model: AtomisticModel, stress_key: str) -> AtomisticMo
         if isinstance(module, Response):
             module.basic_derivatives["dEds"] = properties.strain
             module.derivative_instructions["dEds"] = True
-            module.map_properties[properties.stress] = properties.stress
+            module.map_properties[properties.stress] = stress_key
+        else:
+            module.stress_key = stress_key
         module.model_outputs.append(stress_key)
         module.required_derivatives.append(properties.strain)
         if stress_key not in model.model_outputs:

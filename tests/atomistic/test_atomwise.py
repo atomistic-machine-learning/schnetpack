@@ -40,3 +40,9 @@ def test_atomwise_avg_equals_sum_over_n_atoms(dummy_inputs, n_out):
     if n_out > 1:
         n_atoms = n_atoms.unsqueeze(-1)
     assert torch.allclose(y_avg, y_sum / n_atoms)
+
+
+def test_atomwise_refuses_an_unknown_aggregation_mode():
+    # "mean" summed silently before
+    with pytest.raises(ValueError, match="aggregation_mode"):
+        Atomwise(n_in=8, aggregation_mode="mean")

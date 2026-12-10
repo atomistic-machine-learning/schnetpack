@@ -27,7 +27,7 @@ class Atomwise(nn.Module):
         n_hidden: int | Sequence[int] | None = None,
         n_layers: int = 2,
         activation: Callable = F.silu,
-        aggregation_mode: str = "sum",
+        aggregation_mode: str | None = "sum",
         output_key: str = "y",
         per_atom_output_key: str | None = None,
     ):
@@ -41,7 +41,7 @@ class Atomwise(nn.Module):
                 If None, the number of neurons is divided by two after each layer starting
                 n_in resulting in a pyramidal network.
             n_layers: number of layers.
-            aggregation_mode: one of {sum, avg} (default: sum)
+            aggregation_mode: sum, avg, or None for the per-atom output alone
             output_key: the key under which the result will be stored
             per_atom_output_key: If not None, the key under which the per-atom result will be stored
         """
@@ -53,6 +53,10 @@ class Atomwise(nn.Module):
             self.model_outputs.append(self.per_atom_output_key)
         self.n_out = n_out
 
+        if aggregation_mode not in ("sum", "avg", None):
+            raise ValueError(
+                f"aggregation_mode must be 'sum', 'avg' or None, not {aggregation_mode!r}"
+            )
         if aggregation_mode is None and self.per_atom_output_key is None:
             raise ValueError(
                 "If `aggregation_mode` is None, `per_atom_output_key` needs to be set,"

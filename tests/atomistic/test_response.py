@@ -1,3 +1,5 @@
+import copy
+
 import numpy as np
 import pytest
 import torch
@@ -118,3 +120,40 @@ def test_stress_mixed_cell_handedness(response_cls):
     torch.testing.assert_close(result[spk.properties.forces], expected_forces)
     # torchmetrics flattens predictions with view(-1)
     assert result[spk.properties.stress].is_contiguous()
+
+
+@pytest.mark.parametrize("response_cls", [spk.model.Forces, spk.model.Response])
+def test_activated_stress_is_written_under_the_given_key(response_cls):
+    from ase.build import bulk
+
+    import schnetpack.transform as trn
+    from schnetpack.model.utils import activate_model_stress
+
+    torch.manual_seed(0)
+    response = (
+        response_cls()
+        if response_cls is spk.model.Forces
+        else response_cls(spk.properties.energy, [spk.properties.forces])
+    )
+    model = spk.model.NeuralNetworkPotential(
+        representation=spk.model.SchNet(
+            n_atom_basis=8,
+            n_interactions=1,
+            radial_basis=spk.nn.GaussianRBF(n_rbf=8, cutoff=4.0),
+            cutoff_fn=spk.nn.CosineCutoff(4.0),
+        ),
+        input_modules=[spk.model.PairwiseDistances()],
+        output_modules=[spk.model.Atomwise(n_in=8, output_key="energy"), response],
+    )
+    reference = activate_model_stress(copy.deepcopy(model), spk.properties.stress)
+    model = activate_model_stress(model, "my_stress")
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+    atoms.rattle(0.05, seed=1)
+    batch = spk.interfaces.AtomsConverter(trn.ASENeighborList(cutoff=4.0))(atoms)
+
+    out = model(dict(batch))
+
+    assert "my_stress" in model.model_outputs
+    torch.testing.assert_close(
+        out["my_stress"], reference(dict(batch))[spk.properties.stress]
+    )
