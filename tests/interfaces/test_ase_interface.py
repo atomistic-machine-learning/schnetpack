@@ -1,11 +1,11 @@
-"""AseModel, an ASE calculator as the model of a ForceCalculator; and the ASE
-calculators of schnetpack models."""
+"""AseModel, an ASE calculator as the model of a ForceCalculator; the ASE
+calculators of schnetpack models; and the conversion between ase Atoms and a batch."""
 
 import numpy as np
 import pytest
 import torch
 from ase import Atoms
-from ase.build import bulk
+from ase.build import bulk, molecule
 from ase.calculators.emt import EMT
 
 from schnetpack import properties
@@ -240,3 +240,80 @@ def test_a_model_without_the_energy_is_reported():
     )
     with pytest.raises(Exception, match="energy"):
         calc.calculate(Atoms("H2"))
+
+
+# ------------------------------------------------------------- atoms <-> batch
+
+
+def test_batch_to_atoms_handles_ragged_batches():
+    inputs = {
+        properties.n_atoms: torch.tensor([2, 3]),
+        properties.R: torch.arange(15, dtype=torch.float32).view(5, 3),
+        properties.Z: torch.tensor([1, 6, 8, 1, 1]),
+        properties.cell: torch.zeros(2, 3, 3),
+        properties.pbc: torch.tensor([[True] * 3, [False] * 3]),
+    }
+
+    structures = batch_to_atoms(inputs)
+
+    assert [len(s) for s in structures] == [2, 3]
+    assert list(structures[0].numbers) == [1, 6]
+    assert list(structures[1].numbers) == [8, 1, 1]
+    np.testing.assert_allclose(structures[1].positions, np.arange(6, 15).reshape(3, 3))
+    assert structures[0].pbc.all() and not structures[1].pbc.any()
+
+
+def test_atoms_to_batch_carries_masses_and_momenta_back_and_forth():
+    water = molecule("H2O")
+    water.set_masses([16.0, 2.014, 2.014])  # heavy water
+    water.set_momenta(np.arange(9.0).reshape(3, 3))
+    methane = molecule("CH4")  # default masses, no momenta
+
+    batch = atoms_to_batch([water, methane], dtype=torch.float64)
+    water_back, methane_back = batch_to_atoms(batch)
+
+    np.testing.assert_allclose(
+        batch[properties.masses].numpy(),
+        np.concatenate([water.get_masses(), methane.get_masses()]),
+    )
+    np.testing.assert_allclose(
+        batch[properties.momenta].numpy(),
+        np.concatenate([water.get_momenta(), np.zeros((5, 3))]),
+    )
+    np.testing.assert_allclose(water_back.get_masses(), water.get_masses())
+    np.testing.assert_allclose(water_back.get_momenta(), water.get_momenta())
+    # default masses are not set, so a file written from the atoms has no column
+    assert not methane_back.has("masses")
+
+
+def test_atoms_to_batch_without_momenta_writes_masses_only():
+    batch = atoms_to_batch([molecule("CH4")])
+
+    assert properties.momenta not in batch
+    assert batch[properties.masses].dtype == torch.float32
+    # the defaults, rounded to float32, are still the defaults
+    assert not batch_to_atoms(batch)[0].has("masses")
+
+
+def test_atoms_to_batch_round_trips():
+    structures = [
+        Atoms(
+            numbers=[1, 6],
+            positions=np.arange(6).reshape(2, 3) * 0.5,
+            # triclinic: the off-diagonal entries have to come back too
+            cell=[[4.0, 0.0, 0.0], [1.5, 3.5, 0.0], [0.5, 1.0, 5.0]],
+            pbc=True,
+        ),
+        Atoms(
+            numbers=[8, 1, 1], positions=np.arange(9).reshape(3, 3) * 0.25, pbc=False
+        ),
+    ]
+
+    recovered = batch_to_atoms(atoms_to_batch(structures, dtype=torch.float64))
+
+    assert [len(s) for s in recovered] == [2, 3]
+    for original, structure in zip(structures, recovered):
+        assert list(original.numbers) == list(structure.numbers)
+        np.testing.assert_allclose(original.positions, structure.positions, atol=1e-6)
+        np.testing.assert_allclose(original.cell[:], structure.cell[:], atol=1e-6)
+        assert (original.pbc == structure.pbc).all()

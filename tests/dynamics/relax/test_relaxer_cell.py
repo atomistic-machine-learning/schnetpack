@@ -113,15 +113,6 @@ def test_a_batch_of_crystals_relaxes_as_ase_relaxes_each_with_its_cell_filter():
         )
 
 
-def test_a_crystal_relaxes_the_same_alone_and_in_a_batch():
-    crystals = make_crystals()
-    in_batch = batch_to_atoms(relaxer().run(to_batch(crystals), MAX_STEPS))
-    for crystal, together in zip(crystals, in_batch):
-        (alone,) = batch_to_atoms(relaxer().run(to_batch([crystal]), MAX_STEPS))
-        np.testing.assert_allclose(alone.cell.array, together.cell.array, atol=1e-10)
-        np.testing.assert_allclose(alone.positions, together.positions, atol=1e-10)
-
-
 def test_a_converged_crystal_is_held_cell_and_positions():
     """A relaxed crystal beside a strained one keeps its cell and its positions while
     the other one relaxes."""

@@ -18,14 +18,6 @@ from schnetpack.dynamics import (
 from tests.dynamics.md.reference_cases import barostat, calculator, load, start_batch
 
 
-@pytest.fixture(autouse=True)
-def one_thread():
-    n_threads = torch.get_num_threads()
-    torch.set_num_threads(1)
-    yield
-    torch.set_num_threads(n_threads)
-
-
 @pytest.mark.parametrize("x", [-2.0, -0.5, -1e-3, -1e-6, 0.0, 1e-6, 1e-3, 0.5, 2.0])
 def test_sinh_over_x(x):
     x = torch.tensor(x, dtype=torch.float64)

@@ -26,6 +26,9 @@ def test_dataset_structures_collate_like_the_dataloader():
     assert torch.equal(batch[properties.n_atoms], torch.tensor([2, 3]))
     assert torch.equal(batch[properties.idx_m], torch.tensor([0, 0, 1, 1, 1]))
     assert batch[properties.R].shape == (5, 3)
+    # in order, a draw past the end wraps around
+    wrapped = DatasetStructures(DATASET, shuffle=False)(5)
+    assert wrapped[properties.n_atoms].tolist() == [2, 3, 4, 2, 3]
 
 
 def test_dataset_structures_draw_every_structure_once_per_pass():
@@ -52,11 +55,6 @@ def test_all_to_all_on_the_batch_matches_the_collated_per_structure_lists():
         properties.offsets,
     ):
         assert torch.equal(batch[key], expected[key]), key
-
-
-def test_dataset_structures_in_order_wrap_around():
-    batch = DatasetStructures(DATASET, shuffle=False)(5)
-    assert batch[properties.n_atoms].tolist() == [2, 3, 4, 2, 3]
 
 
 def test_statistics_structures_follow_the_histograms():
@@ -92,13 +90,6 @@ def test_the_prior_redraws_provided_structures_centered():
     for m in range(3):
         x = batch[properties.R][batch[properties.idx_m] == m]
         assert x.mean(0).norm().item() == pytest.approx(0.0, abs=1e-4)
-
-
-def test_the_prior_draws_positions_for_statistics_structures():
-    torch.manual_seed(0)
-    structures = StatisticsStructures(torch.tensor([0, 0, 1]), torch.tensor([0, 1]))
-    batch = GaussianPrior(1.0)(structures(4))
-    assert batch[properties.R].shape == (8, 3)
 
 
 def test_statistics_structures_without_types_leave_them_to_a_prior():

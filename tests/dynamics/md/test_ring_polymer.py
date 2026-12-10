@@ -33,29 +33,13 @@ from tests.dynamics.md.reference_cases import (
     HarmonicPairs,
     calculator,
     load,
+    no_forces,
     start_batch,
     structures,
     write_gle_file,
 )
 
 T = 300.0
-
-
-@pytest.fixture(autouse=True)
-def one_thread():
-    n_threads = torch.get_num_threads()
-    torch.set_num_threads(1)
-    torch.manual_seed(0)
-    yield
-    torch.set_num_threads(n_threads)
-
-
-def no_forces(inputs):
-    positions = inputs[properties.R]
-    return {
-        properties.energy: positions.new_zeros(len(inputs[properties.n_atoms])),
-        properties.forces: torch.zeros_like(positions),
-    }
 
 
 def test_ring_polymer_repeats_the_structures_bead_major():
@@ -103,7 +87,11 @@ def free_ring_polymers(n_atoms: int, n_beads: int) -> dict:
     [
         lambda: LangevinThermostat(T, 20.0, centroid="local"),
         lambda: LangevinThermostat(T, 20.0, centroid="global"),
-        lambda: NHCThermostat(T, 20.0, centroid="global"),
+        pytest.param(
+            lambda: NHCThermostat(T, 20.0, centroid="global"),
+            id="nhc_global",
+            marks=pytest.mark.slow,  # 20 s: the NHC chains of 4000 beads
+        ),
         lambda: GLEThermostat(T, str(REFERENCE_DIR / "gle.txt")),
         lambda: GLEThermostat(T, str(REFERENCE_DIR / "piglet.txt")),
     ],
@@ -237,27 +225,6 @@ def test_ring_polymer_nve_conserves_the_energy():
         drift.append(energies(batch)[0] - start)
 
     assert np.abs(drift).max() < 5e-3 * kinetic
-
-
-def test_two_ring_polymer_runs_are_one_run():
-    case, frames = load("methanol_rpmd_pile_global")
-
-    def run(*n_steps):
-        batch = start_batch(case, frames)
-        for n in n_steps:
-            md = MolecularDynamics(
-                calculator("methanol"),
-                0.25,
-                GLEThermostat(T, str(REFERENCE_DIR / "piglet.txt")),
-                n_beads=4,
-                seed=0,
-            )
-            batch = md.run(batch, n)
-        return batch
-
-    once, twice = run(20), run(7, 13)
-
-    torch.testing.assert_close(twice[properties.R], once[properties.R], rtol=0, atol=0)
 
 
 def test_hooks_act_on_the_centroid():

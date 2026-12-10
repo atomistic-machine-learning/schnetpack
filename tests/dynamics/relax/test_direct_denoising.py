@@ -139,6 +139,7 @@ class TimeFreeToyNet(torch.nn.Module):
         return self.layers(x)
 
 
+@pytest.mark.slow  # trains for 3000 steps
 def test_direct_denoising_trained_gpff_assembly():
     # The full GPFF recipe end to end: scaled VE + pseudo-force head with the
     # clipped 1/b^2 weight, a time-free net, and the direct-denoising loop.

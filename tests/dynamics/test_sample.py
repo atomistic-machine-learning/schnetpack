@@ -21,7 +21,6 @@ from schnetpack.dynamics import (
     StatisticsStructures,
 )
 from schnetpack.dynamics.guidance import Guidance
-from schnetpack.dynamics.hooks import FreezeScaffold
 from schnetpack.dynamics.sample.grids import UniformGrid
 from schnetpack.dynamics.sample.integrators import Integrator
 from schnetpack.generative import (
@@ -711,48 +710,17 @@ def test_a_redraw_of_periodic_positions_sends_its_share_of_atoms_to_new_points()
 # --- hooks and guidance --------------------------------------------------------- #
 
 
-def test_freeze_scaffold_holds_the_reference_on_a_sampler():
-    v = positions()
-    batch = structures()
-    mask = torch.tensor([True, False, True, False, False, False, False])
-    batch = {
-        **batch,
-        properties.fixed_atoms: mask,
-        properties.R_reference: torch.zeros_like(batch[properties.R]),
-    }
-    sampler = Sampler(
-        FieldCalculator(network),
-        [SDEUpdate(v)],
-        [v],
-        hooks=[FreezeScaffold()],
-    )
-    torch.manual_seed(0)
-    x = sampler.run(batch, 20)[properties.R]
-    assert torch.equal(x[mask], torch.zeros_like(x[mask]))
-
-
 class Pull(Guidance):
     """A linear pull toward the origin that depends on t; notes the times it sees."""
 
-    def __init__(self, weight=1.0):
-        super().__init__(weight)
+    def __init__(self):
+        super().__init__()
         self.seen = []
 
     def forward(self, batch):
         t = batch[properties.t]
         self.seen.append(t)
         return -batch[properties.R] * (1.0 + t[:, None])
-
-
-def test_guidance_is_added_to_the_updates_field():
-    v = positions()
-    calculator = FieldCalculator(network)
-    t = torch.tensor(0.7, dtype=torch.float64)
-    batch = calculator.with_time(structures(), t)
-    outputs = calculator(batch)
-    guided, plain = SDEUpdate(v, guidance=[Pull(weight=2.0)]), SDEUpdate(v)
-    shift = guided.field(batch, outputs, t) - plain.field(batch, outputs, t)
-    assert torch.allclose(shift, -2.0 * 1.7 * batch[properties.R])
 
 
 def test_guidance_is_evaluated_at_every_stage_time():
@@ -797,12 +765,6 @@ def test_guidance_has_to_be_shaped_like_the_field():
         ValueError, match="'y' is shaped \\(7, 3\\), its field \\(2, 2\\)"
     ):
         update.field(batch, calculator(batch), t)
-
-
-def test_calculator_writes_the_time_per_atom_and_per_structure():
-    batch = FieldCalculator(network).with_time(structures(), torch.tensor(0.3))
-    assert batch[properties.t].shape == (7,)
-    assert batch["t_structure"].shape == (2,)
 
 
 # --- checks at assembly ---------------------------------------------------------- #

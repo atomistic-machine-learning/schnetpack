@@ -17,6 +17,7 @@ from schnetpack.generative import (
     Interpolant,
     InverseSigmoidSNR,
     LinearNoiseSNR,
+    ReverseSDE,
     Schedule,
     SNRSchedule,
     VELinear,
@@ -103,6 +104,25 @@ def test_ve_derived_diffusion_matches_analytic(ve):
     expected = 2.0 * math.log(1.0 / b_min) * ve.schedule.b(t) ** 2
     assert torch.allclose(SDE(ve.schedule).g2(t), expected, rtol=1e-6)
     assert torch.allclose(SDE(ve.schedule).f(t), torch.zeros_like(t), atol=1e-12)
+
+
+@pytest.mark.parametrize("eta2", [0.0, 1.0], ids=["probability-flow", "anderson"])
+def test_reverse_drift_is_the_anderson_form(vp, eta2):
+    # Anderson: f x - 1/2 (1 + eta2) g^2 s; eta2 = 0 is the probability flow.
+    sde = SDE(vp.schedule)
+    x, s = torch.randn(2, 16, 2, dtype=torch.float64)
+    t = torch.full((16,), 0.5, dtype=torch.float64)
+    expected = expand_t(sde.f(t), x) * x - (1 + eta2) / 2 * expand_t(sde.g2(t), x) * s
+    drift = ReverseSDE(sde, eta2=eta2).drift(x, t, s)
+    assert torch.allclose(drift, expected, rtol=1e-8)
+
+
+@pytest.mark.parametrize("eta2", [0.25, 1.0])
+def test_reverse_diffusion(vp, eta2):
+    t = torch.tensor([0.3, 0.7], dtype=torch.float64)
+    rev = ReverseSDE(SDE(vp.schedule), eta2=eta2)
+    expected = torch.sqrt(eta2 * SDE(vp.schedule).g2(t))
+    assert torch.allclose(rev.diffusion(t), expected)
 
 
 # --- marginals ------------------------------------------------------------ #
