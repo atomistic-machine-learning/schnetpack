@@ -10,9 +10,13 @@ import torch
 from torch.utils.data import BatchSampler
 
 from schnetpack.data.atoms import ASEAtomsData
-from schnetpack.data.cache import ArrayStats, AtomsCache
+from schnetpack.data.cache import AtomsCache
 from schnetpack.data.loader import AtomsLoader
-from schnetpack.data.provider import StatsAtomrefProvider, train_partition_fingerprint
+from schnetpack.data.provider import (
+    ArrayStats,
+    StatsAtomrefProvider,
+    train_partition_fingerprint,
+)
 from schnetpack.data.sampler import BudgetBatches
 from schnetpack.data.splitting import (
     RandomSplit,

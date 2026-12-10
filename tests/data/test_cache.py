@@ -290,6 +290,7 @@ def test_array_stats_equal_the_db_provider(dataset, molecules_db):
     cache = cache_of(molecules_db, load_properties=["energy", "forces"])
     idx = list(range(20))
     stats, db = ArrayStats(cache, idx), StatsAtomrefProvider(dataset, idx)
+    assert ArrayStats.__module__ == "schnetpack.data.provider"  # beside its db twin
     for divide_by_atoms in (False, True):
         for remove_atomref in (False, True):
             for a, b in zip(
