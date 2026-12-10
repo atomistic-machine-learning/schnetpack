@@ -231,8 +231,9 @@ class VE(GaussianSchedule):
 
     sigma_max must match the data scale (rule of thumb: the largest pairwise
     distance in the dataset); a mismatch degrades samples without raising.
-    A score head on this schedule wants ``weight=lambda t: noising.b(t)**2``
-    in the loss.
+    A score head on this schedule wants
+    ``weight=lambda schedule, t, x_t: schedule.sigma(t)**2`` on its
+    :class:`~schnetpack.generative.variables.Variable`.
     """
 
     def __init__(

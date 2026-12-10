@@ -193,7 +193,8 @@ class ScoreParametrization(Parametrization):
     :class:`~schnetpack.generative.noising.GaussianInterpolant`.
 
     The target -x1 / (b std^2) spans whatever range b does; on a VE schedule
-    pass ``weight=lambda t: schedule.b(t)**2`` to the loss.
+    give the :class:`~schnetpack.generative.variables.Variable`
+    ``weight=lambda schedule, t, x_t: schedule.b(t)**2``.
     """
 
     def validate(self, noising):
@@ -304,8 +305,9 @@ class PseudoForceParametrization(Parametrization):
     Recovering x0 = x_t + F needs neither division nor sigma, which is what
     :class:`~schnetpack.dynamics.optimize.DirectDenoising` relies on. On a VE
     path the target is -b x1, so the norm of F carries the noise level and
-    the head needs no time input; the target's scale then runs with b, so pass
-    ``weight=lambda t: (1 / schedule.b(t)**2).clamp(max=1.0)`` to the loss.
+    the head needs no time input; the target's scale then runs with sigma, so
+    give the :class:`~schnetpack.generative.variables.Variable`
+    ``weight=SNRWeight(max_weight=1.0)``, GPFF's min(1, 1 / sigma^2) on VE.
     """
 
     def validate(self, noising):
