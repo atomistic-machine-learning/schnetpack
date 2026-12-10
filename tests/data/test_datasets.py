@@ -8,7 +8,12 @@ from ase import Atoms
 from ase.db import connect
 from ase.units import GPa
 
-from schnetpack.data import ASEAtomsData, GroupSplit, SubsamplePartitions
+from schnetpack.data import (
+    ASEAtomsData,
+    AtomsDataError,
+    GroupSplit,
+    SubsamplePartitions,
+)
 from schnetpack.data.splitting import random_split
 from schnetpack.datasets import MD17, MP20, QM7X, QM9, MPTraj, rMD17
 from schnetpack.datasets.mptraj import iter_json_object
@@ -468,3 +473,41 @@ def test_qm9_units_convert(tmp_path):
     assert data.conversions[QM9.alpha] == pytest.approx(ase.units.Bohr**3)
     with pytest.raises(ValueError, match="GHz"):
         ASEAtomsData(path, property_units={QM9.A: "MHz"})
+
+
+@pytest.fixture
+def bot_check_url():
+    """A local server that answers like figshare's bot check: 202, text/html and
+    an empty body."""
+    import http.server
+    import threading
+
+    class BotCheck(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(202)
+            self.send_header("Content-Type", "text/html; charset=UTF-8")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), BotCheck)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/"
+    server.shutdown()
+    server.server_close()
+
+
+def test_dataset_downloads_refuse_a_bot_check_page(
+    bot_check_url, tmp_path, monkeypatch
+):
+    """QM9 kept figshare's empty bot-check page as the downloaded file."""
+    monkeypatch.setattr(QM9, "base_urls", [bot_check_url])
+    with pytest.raises(AtomsDataError, match="202"):
+        QM9.__new__(QM9)._download_file("3195395", str(tmp_path / "atomrefs.txt"))
+
+    archive = rMD17.__new__(rMD17)
+    archive.download_urls = [bot_check_url + "rmd17.tar.bz2"]
+    with pytest.raises(AtomsDataError, match="empty"):
+        archive._download_archive(str(tmp_path / "rmd17.tar.bz2"))

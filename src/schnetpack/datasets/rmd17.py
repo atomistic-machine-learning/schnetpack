@@ -97,7 +97,8 @@ class rMD17(DownloadableASEAtomsData):
     }
 
     download_urls = [
-        "https://figshare.com/ndownloader/files/23950376",
+        # figshare.com/ndownloader answers scripts with a bot-check page
+        "https://ndownloader.figshare.com/files/23950376",
         "https://archive.materialscloud.org/records/pfffs-fff86/files/rmd17.tar.bz2?download=1",
     ]
 
