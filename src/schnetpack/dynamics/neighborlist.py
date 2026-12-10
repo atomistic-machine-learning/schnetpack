@@ -43,11 +43,8 @@ class BatchNeighborList:
             rebuilt. A wider skin means fewer rebuilds and more pairs to carry along.
         transforms: transforms applied to each structure after its neighbor list is built,
             e.g. :class:`~schnetpack.transform.CollectAtomTriples`.
-        device: device the returned entries live on. Defaults to following the batch,
-            which is what a caller propagating structures on a device wants.
-        dtype: float precision of the returned entries. Defaults to following the batch.
-        additional_inputs: entries added to every structure before the transforms run, for
-            transforms that need them.
+
+    The returned entries follow the batch's device and float precision.
     """
 
     def __init__(
@@ -55,14 +52,7 @@ class BatchNeighborList:
         neighbor_list: NeighborListTransform,
         cutoff_skin: float = 0.3,
         transforms: Transform | list[Transform] | None = None,
-        device: str | torch.device | None = None,
-        dtype: torch.dtype | None = None,
-        additional_inputs: dict[str, torch.Tensor] | None = None,
     ):
-        self._device = torch.device(device) if isinstance(device, str) else device
-        self._dtype = dtype
-        self.additional_inputs = additional_inputs or {}
-
         # build out to cutoff + skin, so a list stays usable while the atoms move;
         # a copy, since the list given may serve elsewhere at its own cutoff
         neighbor_list = copy.deepcopy(neighbor_list)
@@ -75,15 +65,7 @@ class BatchNeighborList:
         elif not isinstance(transforms, list):
             transforms = [transforms]
 
-        if dtype not in (None, torch.float32, torch.float64):
-            raise ValueError(f"Unrecognized precision {dtype}")
-
         self.transforms: list[Transform] = [neighbor_list] + transforms
-
-        # resolved per call, from the batch, unless they were pinned in the constructor
-        self.device = self._device or torch.device("cpu")
-        self.dtype = self._dtype or torch.float32
-
         self.reset()
 
     def reset(self) -> None:
@@ -123,10 +105,8 @@ class BatchNeighborList:
             with_distances: also return ``Rij`` for the surviving pairs.
         """
         positions = inputs[properties.R]
-        self.device = self._device or positions.device
-        self.dtype = self._dtype or (
-            positions.dtype if positions.is_floating_point() else torch.float32
-        )
+        self.device = positions.device
+        self.dtype = positions.dtype if positions.is_floating_point() else torch.float32
 
         stale = self._stale_structures(inputs)
         if stale:
@@ -193,7 +173,6 @@ class BatchNeighborList:
 
         for idx in stale:
             sample = {key: value.cpu() for key, value in samples[idx].items()}
-            sample.update(self.additional_inputs)
             for transform in self.transforms:
                 sample = transform(sample)
 
@@ -243,7 +222,7 @@ class BatchNeighborList:
 
 
 #: entries that describe the structures themselves, as opposed to their neighborhoods.
-#: These are what a neighbor list needs, and what :func:`split_batch` splits by default.
+#: These are what a neighbor list needs, and what :func:`split_batch` splits.
 _STRUCTURE_KEYS = (
     properties.n_atoms,
     properties.Z,
@@ -253,9 +232,7 @@ _STRUCTURE_KEYS = (
 )
 
 
-def split_batch(
-    inputs: dict[str, torch.Tensor], keys: Sequence[str] | None = None
-) -> list[dict[str, torch.Tensor]]:
+def split_batch(inputs: dict[str, torch.Tensor]) -> list[dict[str, torch.Tensor]]:
     """Split a collated batch back into one input dictionary per structure.
 
     The inverse of :func:`_atoms_collate_fn` for the structure-defining entries: atom-wise
@@ -265,12 +242,8 @@ def split_batch(
     Neighbor lists are deliberately not split, but need to be recalculated for each structure.
 
     Args:
-        inputs: collated input batch.
-        keys: entries to split in addition to ``n_atoms``, ``Z``, ``R``, ``cell`` and
-            ``pbc``. An entry whose first dimension matches the number of atoms in the
-            batch is treated as atom-wise, anything else as structure-wise. The two only
-            coincide when every structure holds a single atom, and there the two readings
-            cut at the same places anyway.
+        inputs: collated input batch; its ``n_atoms``, ``Z``, ``R``, ``cell`` and
+            ``pbc`` are split.
 
     Returns:
         list(dict(str, torch.Tensor)): one input dictionary per structure, in batch order.
@@ -283,14 +256,10 @@ def split_batch(
         [torch.zeros(1, dtype=n_atoms.dtype, device=n_atoms.device), n_atoms.cumsum(0)]
     ).tolist()
 
-    split_keys = list(_STRUCTURE_KEYS) + [
-        key for key in (keys or ()) if key not in _STRUCTURE_KEYS
-    ]
-
     samples = []
     for idx in range(n_structures):
         sample = {properties.idx: torch.tensor([idx])}
-        for key in split_keys:
+        for key in _STRUCTURE_KEYS:
             if key not in inputs:
                 continue
             value = inputs[key]
