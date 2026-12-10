@@ -101,7 +101,6 @@ def test_estimated_atomrefs_consistent_with_late_postprocessor(
 
     remove_offsets = RemoveOffsets(
         ENERGY,
-        remove_mean=True,
         remove_atomrefs=True,
         estimate_atomref=True,
         is_extensive=True,
@@ -109,7 +108,7 @@ def test_estimated_atomrefs_consistent_with_late_postprocessor(
     dm = _setup_datamodule(stats_dbpath, tmp_path, [remove_offsets])
 
     add_offsets = _late_initialized_postprocessor(
-        dm, add_mean=True, add_atomrefs=True, estimate_atomref=True
+        dm, add_atomrefs=True, estimate_atomref=True
     )
 
     expected_atomrefs = estimate_atomrefs(
@@ -119,4 +118,3 @@ def test_estimated_atomrefs_consistent_with_late_postprocessor(
     assert torch.count_nonzero(expected_atomrefs) > 0
     assert torch.allclose(remove_offsets.atomref, expected_atomrefs)
     assert torch.allclose(add_offsets.atomref, expected_atomrefs)
-    assert torch.allclose(add_offsets.mean, remove_offsets.mean)

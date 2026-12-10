@@ -202,6 +202,18 @@ class RemoveOffsets(Transform):
         assert not (estimate_atomref and atomrefs is not None), (
             "You can not set `atomrefs` and use `estimate_atomrefs=True!`"
         )
+        if (
+            remove_mean
+            and property_mean is None
+            and remove_atomrefs
+            and estimate_atomref
+        ):
+            # the statistics subtract only the dataset's own atom references
+            raise ValueError(
+                "remove_mean with estimate_atomref: the mean would keep the estimated "
+                "atom references in it. Pass property_mean, or leave out "
+                "remove_mean or estimate_atomref"
+            )
 
         if atomrefs is not None:
             self._atomrefs_initialized = True
@@ -380,6 +392,13 @@ class AddOffsets(Transform):
         assert not (estimate_atomref and atomrefs is not None), (
             "You can not set `atomrefs` and use `estimate_atomrefs=True!`"
         )
+        if add_mean and property_mean is None and add_atomrefs and estimate_atomref:
+            # the statistics subtract only the dataset's own atom references
+            raise ValueError(
+                "add_mean with estimate_atomref: the mean would keep the estimated "
+                "atom references in it. Pass property_mean, or leave out "
+                "add_mean or estimate_atomref"
+            )
 
         if atomrefs is not None:
             self._atomrefs_initialized = True

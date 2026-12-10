@@ -417,9 +417,7 @@ def test_the_two_routes_give_equal_real_rows(molecules_db, neighbors):
     )
     train_idx, val_idx = list(range(20)), list(range(20, 30))
     on_batches = [
-        trn.RemoveOffsets(
-            "energy", remove_mean=True, remove_atomrefs=True, estimate_atomref=True
-        )
+        trn.RemoveOffsets("energy", remove_atomrefs=True, estimate_atomref=True)
     ]
     cache = AtomsCache.from_dataset(data)
     for t in on_batches:

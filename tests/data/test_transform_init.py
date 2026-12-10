@@ -97,3 +97,22 @@ def test_datamodule_satisfies_the_stats_source_protocol(
     assert transform.atomref[1] == pytest.approx(H_ATOMREF)
     mean, _std = dm.get_stats(ENERGY, True, True)
     assert torch.allclose(transform.mean, mean)
+
+
+def test_a_mean_after_estimated_atomrefs_is_refused():
+    """The statistics subtract only the dataset's atom references, so a mean
+    after estimated ones would keep the whole energy in the targets."""
+    with pytest.raises(ValueError, match="estimate_atomref"):
+        RemoveOffsets(
+            ENERGY, remove_mean=True, remove_atomrefs=True, estimate_atomref=True
+        )
+    with pytest.raises(ValueError, match="estimate_atomref"):
+        AddOffsets(ENERGY, add_mean=True, add_atomrefs=True, estimate_atomref=True)
+    RemoveOffsets(ENERGY, remove_atomrefs=True, estimate_atomref=True)
+    RemoveOffsets(
+        ENERGY,
+        remove_mean=True,
+        remove_atomrefs=True,
+        estimate_atomref=True,
+        property_mean=torch.zeros(1),
+    )
