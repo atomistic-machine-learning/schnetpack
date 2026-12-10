@@ -1,0 +1,27 @@
+{
+  "checkpoint": "checkpoints/epoch=986.ckpt",
+  "epoch": 986,
+  "n_test": 1000,
+  "metrics": {
+    "test_energy_mae": {
+      "value": 0.0015915289986878633,
+      "unit": "eV"
+    },
+    "test_energy_rmse": {
+      "value": 0.002315488876774907,
+      "unit": "eV"
+    },
+    "test_forces_mae": {
+      "value": 0.009351134300231934,
+      "unit": "eV/Ang"
+    },
+    "test_forces_rmse": {
+      "value": 0.014917751774191856,
+      "unit": "eV/Ang"
+    },
+    "test_loss": {
+      "value": 0.000220367539441213,
+      "unit": null
+    }
+  }
+}
