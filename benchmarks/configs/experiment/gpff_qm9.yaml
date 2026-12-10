@@ -83,7 +83,7 @@ data:
         - ${generative.positions}
       t_sampler:
         _target_: schnetpack.generative.LogNormalTimes
-        process: ${generative.noising}
+        noising: ${generative.noising}
         mean: -4.101197327  # -0.7 - ln(30): ln sigma ~ N(-0.7, 1.2^2) at sigma = 30 t
         std: 1.2
     - _target_: schnetpack.transform.CastTo32

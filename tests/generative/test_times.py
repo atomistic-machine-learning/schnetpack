@@ -28,6 +28,25 @@ def ve():
     return GaussianInterpolant(VE(sigma_min=0.05, sigma_max=30.0))
 
 
+@pytest.mark.parametrize(
+    "sampler, args",
+    [
+        (UniformTimes, {}),
+        (NormalTimes, {"mean": 0.5, "std": 0.2}),
+        (LogNormalTimes, {"mean": -1.0, "std": 1.0}),
+        (AdaptiveTimes, {}),
+    ],
+)
+def test_time_samplers_take_the_noising_by_keyword(sampler, args):
+    noising = GaussianInterpolant(VELinear(sigma_max=30.0))
+    times = sampler(noising=noising, **args)
+
+    assert (times.t_min, times.t_max) == (
+        noising.schedule.t_min,
+        noising.schedule.t_max,
+    )
+
+
 # --- UniformTimes -------------------------------------------------------- #
 
 

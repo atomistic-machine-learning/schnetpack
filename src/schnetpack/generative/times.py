@@ -38,7 +38,7 @@ class TimeSampler(abc.ABC):
             device: device to draw on
 
         Returns:
-            Times of shape (n,), within the process's [t_min, t_max]: one time
+            Times of shape (n,), within the noising's [t_min, t_max]: one time
             shared by all variables. A sampler of one time per variable
             (:class:`IndependentTimes`) returns (n, n_variables).
         """
@@ -49,34 +49,34 @@ class UniformTimes(TimeSampler):
     """
     Uniform on [t_min, t_max]: the default, as an object.
 
-    The process's range stops short of t = 0 because the score target
+    The noising's range stops short of t = 0 because the score target
     diverges there; for noise, x0 and pseudo-force heads ``t_min=0.0`` is
     fine.
     """
 
     def __init__(
         self,
-        process: Interpolant,
+        noising: Interpolant,
         t_min: float | None = None,
         t_max: float | None = None,
     ):
         """
         Args:
-            process: process whose time range to draw from
-            t_min: override the process's own lower end
-            t_max: override the process's own upper end
+            noising: the interpolant whose time range to draw from
+            t_min: override the noising's own lower end
+            t_max: override the noising's own upper end
         """
-        self.t_min = process.schedule.t_min if t_min is None else t_min
-        self.t_max = process.schedule.t_max if t_max is None else t_max
+        self.t_min = noising.schedule.t_min if t_min is None else t_min
+        self.t_max = noising.schedule.t_max if t_max is None else t_max
 
     def __call__(self, n, device=None):
         return self.t_min + (self.t_max - self.t_min) * torch.rand(n, device=device)
 
 
-def _bounds(process: Interpolant, t_min, t_max) -> tuple[float, float]:
-    """The process's time range, or the given ends."""
-    t_min = process.schedule.t_min if t_min is None else t_min
-    t_max = process.schedule.t_max if t_max is None else t_max
+def _bounds(noising: Interpolant, t_min, t_max) -> tuple[float, float]:
+    """The noising's time range, or the given ends."""
+    t_min = noising.schedule.t_min if t_min is None else t_min
+    t_max = noising.schedule.t_max if t_max is None else t_max
     if t_min >= t_max:
         raise ValueError(f"empty time range [{t_min}, {t_max}]")
     return t_min, t_max
@@ -113,7 +113,7 @@ class NormalTimes(TimeSampler):
 
     def __init__(
         self,
-        process: Interpolant,
+        noising: Interpolant,
         mean: float,
         std: float,
         t_min: float | None = None,
@@ -121,16 +121,16 @@ class NormalTimes(TimeSampler):
     ):
         """
         Args:
-            process: process whose time range bounds the draws
+            noising: the interpolant whose time range bounds the draws
             mean: mean of t
             std: standard deviation of t
-            t_min: override the process's own lower end
-            t_max: override the process's own upper end
+            t_min: override the noising's own lower end
+            t_max: override the noising's own upper end
         """
         if std <= 0.0:
             raise ValueError(f"std must be positive, got {std}")
         self.mean, self.std = mean, std
-        self.t_min, self.t_max = _bounds(process, t_min, t_max)
+        self.t_min, self.t_max = _bounds(noising, t_min, t_max)
 
     def __call__(self, n, device=None):
         t = _truncated_normal(n, device, self.mean, self.std, self.t_min, self.t_max)
@@ -151,7 +151,7 @@ class LogNormalTimes(TimeSampler):
 
     def __init__(
         self,
-        process: Interpolant,
+        noising: Interpolant,
         mean: float,
         std: float,
         t_min: float | None = None,
@@ -159,16 +159,16 @@ class LogNormalTimes(TimeSampler):
     ):
         """
         Args:
-            process: process whose time range bounds the draws
+            noising: the interpolant whose time range bounds the draws
             mean: mean of log t
             std: standard deviation of log t
-            t_min: override the process's own lower end (0 is allowed)
-            t_max: override the process's own upper end
+            t_min: override the noising's own lower end (0 is allowed)
+            t_max: override the noising's own upper end
         """
         if std <= 0.0:
             raise ValueError(f"std must be positive, got {std}")
         self.mean, self.std = mean, std
-        self.t_min, self.t_max = _bounds(process, t_min, t_max)
+        self.t_min, self.t_max = _bounds(noising, t_min, t_max)
         if self.t_max <= 0.0:
             raise ValueError(f"log-normal times need t_max > 0, got {self.t_max}")
 
@@ -195,7 +195,7 @@ class AdaptiveTimes(TimeSampler):
 
     def __init__(
         self,
-        process: Interpolant,
+        noising: Interpolant,
         n_bins: int = 32,
         t_min: float | None = None,
         t_max: float | None = None,
@@ -204,20 +204,20 @@ class AdaptiveTimes(TimeSampler):
     ):
         """
         Args:
-            process: process whose schedule gives the axis
+            noising: the interpolant whose schedule gives the axis
             n_bins: bins of the axis
-            t_min: lower end of the axis (default: the process's own); the
+            t_min: lower end of the axis (default: the noising's own); the
                 noise-to-signal ratio there must not be 0, so a schedule that
                 starts at t = 0 needs it, e.g. the first time of the sampling grid
-            t_max: upper end of the axis (default: the process's own); a schedule
+            t_max: upper end of the axis (default: the noising's own); a schedule
                 with a(t_max) = 0 needs it
             mean: start from the normal density of u with this mean (default:
                 uniform)
             std: its standard deviation
         """
-        self.schedule = process.schedule
+        self.schedule = noising.schedule
         self.n_bins = n_bins
-        self.t_min, self.t_max = _bounds(process, t_min, t_max)
+        self.t_min, self.t_max = _bounds(noising, t_min, t_max)
         ends = torch.tensor([self.t_min, self.t_max], dtype=torch.float64)
         self.u_min, self.u_max = self.u(ends).tolist()
         # the noise at t_min and the signal at t_max, which may be 0 up to rounding
