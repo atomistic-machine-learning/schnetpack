@@ -165,6 +165,45 @@ def test_collect_atom_triples_non_consecutive_atom_ids(triplet_transform):
     assert torch.equal(out[structure.idx_k_triples], expected_k)
 
 
+def _triples(out):
+    """The triples as (i, {(j, offset_j), (k, offset_k)}), independent of pair order."""
+    offsets = (out[structure.offsets].round(decimals=6) + 0.0).tolist()
+    pairs = list(zip(out[structure.idx_j].tolist(), map(tuple, offsets)))
+    return sorted(
+        (i, tuple(sorted([pairs[a], pairs[b]])))
+        for i, a, b in zip(
+            out[structure.idx_i_triples].tolist(),
+            out[structure.idx_j_triples].tolist(),
+            out[structure.idx_k_triples].tolist(),
+        )
+    )
+
+
+def test_triples_and_neighbor_counts_do_not_need_grouped_pairs():
+    from ase.build import bulk
+
+    si = bulk("Si", "diamond", a=5.43)  # vesin lists the pairs by shift, not center
+    grouped = MatScipyNeighborList(5.0)(_inputs(si))
+    shuffled = VesinNeighborList(5.0)(_inputs(si))
+    assert not (shuffled[structure.idx_i].diff() >= 0).all()
+
+    reference = _triples(CollectAtomTriples()(grouped))
+    assert len(reference) == 756
+    assert _triples(CollectAtomTriples()(shuffled)) == reference
+    torch.testing.assert_close(
+        CountNeighbors()(shuffled)[structure.n_nbh], torch.tensor([28, 28])
+    )
+
+
+def test_triples_and_neighbor_counts_of_atoms_without_neighbors():
+    atoms = Atoms("H3", positions=[[0, 0, 0], [0.7, 0, 0], [9, 0, 0]])
+    out = CountNeighbors()(MatScipyNeighborList(1.0)(_inputs(atoms)))
+    torch.testing.assert_close(out[structure.n_nbh], torch.tensor([1, 1, 0]))
+    out = CollectAtomTriples()(MatScipyNeighborList(0.5)(_inputs(atoms)))
+    assert out[structure.idx_i_triples].shape == (0,)
+    assert out[structure.idx_j_triples].shape == (0,)
+
+
 def test_single_atom(single_atom, neighbor_list, cutoff):
     neighbor_list = neighbor_list(cutoff)
     props_after = neighbor_list(single_atom)

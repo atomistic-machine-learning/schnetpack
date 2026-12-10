@@ -982,30 +982,23 @@ class CollectAtomTriples(Transform):
             Rij[idx_k_triples] -> Rik vector in triple
         """
         idx_i = inputs[properties.idx_i]
-
-        atom_idxes, n_neighbors = torch.unique_consecutive(idx_i, return_counts=True)
+        # the pairs of every center, also from lists that do not group them
+        order = torch.argsort(idx_i, stable=True)
+        centers, counts = torch.unique_consecutive(idx_i[order], return_counts=True)
 
         offset = 0
-        idx_i_triples = ()
-        idx_jk_triples = ()
-        for atom_idx, cur_n_neighbors in zip(atom_idxes, n_neighbors):
-            triples = torch.combinations(
-                torch.arange(offset, offset + cur_n_neighbors), r=2
-            )
-            idx_i_triples += (
-                torch.ones(triples.shape[0], dtype=torch.long) * atom_idx,
-            )
-            idx_jk_triples += (triples,)
-            offset += cur_n_neighbors
-
-        idx_i_triples = torch.cat(idx_i_triples)
+        idx_i_triples = [idx_i.new_zeros(0)]
+        idx_jk_triples = [idx_i.new_zeros(0, 2)]
+        for center, n in zip(centers.tolist(), counts.tolist()):
+            pairs = torch.combinations(order[offset : offset + n], r=2)
+            idx_i_triples.append(idx_i.new_full((pairs.shape[0],), center))
+            idx_jk_triples.append(pairs)
+            offset += n
 
         idx_jk_triples = torch.cat(idx_jk_triples)
-        idx_j_triples, idx_k_triples = idx_jk_triples.split(1, dim=-1)
-
-        inputs[properties.idx_i_triples] = idx_i_triples
-        inputs[properties.idx_j_triples] = idx_j_triples.squeeze(-1)
-        inputs[properties.idx_k_triples] = idx_k_triples.squeeze(-1)
+        inputs[properties.idx_i_triples] = torch.cat(idx_i_triples)
+        inputs[properties.idx_j_triples] = idx_jk_triples[:, 0]
+        inputs[properties.idx_k_triples] = idx_jk_triples[:, 1]
         return inputs
 
 
@@ -1018,25 +1011,12 @@ class CountNeighbors(Transform):
     is_preprocessor: bool = True
     is_postprocessor: bool = False
 
-    def __init__(self, sorted: bool = True):
-        """
-        Args:
-            sorted: Set to false if chosen neighbor list yields unsorted center indices
-                (idx_i).
-        """
-        super().__init__()
-        self.sorted = sorted
-
     def forward(
         self,
         inputs: dict[str, torch.Tensor],
     ) -> dict[str, torch.Tensor]:
-        idx_i = inputs[properties.idx_i]
-
-        if self.sorted:
-            _, n_nbh = torch.unique_consecutive(idx_i, return_counts=True)
-        else:
-            _, n_nbh = torch.unique(idx_i, return_counts=True)
-
-        inputs[properties.n_nbh] = n_nbh
+        # one count per atom, also for atoms without neighbors and unsorted pairs
+        inputs[properties.n_nbh] = torch.bincount(
+            inputs[properties.idx_i], minlength=inputs[properties.Z].shape[0]
+        )
         return inputs
