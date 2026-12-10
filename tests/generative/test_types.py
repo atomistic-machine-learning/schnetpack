@@ -18,6 +18,7 @@ from schnetpack.generative import (
     FlowMatching,
     GaussianInterpolant,
     GaussianPrior,
+    LinearNoiseSNR,
     LogitsParametrization,
     MaskedTypeWeight,
     MaskNoising,
@@ -183,6 +184,31 @@ def test_the_types_weight_takes_the_positions_dtype(collated):
     out = Diffuse([types(), positions()])(inputs)
     assert out["weight_types"].dtype == torch.float64
     assert out["weight_positions"].dtype == torch.float64
+
+
+def test_a_padding_atom_gets_weight_0_and_no_nan_gradient_where_a_rounds_to_1():
+    # float32 a(1e-7) rounds to 1, so the weight is inf; the padding atom
+    # (Z = 0 reads as MASK) must still get 0, not inf * 0 = nan
+    v = Variable(
+        name="types",
+        view=properties.Z,
+        per="atom",
+        noising=MaskNoising(LinearNoiseSNR(snr_min=0.005, t_min=0.0)),
+        parametrization=LogitsParametrization(n_classes=N_CLASSES),
+        weight=MaskedTypeWeight(),
+        output_key="type_logits",
+    )
+    batch = {
+        properties.Z: torch.tensor([1, 6, 0]),
+        properties.n_atoms: torch.tensor([3]),
+        properties.idx_m: torch.tensor([0, 0, 0]),
+        properties.atom_mask: torch.tensor([True, True, False]),
+    }
+    out = Diffuse([v], t_sampler=lambda n, d: torch.full((n,), 1e-7))(batch)
+    assert out["weight_types"][2] == 0
+    logits = torch.randn(3, N_CLASSES, requires_grad=True)
+    v.loss({"type_logits": logits}, out).backward()
+    assert logits.grad.isfinite().all()
 
 
 def test_at_t_1_a_diffuse_batch_matches_the_sampling_start():

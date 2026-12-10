@@ -190,12 +190,15 @@ class Diffuse(Transform):
                 if v.weight is not None
                 else torch.ones_like(t_rows)
             )
+            # rows that do not count get 0, also where the weight is inf
             if context is not None and v.per == "atom":
-                weight = weight * (~context).to(weight)  # context atoms do not count
+                weight = torch.where(context, 0.0, weight)  # context atoms
             mask = inputs.get(
                 properties.atom_mask if v.per == "atom" else properties.structure_mask
             )
-            inputs[v.weight_key] = weight if mask is None else weight * mask.to(weight)
+            if mask is not None:
+                weight = torch.where(mask.bool(), weight, 0.0)
+            inputs[v.weight_key] = weight
             if self.keep_clean:
                 inputs[v.clean_key] = x0
 
