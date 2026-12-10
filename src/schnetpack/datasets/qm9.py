@@ -231,6 +231,8 @@ class QM9(DownloadableASEAtomsData):
 
         property_list = []
         indices = np.arange(len(ordered_files), dtype=int)
+        # the names in the order of the xyz comment line, read once
+        names = list(self._native_property_units())
 
         if uncharacterized is not None:
             indices = np.setdiff1d(indices, np.array(uncharacterized, dtype=int) - 1)
@@ -244,7 +246,7 @@ class QM9(DownloadableASEAtomsData):
                 lines = f.readlines()
                 values = lines[1].split()[2:]
 
-                for pname, value in zip(self.available_properties, values):
+                for pname, value in zip(names, values):
                     properties[pname] = np.array([float(value)])
 
                 for line in lines:

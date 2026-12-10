@@ -511,3 +511,48 @@ def test_dataset_downloads_refuse_a_bot_check_page(
     archive.download_urls = [bot_check_url + "rmd17.tar.bz2"]
     with pytest.raises(AtomsDataError, match="empty"):
         archive._download_archive(str(tmp_path / "rmd17.tar.bz2"))
+
+
+def test_qm9_download_reads_the_property_names_once(tmp_path, monkeypatch):
+    """The parse read the db metadata once per molecule (~93 s over QM9)."""
+    import shutil
+    import tarfile
+
+    from schnetpack.data import atoms as atoms_module
+
+    raw = tmp_path / "raw"
+    (raw / "xyz").mkdir(parents=True)
+    values = " ".join(str(1.0 + k) for k in range(15))
+    for i in (1, 2):
+        (raw / "xyz" / f"dsgdb9nsd_{i:06d}.xyz").write_text(
+            f"2\ngdb {i} {values}\nH 0.0 0.0 0.0 0.0\nH 0.0 0.0 0.74 0.0\n"
+            "1.0 1.0\nH\nH\n"
+        )
+    with tarfile.open(raw / "gdb9.tar.gz", "w:gz") as tar:
+        for f in sorted((raw / "xyz").iterdir()):
+            tar.add(f, arcname=f.name)
+    (raw / "atomrefs.txt").write_text(
+        "\n" * 5 + "".join(f"{e} " + " 0.0" * 7 + "\n" for e in "HCNOF")
+    )
+    (raw / "uncharacterized.txt").write_text("\n" * 9 + "\n")
+    files = {
+        QM9.file_ids["data"]: "gdb9.tar.gz",
+        QM9.file_ids["atomrefs"]: "atomrefs.txt",
+        QM9.file_ids["uncharacterized"]: "uncharacterized.txt",
+    }
+    monkeypatch.setattr(
+        QM9,
+        "_download_file",
+        lambda self, file_id, dest: shutil.copy(raw / files[file_id], dest),
+    )
+    reads = []
+    names = atoms_module.ASEAtomsData.available_properties.fget
+    monkeypatch.setattr(
+        atoms_module.ASEAtomsData,
+        "available_properties",
+        property(lambda self: reads.append(1) or names(self)),
+    )
+
+    data = QM9(str(tmp_path / "qm9.db"), remove_uncharacterized=True)
+    assert len(reads) <= 1
+    assert data[1][QM9.U0].item() == 11.0  # the 11th value: U0
