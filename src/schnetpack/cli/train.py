@@ -44,21 +44,10 @@ def main(config: DictConfig):
     print(header)
     log.info("Running on host: " + str(socket.gethostname()))
 
-    if OmegaConf.is_missing(config, "run.data_dir"):
-        log.error(
-            "Config incomplete! You need to specify the data directory `data_dir`."
+    if "model" not in config:
+        raise ValueError(
+            "no model: give an experiment, e.g. spk train experiment=qm9_atomwise"
         )
-        return
-
-    if not ("model" in config and "data" in config):
-        log.error(
-            """
-        Config incomplete! You have to specify at least `data` and `model`!
-        For an example, try one of our pre-defined experiments:
-        > spk train experiment=qm9_atomwise
-        """
-        )
-        return
 
     # spk train changes into the run folder; a relative path is meant from the
     # folder the command was started in. config.yaml records the data folder

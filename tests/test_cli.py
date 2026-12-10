@@ -178,6 +178,13 @@ def test_trainer_config_builds_a_trainer(trainer):
     assert isinstance(hydra.utils.instantiate(config.trainer, logger=False), pl.Trainer)
 
 
+def test_spk_train_without_a_model_fails(tmp_path):
+    result = spk("train", "trainer.accelerator=cpu", cwd=tmp_path, check=False)
+
+    assert result.returncode == 1
+    assert "experiment=" in result.stderr
+
+
 def test_spk_train_keeps_the_random_seed_on_resume(tmp_path):
     run = train(tmp_path, *QM9, "trainer.max_epochs=1")
     seed = yaml.safe_load((run / "config.yaml").read_text())["seed"]
