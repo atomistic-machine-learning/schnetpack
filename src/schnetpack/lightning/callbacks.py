@@ -127,6 +127,33 @@ class ModelCheckpoint(BaseModelCheckpoint):
         if not skip and not self._should_save_on_train_epoch_end(trainer):
             self._ensure_last_checkpoint(trainer)
 
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        # A run folder that moved (a job chain on node-local scratch): Lightning
+        # would drop the best score and the paths, so the next validation
+        # overwrites best_model and last.ckpt becomes last-v1.ckpt. Move the
+        # saved paths into the new folder instead.
+        old = state_dict.get("dirpath")
+        if old is not None and self.dirpath is not None and old != self.dirpath:
+
+            def moved(path):
+                return (
+                    os.path.join(self.dirpath, os.path.relpath(path, old))
+                    if path
+                    else path
+                )
+
+            state_dict = {
+                **state_dict,
+                "dirpath": self.dirpath,
+                "best_model_path": moved(state_dict["best_model_path"]),
+                "kth_best_model_path": moved(state_dict.get("kth_best_model_path")),
+                "last_model_path": moved(state_dict.get("last_model_path")),
+                "best_k_models": {
+                    moved(p): v for p, v in state_dict.get("best_k_models", {}).items()
+                },
+            }
+        super().load_state_dict(state_dict)
+
     def _save_last_checkpoint(self, trainer, monitor_candidates: dict[str, Any]):
         super()._save_last_checkpoint(trainer, monitor_candidates)
         self._last_saved_step = trainer.global_step
