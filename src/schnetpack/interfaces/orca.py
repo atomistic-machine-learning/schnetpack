@@ -104,7 +104,7 @@ class OrcaParser:
             elif p in self.hessian_properties:
                 hessian_properties.append(p)
             else:
-                print(f"Unrecognized property {p:s}")
+                log.warning(f"Unrecognized property {p:s}")
 
         if properties.electric_field in target_properties:
             dummy_properties.append(properties.electric_field)
@@ -209,7 +209,7 @@ class OrcaParser:
         target_properties = {}
         for p in main_properties:
             if main_properties[p] is None:
-                print(f"Error parsers {p:s}")
+                log.warning(f"Error parsers {p:s}")
                 return None, None
             elif p == "atoms":
                 atypes, coords = main_properties[p]
@@ -222,14 +222,15 @@ class OrcaParser:
                 os.path.splitext(datafile)[0] + self.file_extensions["hessian"]
             )
             if not os.path.exists(hessian_file):
-                print(f"Could not open Hessian file {hessian_file:s}")
+                log.warning(f"Could not open Hessian file {hessian_file:s}")
                 return atoms, None
             else:
                 self.hessian_parser.parse_file(hessian_file)
                 hessian_properties = self.hessian_parser.get_parsed()
 
                 for p in hessian_properties:
-                    if p is None:
+                    if hessian_properties[p] is None:
+                        log.warning(f"{hessian_file:s} has no {p:s}")
                         return atoms, None
                     elif p == properties.dipole_derivatives:
                         target_properties[p] = format_dipole_derivatives(
@@ -701,7 +702,7 @@ class OrcaMainFileParser(OrcaOutputParser):
             to_parse = []
             for p in target_properties:
                 if p not in self.target_properties:
-                    print(f"Cannot parse property {p:s}")
+                    log.warning(f"Cannot parse property {p:s}")
                 else:
                     to_parse.append(p)
 
