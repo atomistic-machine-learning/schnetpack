@@ -227,6 +227,12 @@ def test_padded_batches_train_without_cuda_graph(tmp_path):
     assert trainer.global_step == n_steps and int(task.skipped_steps) == 0
 
 
+def test_import_schnetpack_loads_no_torchmetrics():
+    """torchmetrics, and the matplotlib it imports, load only for training."""
+    code = "import sys, schnetpack\nsys.exit(int('torchmetrics' in sys.modules))\n"
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
 def test_fast_training_imports_no_lightning():
     """A training loop of your own needs no Lightning for the fast route."""
     code = (

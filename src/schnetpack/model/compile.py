@@ -9,11 +9,7 @@ through it, and inference runs it without autograd.
 """
 
 import torch
-from torch._dynamo.source import ConstantSource
-from torch._subclasses.fake_tensor import FakeTensorMode
 from torch.func import functional_call
-from torch.fx.experimental.proxy_tensor import make_fx
-from torch.fx.experimental.symbolic_shapes import ShapeEnv
 
 from schnetpack.model.base import AtomisticModel
 
@@ -166,6 +162,12 @@ def trace(
     Returns:
         the graph, called like ``fn``
     """
+    # imported here: they load torch._dynamo, which `import schnetpack` should not
+    from torch._dynamo.source import ConstantSource
+    from torch._subclasses.fake_tensor import FakeTensorMode
+    from torch.fx.experimental.proxy_tensor import make_fx
+    from torch.fx.experimental.symbolic_shapes import ShapeEnv
+
     fake_mode = FakeTensorMode(
         allow_non_fake_inputs=True, shape_env=ShapeEnv(duck_shape=False)
     )

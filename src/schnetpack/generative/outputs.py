@@ -8,13 +8,17 @@ that label, so :class:`~schnetpack.lightning.AtomisticTask` (or a hand-written l
 output.
 """
 
+from typing import TYPE_CHECKING
+
 import torch
-from torchmetrics import Metric
 
 from schnetpack import properties
 from schnetpack.generative.variables import Variable
 from schnetpack.model_format import register
 from schnetpack.objectives import ModelOutput
+
+if TYPE_CHECKING:  # torchmetrics loads matplotlib; keep it out of `import schnetpack`
+    from torchmetrics import Metric
 
 __all__ = ["VariableOutput"]
 
@@ -41,7 +45,7 @@ class VariableOutput(ModelOutput):
         self,
         variable: Variable,
         loss_weight: float = 1.0,
-        metrics: dict[str, Metric] | None = None,
+        metrics: dict[str, "Metric"] | None = None,
     ):
         """
         Args:
