@@ -534,7 +534,9 @@ def maxwell_boltzmann(
         batch: structures, positions in Angstrom
         temperature: in K, one for all structures or one per structure
         exact: rescale the momenta of each structure to exactly
-            ``temperature``, after removing translation and rotation
+            ``temperature``, after removing translation and rotation; a
+            structure left without motion (one atom without its translation,
+            only fixed atoms) keeps zero momenta
         remove_translation: remove the center-of-mass motion of each
             structure, mass-weighted
         remove_rotation: remove the rigid rotation of each structure about its
@@ -572,7 +574,11 @@ def maxwell_boltzmann(
         momenta = momenta.masked_fill(fixed[:, None], 0.0)
     if exact:
         current = observables.temperature(momenta, masses, idx_m, n_atoms, fixed)
-        momenta = momenta * torch.sqrt(target / current)[idx_m, None]
+        # momenta at rest, or at rounding level (one atom without its
+        # translation), or of fixed atoms only, are left as they are
+        scale = torch.sqrt(target / current)
+        scale = torch.where(current > 1e-8 * target, scale, 1.0)
+        momenta = momenta * scale[idx_m, None]
     return {**batch, properties.masses: masses, properties.momenta: momenta}
 
 

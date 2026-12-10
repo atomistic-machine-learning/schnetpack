@@ -129,9 +129,9 @@ class BerendsenThermostat(Thermostat):
             batch[properties.n_atoms],
             batch.get(properties.fixed_atoms),
         )
-        scaling = torch.sqrt(
-            1.0 + 0.5 * md.dt / self.tau * (self.temperature_bath / current - 1.0)
-        )
+        # a structure at rest (or all fixed) has no temperature to rescale
+        ratio = torch.where(current > 0, self.temperature_bath / current, 1.0)
+        scaling = torch.sqrt(1.0 + 0.5 * md.dt / self.tau * (ratio - 1.0))
         return {**batch, properties.momenta: momenta * scaling[idx_m, None]}
 
 
@@ -206,6 +206,9 @@ class LangevinThermostat(Thermostat):
         n_structures = len(batch[properties.n_atoms]) // md.n_beads
         idx_m = batch[properties.idx_m][: len(p)]
         twice_kinetic = per_structure((p**2).sum(-1) / masses, idx_m, n_structures)
+        # a centroid at rest stays at rest: there is nothing to rescale
+        moving = twice_kinetic > 0
+        twice_kinetic = torch.where(moving, twice_kinetic, 1.0)
         factor = (1.0 - c1[0]) * self.kt * md.n_beads / twice_kinetic
         # the noise of the free rows only; R1 is that of each first free row
         fixed = batch.get(properties.fixed_atoms, torch.zeros_like(idx_m, dtype=bool))
@@ -218,7 +221,8 @@ class LangevinThermostat(Thermostat):
         noise = per_structure((xi**2).sum(-1), idx_m, n_structures)
         alpha_sq = c1[0] + noise * factor + 2.0 * first * torch.sqrt(c1[0] * factor)
         sign = torch.sign(first + torch.sqrt(c1[0] / factor))
-        return (torch.sqrt(alpha_sq) * sign)[idx_m, None] * p
+        alpha = torch.where(moving, torch.sqrt(alpha_sq) * sign, 1.0)
+        return alpha[idx_m, None] * p
 
 
 def nhc_chain(
