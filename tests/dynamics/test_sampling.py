@@ -732,6 +732,46 @@ def test_langevin_corrector_rejects_a_non_gaussian_variable():
         )
 
 
+@pytest.mark.parametrize(
+    "schedule, karras_calls", [(VP(), 7), (VE(0.01, 3.0), 8)], ids=["VP", "VE"]
+)
+def test_correctors_skip_the_times_below_t_min(schedule, karras_calls):
+    # KarrasGrid ends at t = 0, below VP's t_min, where an eps head has no score;
+    # VE's t_min is 0, where its sigma is not
+    from schnetpack.dynamics import LangevinCorrector
+
+    v = variable(GaussianInterpolant(schedule), EpsParametrization())
+    times = []
+
+    def model(batch):
+        times.append(float(batch[properties.t][0]))
+        return {"prediction": 0.1 * batch[properties.R]}
+
+    batch = {
+        properties.R: torch.randn(5, 3),
+        properties.idx_m: torch.zeros(5, dtype=torch.long),
+        properties.n_atoms: torch.tensor([5]),
+    }
+    t_min = schedule.t_min
+    for grid, n_calls in [
+        (KarrasGrid(t_min=t_min), karras_calls),
+        (UniformGrid(1.0, t_min), 8),
+    ]:
+        times.clear()
+        sampler = Sampler(
+            FieldCalculator(model),
+            [AncestralUpdate(v)],
+            [v],
+            grid=grid,
+            correctors=[LangevinCorrector(v)],
+        )
+        out = sampler.run(dict(batch), 4)
+        assert torch.isfinite(out[properties.R]).all()
+        # 4 steps and a corrector round after each that ends at or above t_min
+        assert len(times) == n_calls
+        assert min(times) >= t_min * (1 - 1e-5)
+
+
 def test_a_corrector_passed_as_an_update_is_refused():
     from schnetpack.dynamics import LangevinCorrector
 
