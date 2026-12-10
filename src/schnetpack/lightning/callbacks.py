@@ -199,6 +199,11 @@ class ExponentialMovingAverage(Callback):
     def on_validation_epoch_start(
         self, trainer: "pl.Trainer", pl_module: AtomisticTask, *args, **kwargs
     ):
+        # trainer.validate without a fit: build the average here, from the
+        # checkpoint's state if one was loaded. Not in setup(), which runs before
+        # Lightning moves the model to its device.
+        if self.ema is None:
+            self.on_fit_start(trainer, pl_module)
         # The average is already loaded during the sanity check and when no
         # training step ran since the last validation. Storing again would
         # overwrite the raw weights with the average.

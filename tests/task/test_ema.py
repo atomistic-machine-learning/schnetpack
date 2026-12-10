@@ -101,3 +101,37 @@ def test_training_continues_on_the_raw_weights(trainer_kwargs):
     assert probe.validations
     for weights, average in probe.validations:
         torch.testing.assert_close(weights, average, rtol=0, atol=0)
+
+
+def test_validate_without_a_fit_uses_the_average(tmp_path):
+    torch.manual_seed(0)
+    x = torch.randn(8, 1)
+    loader = DataLoader(TensorDataset(x, 3 * x + 5), batch_size=2)
+    quiet = dict(
+        accelerator="cpu",
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    every_step = pl.callbacks.ModelCheckpoint(
+        dirpath=tmp_path, every_n_train_steps=1, save_top_k=-1
+    )
+    pl.Trainer(
+        max_epochs=2,
+        callbacks=[ExponentialMovingAverage(0.9), every_step],
+        num_sanity_val_steps=0,
+        **quiet,
+    ).fit(LinearFit(), loader, loader)
+    # saved after a training step: the raw weights, the average beside them
+    path = max(tmp_path.glob("*.ckpt"), key=lambda p: int(p.stem.split("step=")[1]))
+    state = torch.load(path, weights_only=False)
+    weight, bias = state["callbacks"]["ExponentialMovingAverage"]["ema"][
+        "shadow_params"
+    ]
+    expected = ((x * weight.flatten() + bias - (3 * x + 5)) ** 2).mean()
+
+    validate = pl.Trainer(callbacks=[ExponentialMovingAverage(0.9)], **quiet).validate
+    result = validate(LinearFit(), loader, ckpt_path=str(path))
+
+    assert result[0]["val_loss"] == pytest.approx(float(expected))
+    validate(LinearFit(), loader)  # and without a checkpoint
