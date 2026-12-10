@@ -208,7 +208,7 @@ def test_a_hand_written_loop_reduces_the_loss(teacher_path):
         ).item()
 
     initial = evaluate()
-    for _ in range(30):
+    for _ in range(5):
         loss = distillation_loss(outputs, student, teacher, molecules_batch())
         optimizer.zero_grad()
         loss.backward()

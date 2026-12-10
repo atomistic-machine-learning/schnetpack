@@ -212,3 +212,13 @@ def teacher_path(tmp_path, teacher_model):
     path = tmp_path / "teacher.pt"
     torch.save(teacher_model, path)
     return str(path)
+
+
+@pytest.fixture(scope="session")
+def fake_mace_path(tmp_path_factory):
+    """MACE's stand-in, exported once: an export takes seconds."""
+    from schnetpack.interfaces.mace_interface import export_mace
+
+    from ..mace.fakes import FakeMace
+
+    return export_mace(FakeMace(), str(tmp_path_factory.mktemp("mace") / "fake.pt2"))

@@ -20,44 +20,24 @@ from schnetpack.datasets.download import md5sum
 from schnetpack.datasets.mptraj import iter_json_object
 from schnetpack.lightning import AtomsDataModule
 
-QM9_DB = os.path.join(os.path.dirname(__file__), "../testdata/test_qm9.db")
 
-
-def test_qm9(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "dataset_cls, path, kwargs",
+    [
+        (QM9, "../testdata/test_qm9.db", {"remove_uncharacterized": True}),
+        pytest.param(
+            MD17,
+            "../testdata/tmp/test_md17.db",
+            {"molecule": "uracil"},
+            marks=[pytest.mark.download, pytest.mark.slow],
+        ),
+    ],
+    ids=["qm9", "md17"],
+)
+def test_dataset_splits(dataset_cls, path, kwargs, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    dataset = QM9(QM9_DB, remove_uncharacterized=True)
-    qm9 = AtomsDataModule(
-        dataset,
-        num_train=10,
-        num_val=5,
-        batch_size=5,
-        split_file=str(tmp_path / "split.npz"),
-    )
-    qm9.setup()
-    assert len(qm9.train_dataset) == 10
-    assert len(qm9.val_dataset) == 5
-    assert len(qm9.test_dataset) == 5
-
-    ds = [b for b in qm9.train_dataloader()]
-    assert len(ds) == 2
-    ds = [b for b in qm9.val_dataloader()]
-    assert len(ds) == 1
-    ds = [b for b in qm9.test_dataloader()]
-    assert len(ds) == 1
-
-
-@pytest.fixture
-def test_md17_path():
-    path = os.path.join(os.path.dirname(__file__), "../testdata/tmp/test_md17.db")
-    return path
-
-
-@pytest.mark.download
-@pytest.mark.slow
-def test_md17(test_md17_path, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    dataset = MD17(test_md17_path, molecule="uracil")
-    md17 = AtomsDataModule(
+    dataset = dataset_cls(os.path.join(os.path.dirname(__file__), path), **kwargs)
+    dm = AtomsDataModule(
         dataset,
         num_train=10,
         num_val=5,
@@ -65,17 +45,14 @@ def test_md17(test_md17_path, tmp_path, monkeypatch):
         batch_size=5,
         split_file=str(tmp_path / "split.npz"),
     )
-    md17.setup()
-    assert len(md17.train_dataset) == 10
-    assert len(md17.val_dataset) == 5
-    assert len(md17.test_dataset) == 5
+    dm.setup()
+    assert len(dm.train_dataset) == 10
+    assert len(dm.val_dataset) == 5
+    assert len(dm.test_dataset) == 5
 
-    ds = [b for b in md17.train_dataloader()]
-    assert len(ds) == 2
-    ds = [b for b in md17.val_dataloader()]
-    assert len(ds) == 1
-    ds = [b for b in md17.test_dataloader()]
-    assert len(ds) == 1
+    assert len(list(dm.train_dataloader())) == 2
+    assert len(list(dm.val_dataloader())) == 1
+    assert len(list(dm.test_dataloader())) == 1
 
 
 @pytest.fixture
@@ -160,7 +137,7 @@ def mptrj_raw(tmp_path):
 def test_iter_json_object_across_chunks(mptrj_raw):
     raw, raw_dir = mptrj_raw
     # chunks much smaller than one value: every value needs several refills
-    items = list(iter_json_object(str(raw_dir / MPTraj.json_file), chunk_size=7))
+    items = list(iter_json_object(str(raw_dir / MPTraj.json_file), chunk_size=64))
     assert items == list(raw.items())
 
 

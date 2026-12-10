@@ -55,20 +55,6 @@ def stats_dbpath_with_atomrefs(tmp_path):
 
 
 @pytest.fixture
-def single_atom():
-    props = {
-        spk.properties.Z: torch.tensor([6]),
-        spk.properties.R: torch.tensor([[0.0, 0.0, 0.0]], dtype=torch.float64),
-        spk.properties.cell: torch.tensor(
-            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=torch.float64
-        ),
-        spk.properties.pbc: torch.tensor([False, False, False]),
-        spk.properties.n_atoms: torch.tensor([1]),
-    }
-    return props
-
-
-@pytest.fixture
 def two_atoms():
     props = {
         spk.properties.Z: torch.tensor([6, 2]),

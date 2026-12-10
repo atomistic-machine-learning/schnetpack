@@ -113,17 +113,16 @@ class ScaleShift(nn.Module):
         self.register_buffer("shift", torch.tensor(shift, dtype=torch.float64))
 
 
-@pytest.mark.parametrize("shift", [None, 0.25])
-def test_a_mace_teacher_adds_its_e0s_and_shift(tmp_path, shift):
+def test_a_mace_teacher_adds_its_e0s_and_shift(tmp_path, fake_mace_path):
     core = FakeMace()
-    if shift is not None:
-        core.scale_shift = ScaleShift(shift)
-    path = export_mace(core, str(tmp_path / "mace.pt2"))
+    core.scale_shift = ScaleShift(0.25)
+    shifted = export_mace(core, str(tmp_path / "mace.pt2"))
 
-    offsets = MaceTeacher(path, cutoff=R_MAX).teacher_offsets()
-
-    expected = reference_energies(FakeMace()) + (shift or 0.0)
-    torch.testing.assert_close(offsets, expected)
+    e0s = reference_energies(FakeMace())
+    offsets = MaceTeacher(fake_mace_path, cutoff=R_MAX).teacher_offsets()
+    torch.testing.assert_close(offsets, e0s)
+    offsets = MaceTeacher(shifted, cutoff=R_MAX).teacher_offsets()
+    torch.testing.assert_close(offsets, e0s + 0.25)
 
 
 # --------------------------------------------------- the teacher's energy
@@ -195,11 +194,11 @@ def test_a_student_identical_to_its_teacher_predicts_its_absolute_energies(
     )
 
 
-def test_the_atomrefs_keep_the_students_size(tmp_path):
-    path = export_mace(FakeMace(), str(tmp_path / "fake.pt2"))
+def test_the_atomrefs_keep_the_students_size(fake_mace_path):
     student = make_nnp(atomrefs=True)
+    teacher = MaceTeacher(fake_mace_path, cutoff=R_MAX)
 
-    Distillation([term()], student, MaceTeacher(path, cutoff=R_MAX)).setup(None)
+    Distillation([term()], student, teacher).setup(None)
 
     assert len(student.postprocessors[-1].atomref) == 100
 

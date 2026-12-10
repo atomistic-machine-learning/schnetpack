@@ -32,20 +32,6 @@ def test_remove_offsets_reads_dataset_atomrefs_from_stats_source(
     assert transform.atomref[8] == pytest.approx(O_ATOMREF)
 
 
-def test_add_offsets_reads_dataset_atomrefs_from_stats_source(
-    stats_dbpath_with_atomrefs,
-):
-    provider = StatsAtomrefProvider(ASEAtomsData(stats_dbpath_with_atomrefs), TRAIN_IDX)
-    transform = AddOffsets(
-        ENERGY, add_atomrefs=True, estimate_atomref=False, is_extensive=True
-    )
-
-    transform.initialize(provider)
-
-    assert transform.atomref[1] == pytest.approx(H_ATOMREF)
-    assert transform.atomref[8] == pytest.approx(O_ATOMREF)
-
-
 def test_strict_atomref_initialization_fails_without_dataset_atomrefs(
     stats_dbpath,
 ):

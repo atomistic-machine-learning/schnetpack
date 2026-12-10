@@ -27,6 +27,20 @@ def four_atoms():
     return props
 
 
+@pytest.fixture
+def single_atom():
+    props = {
+        spk.properties.Z: torch.tensor([6]),
+        spk.properties.R: torch.tensor([[0.0, 0.0, 0.0]], dtype=torch.float64),
+        spk.properties.cell: torch.tensor(
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=torch.float64
+        ),
+        spk.properties.pbc: torch.tensor([False, False, False]),
+        spk.properties.n_atoms: torch.tensor([1]),
+    }
+    return props
+
+
 ARGON = torch.tensor(
     [
         [1.84754, 3.18883, 2.880695],

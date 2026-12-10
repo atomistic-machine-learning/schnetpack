@@ -10,11 +10,8 @@ from omegaconf.errors import MissingMandatoryValue
 
 import schnetpack.cli  # noqa: F401 -- registers the config's resolvers
 from schnetpack import properties
-from schnetpack.interfaces.mace_interface import export_mace
 from schnetpack.model import FilterShortRange
 from schnetpack.train import MaceTeacher, SchNetPackTeacher
-
-from ..mace.fakes import FakeMace
 
 # train.yaml searches ./configs of the run directory, which tests have none of
 pytestmark = pytest.mark.filterwarnings(
@@ -117,12 +114,11 @@ def test_the_teacher_cutoff_is_in_the_teachers_unit():
     assert config.task.teacher.cutoff == pytest.approx(0.6)
 
 
-def test_a_mace_teacher_is_chosen_from_the_teacher_group(tmp_path, batch):
-    archive = export_mace(FakeMace(), str(tmp_path / "mace.pt2"))
+def test_a_mace_teacher_is_chosen_from_the_teacher_group(fake_mace_path, batch):
     config = compose_experiment(
         [
             "task/teacher=mace",
-            f"task.teacher.model_path={archive}",
+            f"task.teacher.model_path={fake_mace_path}",
             "model.representation.n_atom_basis=16",
             "model.representation.n_interactions=2",
         ]

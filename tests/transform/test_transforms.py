@@ -30,108 +30,44 @@ def triplet_transform():
     return CollectAtomTriples()
 
 
-class TestNeighborLists:
-    """
-    Test for different neighbor lists defined in neighbor_list using the Argon environment fixtures (periodic and
-    non-periodic).
+def pair_vectors(neighbor_list, inputs):
+    """idx_i, idx_j and the pair vectors of a neighbor list, in one order for
+    every implementation."""
+    out = neighbor_list(inputs)
+    R = out[structure.R]
+    i, j = out[structure.idx_i], out[structure.idx_j]
+    rij = R[j] - R[i] + out[structure.offsets]
+    return sorted_by_pair(i, j, rij)
 
-    """
 
-    def test_neighbor_list(self, neighbor_list, environment):
-        cutoff, props, neighbors_ref = environment
-        neighbor_list = neighbor_list(cutoff)
-        neighbors = neighbor_list(props)
-        R = props[structure.R]
-        neighbors[structure.Rij] = (
-            R[neighbors[structure.idx_j]]
-            - R[neighbors[structure.idx_i]]
-            + props[structure.offsets]
-        )
+def sorted_by_pair(i, j, rij):
+    order = np.lexsort([*rij.numpy().round(4).T[::-1], j.numpy(), i.numpy()])
+    return i[order], j[order], rij[order]
 
-        neighbors = self._sort_neighbors(neighbors)
-        neighbors_ref = self._sort_neighbors(neighbors_ref)
 
-        for nbl, nbl_ref in zip(neighbors, neighbors_ref):
-            torch.testing.assert_close(nbl, nbl_ref)
+def test_neighbor_list(neighbor_list, environment):
+    cutoff, props, ref = environment
+    torch.testing.assert_close(
+        pair_vectors(neighbor_list(cutoff), props),
+        sorted_by_pair(ref[structure.idx_i], ref[structure.idx_j], ref[structure.Rij]),
+    )
 
-    def test_atoms_outside_cell(self, neighbor_list, environment_periodic):
-        """Moving atoms by lattice vectors leaves the periodic system unchanged, so the
-        pair vectors must be the same as for the atoms inside the cell."""
-        cutoff, props, _ = environment_periodic
-        cell = props[structure.cell].view(3, 3)
-        lattice_shifts = torch.tensor(
-            [[1, 0, 0], [-2, 1, 0], [0, 0, 0], [1, -1, 3], [0, 2, -1]],
-            dtype=cell.dtype,
-        )
-        moved = {k: v.clone() for k, v in props.items()}
-        moved[structure.R] = props[structure.R] + lattice_shifts @ cell
 
-        pair_vectors = []
-        for inputs in (props, moved):
-            neighbors = neighbor_list(cutoff)(inputs)
-            R = inputs[structure.R]
-            neighbors[structure.Rij] = (
-                R[neighbors[structure.idx_j]]
-                - R[neighbors[structure.idx_i]]
-                + neighbors[structure.offsets]
-            )
-            pair_vectors.append(self._sort_neighbors(neighbors))
-
-        for nbl, nbl_ref in zip(*pair_vectors):
-            torch.testing.assert_close(nbl, nbl_ref)
-
-    def _sort_neighbors(self, neighbors):
-        """
-        Routine for sorting the index, shift and distance vectors to allow comparison between different
-        neighbor list implementations.
-
-        Args:
-            neighbors: Input dictionary holding system neighbor information (idx_i, idx_j, cell_offset and Rij)
-
-        Returns:
-            torch.LongTensor: indices of central atoms in each pair
-            torch.LongTensor: indices of each neighbor
-            torch.LongTensor: cell offsets
-            torch.Tensor: distance vectors associated with each pair
-        """
-        idx_i = neighbors[structure.idx_i]
-        idx_j = neighbors[structure.idx_j]
-        Rij = neighbors[structure.Rij]
-
-        sort_idx = self._get_unique_idx(idx_i, idx_j, Rij)
-
-        return idx_i[sort_idx], idx_j[sort_idx], Rij[sort_idx]
-
-    @staticmethod
-    def _get_unique_idx(
-        idx_i: torch.Tensor, idx_j: torch.Tensor, offsets: torch.Tensor
-    ):
-        """
-        Compute unique indices for every neighbor pair based on the central atom, the neighbor and the cell the
-        neighbor belongs to. This is used for sorting the neighbor lists in order to compare between different
-        implementations.
-
-        Args:
-            idx_i: indices of central atoms in each pair
-            idx_j: indices of each neighbor
-            offsets: cell offsets
-
-        Returns:
-            torch.LongTensor: indices used for sorting each tensor in a unique manner
-        """
-        n_max = torch.max(torch.abs(offsets))
-
-        n_repeats = 2 * n_max + 1
-        n_atoms = torch.max(idx_i) + 1
-
-        unique_idx = (
-            n_repeats**3 * (n_atoms * idx_i + idx_j)
-            + (offsets[:, 0] + n_max)
-            + n_repeats * (offsets[:, 1] + n_max)
-            + n_repeats**2 * (offsets[:, 2] + n_max)
-        )
-
-        return torch.argsort(unique_idx)
+def test_atoms_outside_cell(neighbor_list, environment_periodic):
+    """Moving atoms by lattice vectors leaves the periodic system unchanged, so the
+    pair vectors must be the same as for the atoms inside the cell."""
+    cutoff, props, _ = environment_periodic
+    cell = props[structure.cell].view(3, 3)
+    lattice_shifts = torch.tensor(
+        [[1, 0, 0], [-2, 1, 0], [0, 0, 0], [1, -1, 3], [0, 2, -1]],
+        dtype=cell.dtype,
+    )
+    moved = {k: v.clone() for k, v in props.items()}
+    moved[structure.R] = props[structure.R] + lattice_shifts @ cell
+    torch.testing.assert_close(
+        pair_vectors(neighbor_list(cutoff), moved),
+        pair_vectors(neighbor_list(cutoff), props),
+    )
 
 
 def test_collect_atom_triples_non_consecutive_atom_ids(triplet_transform):
@@ -269,19 +205,6 @@ def _inputs(atoms):
     }
 
 
-def _pairs(neighbor_list, atoms):
-    """Sorted (i, j, offset) tuples of a neighbor list."""
-    out = neighbor_list(_inputs(atoms))
-    offsets = out[structure.offsets].numpy().round(8) + 0.0  # no negative zeros
-    return sorted(
-        zip(
-            out[structure.idx_i].tolist(),
-            out[structure.idx_j].tolist(),
-            map(tuple, offsets.tolist()),
-        )
-    )
-
-
 def _matscipy_cases():
     molecule_outside_box = molecule("CH3CH2OH")
     molecule_outside_box.set_cell([6.0, 6.0, 6.0])
@@ -332,7 +255,10 @@ def test_neighbor_lists_match_ase(name, neighbor_list):
     """Mixed periodicity, atoms outside the cell (no offsets along non-periodic
     directions) and a single pair."""
     atoms = MATSCIPY_CASES[name]
-    assert _pairs(neighbor_list(3.0), atoms) == _pairs(ASENeighborList(3.0), atoms)
+    torch.testing.assert_close(
+        pair_vectors(neighbor_list(3.0), _inputs(atoms)),
+        pair_vectors(ASENeighborList(3.0), _inputs(atoms)),
+    )
 
 
 @pytest.mark.parametrize("neighbor_list", NEIGHBOR_LISTS)
@@ -342,7 +268,9 @@ def test_neighbor_lists_take_a_batch_shaped_pbc(neighbor_list):
     inputs = _inputs(atoms)
     inputs[structure.pbc] = inputs[structure.pbc][None]
     out = neighbor_list(3.0)(inputs)
-    assert out[structure.idx_i].shape[0] == len(_pairs(ASENeighborList(3.0), atoms))
+    assert out[structure.idx_i].shape[0] == len(
+        ASENeighborList(3.0)(_inputs(atoms))[structure.idx_i]
+    )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
@@ -350,7 +278,9 @@ def test_torch_neighbor_list_on_the_gpu():
     atoms = fcc111("Cu", size=(2, 2, 3), vacuum=5.0)
     inputs = {k: v.cuda() for k, v in _inputs(atoms).items()}
     out = TorchNeighborList(3.0)(inputs)
-    assert out[structure.idx_i].shape[0] == len(_pairs(ASENeighborList(3.0), atoms))
+    assert out[structure.idx_i].shape[0] == len(
+        ASENeighborList(3.0)(_inputs(atoms))[structure.idx_i]
+    )
 
 
 def test_batch_cutoff_neighbor_list_rejects_a_periodic_cell_without_volume():

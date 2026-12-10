@@ -192,51 +192,12 @@ def test_free_slots_and_the_padding_structure_hold_no_db_index(molecules_db):
     assert empty[properties.idx].tolist() == [-1, -1, -1]
 
 
-def test_molecules_with_a_stored_neighbor_list(dataset, molecules_db):
-    """The pairs of the dataset's neighbor list (pairs within its cutoff) are what a
-    padded batch of molecules holds, in its order."""
-    cutoff = 1.5  # the test molecules are ~1-3 A across: some pairs in, some out
-    neighbors = trn.MatScipyNeighborList(cutoff=cutoff)
-    cache = cache_of(molecules_db, [neighbors])
-    sel = torch.tensor([3, 0, 7, 5, 12])
-    ref = _atoms_collate_fn([neighbors(dataset[int(i)]) for i in sel])
-    N, P = len(ref[properties.Z]), len(ref[properties.idx_i])
-    all_pairs = int((cache.n_atoms[sel] * (cache.n_atoms[sel] - 1)).sum())
-    assert 0 < P < all_pairs
-    assert int(cache.n_pairs[sel].sum()) == P
-    batch = cache.gather(sel, N + 1, P + 3)
-    assert torch.equal(batch[properties.idx_i][:P], ref[properties.idx_i])
-    assert torch.equal(batch[properties.idx_j][:P], ref[properties.idx_j])
-    assert (batch[properties.idx_i][P:] == N).all()
-    assert (batch[properties.offsets][P:, 0] > cutoff).all()
-
-
-def test_periodic_structures_with_a_stored_neighbor_list(tmp_path):
-    """Crystals: the pairs of the neighbor list (periodic images) are kept as local
-    pairs and cell shifts; a padded batch holds the same pairs, offsets, cells and
-    pbc flags as the collated per-structure neighbor lists."""
-    path = crystals_db(tmp_path, 6, energies=True)
-    dataset = ASEAtomsData(path, load_properties=["energy"])
-    neighbors = trn.MatScipyNeighborList(cutoff=3.0)
-    cache = cache_of(path, [neighbors], load_properties=["energy"])
-    sel = torch.tensor([2, 0, 5])
-    ref = _atoms_collate_fn([neighbors(dataset[int(i)]) for i in sel])
-    N, P = len(ref[properties.Z]), len(ref[properties.idx_i])
-    assert int(cache.n_pairs[sel].sum()) == P
-    batch = cache.gather(sel, N + 2, P + 5)
-    assert torch.equal(batch[properties.idx_i][:P], ref[properties.idx_i])
-    assert torch.equal(batch[properties.idx_j][:P], ref[properties.idx_j])
-    torch.testing.assert_close(batch[properties.offsets][:P], ref[properties.offsets])
-    assert (batch[properties.offsets][:P] != 0).any()  # periodic images present
-    torch.testing.assert_close(batch[properties.cell][:3], ref[properties.cell])
-    assert torch.equal(batch[properties.pbc][:9], ref[properties.pbc])
-    assert (batch[properties.offsets][P:, 0] > 3.0).all()
-
-
 def test_stress_on_padded_periodic_batches(tmp_path):
-    """Energy, forces and stress of the crystals in a padded batch equal those of the
-    collated batch: the padding atoms, pairs and structure (identity cell) add
-    nothing to the strain derivative of a real structure."""
+    """Crystals: a padded batch holds the pairs of the neighbor list (periodic
+    images kept as local pairs and cell shifts), offsets, cells and pbc flags of
+    the collated batch. Its energy, forces and stress equal those of the collated
+    batch: the padding atoms, pairs and structure (identity cell) add nothing to
+    the strain derivative of a real structure."""
     path = crystals_db(tmp_path, 4, energies=True)
     dataset = ASEAtomsData(path, load_properties=["energy"])
     neighbors = trn.MatScipyNeighborList(cutoff=3.0)
@@ -244,7 +205,15 @@ def test_stress_on_padded_periodic_batches(tmp_path):
     sel = torch.tensor([1, 0, 3])
     ref = _atoms_collate_fn([neighbors(dataset[int(i)]) for i in sel])
     N, P = len(ref[properties.Z]), len(ref[properties.idx_i])
+    assert int(cache.n_pairs[sel].sum()) == P
     padded = cache.gather(sel, N + 3, P + 7)
+    assert torch.equal(padded[properties.idx_i][:P], ref[properties.idx_i])
+    assert torch.equal(padded[properties.idx_j][:P], ref[properties.idx_j])
+    torch.testing.assert_close(padded[properties.offsets][:P], ref[properties.offsets])
+    assert (padded[properties.offsets][:P] != 0).any()  # periodic images present
+    torch.testing.assert_close(padded[properties.cell][:3], ref[properties.cell])
+    assert torch.equal(padded[properties.pbc][:9], ref[properties.pbc])
+    assert (padded[properties.offsets][P:, 0] > 3.0).all()
 
     torch.manual_seed(0)
     model = spk.model.NeuralNetworkPotential(

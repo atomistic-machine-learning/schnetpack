@@ -1,6 +1,6 @@
 """
-Tests for the datamodule's statistics plumbing: the train-partition
-fingerprint and the on-disk statistics cache derived from the split file.
+Tests for the datamodule's statistics plumbing: the on-disk statistics cache
+next to the split file, valid for one train partition (its fingerprint).
 """
 
 import os
@@ -62,34 +62,6 @@ def _count_atomref_calls(monkeypatch):
     return calls
 
 
-def test_train_fingerprint_is_deterministic_across_create_and_load(
-    stats_dbpath, tmp_path, monkeypatch
-):
-    monkeypatch.chdir(tmp_path)
-    split_file = tmp_path / "split.npz"
-
-    dm_create = _make_dm(stats_dbpath, split_file)
-    dm_create.setup()
-
-    dm_load = _make_dm(stats_dbpath, split_file)
-    dm_load.setup()
-
-    assert isinstance(dm_create.train_fingerprint, str)
-    assert len(dm_create.train_fingerprint) > 0
-    assert dm_load.train_fingerprint == dm_create.train_fingerprint
-
-
-def test_train_fingerprint_changes_with_partition(stats_dbpath, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-
-    dm_a = _make_dm(stats_dbpath, tmp_path / "split_a.npz", num_train=10)
-    dm_a.setup()
-    dm_b = _make_dm(stats_dbpath, tmp_path / "split_b.npz", num_train=12)
-    dm_b.setup()
-
-    assert dm_a.train_fingerprint != dm_b.train_fingerprint
-
-
 def test_second_datamodule_reads_stats_from_disk(stats_dbpath, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     calls = _count_stats_calls(monkeypatch)
@@ -104,18 +76,10 @@ def test_second_datamodule_reads_stats_from_disk(stats_dbpath, tmp_path, monkeyp
     dm_second.setup()
     second = dm_second.get_stats(ENERGY, True, False)
 
+    assert os.path.exists(tmp_path / "split_stats.npz")
     assert len(calls) == 1  # read from disk, not recomputed
     assert second[0] == first[0]
     assert second[1] == first[1]
-
-
-def test_stats_file_written_next_to_split_file(stats_dbpath, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    dm = _make_dm(stats_dbpath, tmp_path / "split.npz")
-    dm.setup()
-    dm.get_stats(ENERGY, True, False)
-
-    assert os.path.exists(tmp_path / "split_stats.npz")
 
 
 def test_split_lock_is_written_next_to_split_file(stats_dbpath, tmp_path, monkeypatch):

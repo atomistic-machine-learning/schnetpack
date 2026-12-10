@@ -1,4 +1,5 @@
 import os
+import pickle
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -120,27 +121,18 @@ def test_asedb_reads_from_threads(asedb):
     assert all(torch.equal(a, b) for a, b in zip(expected, got))
 
 
-@pytest.mark.parametrize("context", ["fork", "spawn"])
-def test_asedb_reads_in_dataloader_workers(asedb, context):
-    """A forked worker opens its own connection; a spawned one gets none pickled."""
-    expected = [asedb[i][structure.R] for i in range(len(asedb))]
-    loader = torch.utils.data.DataLoader(
-        asedb, batch_size=None, num_workers=2, multiprocessing_context=context
-    )
-    got = [item[structure.R] for item in loader]
-    assert all(torch.equal(a, b) for a, b in zip(expected, got))
-
-
-@pytest.mark.parametrize("context", ["fork", "spawn"])
-def test_atoms_loader_batches_from_workers_equal_the_main_process(asedb, context):
-    """Batches from workers (sent as numpy arrays) are the same tensors, with the
-    same dtypes, as batches collated in the main process."""
+def test_atoms_loader_batches_from_workers_equal_the_main_process(asedb):
+    """Forked workers open their own connection, and their batches (sent as numpy
+    arrays) are the tensors, with the dtypes, collated in the main process. A
+    spawned worker gets the dataset and the collate function pickled, the
+    dataset without its open connections."""
     from schnetpack.data import AtomsLoader
 
     expected = list(AtomsLoader(asedb, batch_size=2))
-    got = list(
-        AtomsLoader(asedb, batch_size=2, num_workers=2, multiprocessing_context=context)
+    loader = AtomsLoader(
+        asedb, batch_size=2, num_workers=2, multiprocessing_context="fork"
     )
+    got = list(loader)
     assert len(got) == len(expected)
     for a, b in zip(expected, got):
         assert a.keys() == b.keys()
@@ -148,6 +140,8 @@ def test_atoms_loader_batches_from_workers_equal_the_main_process(asedb, context
             assert isinstance(b[key], torch.Tensor)
             assert b[key].dtype == a[key].dtype
             assert torch.equal(a[key], b[key])
+    restored, _ = pickle.loads(pickle.dumps((asedb, loader.collate_fn)))
+    assert torch.equal(restored[1][structure.R], asedb[1][structure.R])
 
 
 def test_asedb_reads_rows_added_after_a_read(asedb, example_data):

@@ -10,12 +10,6 @@ def _epochs(sampler, n_epochs):
     return [list(sampler) for _ in range(n_epochs)]
 
 
-def test_chunked_random_sampler_len():
-    sampler = ChunkedRandomSampler(data_source=range(10), num_samples=4)
-    assert len(sampler) == 4
-    assert len(list(sampler)) == 4
-
-
 def test_chunked_random_sampler_covers_dataset_per_pass():
     torch.manual_seed(0)
     sampler = ChunkedRandomSampler(data_source=range(12), num_samples=4)
