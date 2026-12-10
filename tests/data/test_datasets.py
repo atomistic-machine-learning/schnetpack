@@ -453,3 +453,18 @@ def test_subsample_partitions_on_a_view_returns_positions_in_the_view(tmp_path):
         [6, 7],
         [8, 9],
     ]
+
+
+def test_qm9_units_convert(tmp_path):
+    """QM9's Bohr units ('a0') convert; units ase.units lacks raise a ValueError
+    naming them instead of an AttributeError."""
+    import ase.units
+
+    path = str(tmp_path / "qm9.db")
+    ASEAtomsData.create(
+        path, distance_unit="Ang", property_unit_dict=QM9._native_property_units()
+    )
+    data = ASEAtomsData(path, property_units={QM9.alpha: "Ang Ang Ang"})
+    assert data.conversions[QM9.alpha] == pytest.approx(ase.units.Bohr**3)
+    with pytest.raises(ValueError, match="GHz"):
+        ASEAtomsData(path, property_units={QM9.A: "MHz"})

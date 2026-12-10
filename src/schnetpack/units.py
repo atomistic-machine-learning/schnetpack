@@ -6,11 +6,15 @@ __all__ = ["convert_units"]
 
 
 def _conversion_factor_ase(unit: str):
-    """Get units by string and convert to ase unit system."""
+    """Get units by string and convert to ase unit system. 'a0' (QM9's Bohr
+    radius) is Bohr."""
     if unit == "A":
         raise Warning(
             "The unit string 'A' specifies Ampere. For Angstrom, please use 'Ang' or 'Angstrom'."
         )
+    unit = "Bohr" if unit == "a0" else unit
+    if not isinstance(getattr(aseunits, unit, None), float):
+        raise ValueError(f"unknown unit {unit!r}: ase.units has no such unit")
     return getattr(aseunits, unit)
 
 
