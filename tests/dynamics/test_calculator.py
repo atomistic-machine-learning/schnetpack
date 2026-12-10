@@ -253,6 +253,18 @@ def test_the_model_and_the_neighbor_list_see_the_models_units():
         assert torch.equal(batch[key], value), key
 
 
+def test_the_offsets_a_batch_carries_are_converted_too():
+    # pairs built into the batch in Angstrom: their offsets reach the model in
+    # its unit, as the positions and the cell do
+    model = RecordingForceField()
+    batch = {**angstrom_batch(), properties.offsets: torch.randn(4, 3)}
+    ForceCalculator(model, position_unit="nm")(batch)
+
+    torch.testing.assert_close(
+        model.inputs[properties.offsets], batch[properties.offsets] / 10.0
+    )
+
+
 def test_energy_forces_and_stress_come_back_in_ev_and_angstrom():
     calculator = ForceCalculator(
         RecordingForceField(),

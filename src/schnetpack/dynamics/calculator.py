@@ -219,9 +219,10 @@ class ForceCalculator(Calculator):
     weight converts eV to Angstrom^2, so it is in Angstrom^2/eV, and the
     weighted term w F is in Angstrom like the pseudo-force.
 
-    The positions and the cell are converted to the model's units on the copy
-    the model is handed — before the neighbor list, whose cutoff is in the
-    model's units — and the energy, forces and stress back from them. Any
+    The positions, the cell and the offsets of a neighbor list the batch
+    carries are converted to the model's units on the copy the model is handed
+    — before the neighbor list, whose cutoff is in the model's units — and the
+    energy, forces and stress back from them. Any
     other output is returned as the model reported it. With the default
     ``position_unit`` of Angstrom nothing is converted, which is also how a
     pseudo-force model trained on data in Angstrom runs.
@@ -355,7 +356,7 @@ class ForceCalculator(Calculator):
                 **batch,
                 **{
                     key: batch[key] / self.position_conversion
-                    for key in (properties.R, properties.cell)
+                    for key in (properties.R, properties.cell, properties.offsets)
                     if key in batch
                 },
             }
