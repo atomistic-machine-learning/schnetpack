@@ -332,84 +332,18 @@ class PseudoForceParametrization(Parametrization):
         return (a * self.to_x0(schedule, output, x_t, t) - x_t) / sigma**2
 
 
-class LogitsParametrization(Parametrization):
-    """
-    The head predicts logits over the classes of a masked type, class index =
-    Z and :data:`~schnetpack.generative.priors.MASK` = 0, on a
-    :class:`~schnetpack.generative.noising.MaskNoising`.
-
-    Read as the denoiser p(z0 | z_t): a softmax with MASK's logit at -inf for
-    a masked atom, since no clean type is masked, and one-hot at z_t for a
-    revealed one. The loss is the cross-entropy of the same softmax. A masked
-    variable has no score, velocity or noise; it is stepped by unmasking.
-    Theory: :doc:`/generative/theory/variables`, "Denoiser" and "Loss".
-    """
-
-    def __init__(self, n_classes: int = 101):
-        """
-        Args:
-            n_classes: number of classes, MASK included; Z < n_classes
-        """
-        self.n_classes = n_classes
-
-    def validate(self, noising):
-        _require(noising, MaskNoising, f"{type(self).__name__} reads a masked type")
-
-    def target(self, schedule, x0, x1, t):
-        # the clean types; the loss weight decides which atoms count
-        return x0
-
-    def log_probs(self, logits: torch.Tensor) -> torch.Tensor:
-        """log p(z0 | z_t) of a masked atom: log-softmax with MASK at -inf."""
-        logits = logits.clone()
-        logits[..., MASK] = float("-inf")
-        return logits.log_softmax(-1)
-
-    def loss(
-        self, logits: torch.Tensor, label: torch.Tensor, weight: torch.Tensor
-    ) -> torch.Tensor:
-        """
-        Cross-entropy weighted per atom, summed over the atoms with a positive
-        weight and divided by their number.
-
-        Args:
-            logits: the head's output, shape (n_atoms, n_classes)
-            label: clean types, shape (n_atoms,)
-            weight: loss weight per atom, 0 for atoms that do not count
-        """
-        counted = weight > 0
-        ce = F.nll_loss(self.log_probs(logits), label, reduction="none")
-        weighted = torch.where(counted, weight * ce, torch.zeros_like(ce))
-        return weighted.sum() / counted.sum().clamp(min=1)
-
-    def to_x0(self, schedule, output, x_t, t):
-        """p(z0 | z_t), shape (n_atoms, n_classes)."""
-        probs = self.log_probs(output).exp()
-        known = F.one_hot(x_t, self.n_classes).to(probs)
-        return torch.where((x_t == MASK)[:, None], probs, known)
-
-    def to_score(self, schedule, output, x_t, t):
-        raise TypeError(
-            "a masked type has no score, velocity or noise; read it as x0 and "
-            "step it with AncestralUpdate"
-        )
-
-    def to_pseudo_force(self, schedule, output, x_t, t):
-        return self.to_score(schedule, output, x_t, t)
-
-
 class CategoricalParametrization(Parametrization):
     """
     The head predicts logits over the classes of a non-absorbing categorical
     type (:class:`~schnetpack.generative.noising.CategoricalNoising`), class
     index = Z.
 
-    Read as the denoiser p(z0 | z_t) = softmax(logits): unlike
-    :class:`LogitsParametrization` there is no MASK token and no revealed atom,
-    so every atom is predicted over all classes and counts in the loss. The
-    loss is the weighted cross-entropy; the step is the categorical posterior
-    of :class:`~schnetpack.dynamics.sample.sampler.AncestralUpdate`. A
-    categorical type has no score, velocity or noise.
+    Read as the denoiser p(z0 | z_t) = softmax(logits): there is no MASK token
+    and no revealed atom, so every atom is predicted over all classes and
+    counts in the loss. The loss is the weighted cross-entropy; the step is
+    the categorical posterior of
+    :class:`~schnetpack.dynamics.sample.sampler.AncestralUpdate`. A discrete
+    type has no score, velocity or noise.
     """
 
     def __init__(self, n_classes: int = 101):
@@ -430,15 +364,24 @@ class CategoricalParametrization(Parametrization):
         # the clean types; the loss weight decides which atoms count
         return x0
 
+    def log_probs(self, logits: torch.Tensor) -> torch.Tensor:
+        """log p(z0 | z_t): the log-softmax of the logits."""
+        return logits.log_softmax(-1)
+
     def loss(
         self, logits: torch.Tensor, label: torch.Tensor, weight: torch.Tensor
     ) -> torch.Tensor:
         """
         Cross-entropy weighted per atom, summed over the atoms with a positive
         weight and divided by their number.
+
+        Args:
+            logits: the head's output, shape (n_atoms, n_classes)
+            label: clean types, shape (n_atoms,)
+            weight: loss weight per atom, 0 for atoms that do not count
         """
         counted = weight > 0
-        ce = F.nll_loss(logits.log_softmax(-1), label, reduction="none")
+        ce = F.nll_loss(self.log_probs(logits), label, reduction="none")
         weighted = torch.where(counted, weight * ce, torch.zeros_like(ce))
         return weighted.sum() / counted.sum().clamp(min=1)
 
@@ -448,12 +391,41 @@ class CategoricalParametrization(Parametrization):
 
     def to_score(self, schedule, output, x_t, t):
         raise TypeError(
-            "a categorical type has no score, velocity or noise; read it as x0 "
-            "and step it with AncestralUpdate"
+            "a discrete type has no score, velocity or noise; read it as x0 and "
+            "step it with AncestralUpdate"
         )
 
     def to_pseudo_force(self, schedule, output, x_t, t):
         return self.to_score(schedule, output, x_t, t)
+
+
+class LogitsParametrization(CategoricalParametrization):
+    """
+    The head predicts logits over the classes of a masked type, class index =
+    Z and :data:`~schnetpack.generative.priors.MASK` = 0, on a
+    :class:`~schnetpack.generative.noising.MaskNoising`.
+
+    Read as the denoiser p(z0 | z_t): a softmax with MASK's logit at -inf for
+    a masked atom, since no clean type is masked, and one-hot at z_t for a
+    revealed one. The loss is the cross-entropy of the same softmax. A masked
+    variable has no score, velocity or noise; it is stepped by unmasking.
+    Theory: :doc:`/generative/theory/variables`, "Denoiser" and "Loss".
+    """
+
+    def validate(self, noising):
+        _require(noising, MaskNoising, f"{type(self).__name__} reads a masked type")
+
+    def log_probs(self, logits: torch.Tensor) -> torch.Tensor:
+        """log p(z0 | z_t) of a masked atom: log-softmax with MASK at -inf."""
+        logits = logits.clone()
+        logits[..., MASK] = float("-inf")
+        return logits.log_softmax(-1)
+
+    def to_x0(self, schedule, output, x_t, t):
+        """p(z0 | z_t), shape (n_atoms, n_classes)."""
+        probs = self.log_probs(output).exp()
+        known = F.one_hot(x_t, self.n_classes).to(probs)
+        return torch.where((x_t == MASK)[:, None], probs, known)
 
 
 class MaskedTypeWeight:
