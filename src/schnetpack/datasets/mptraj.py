@@ -13,7 +13,7 @@ from ase.units import GPa
 from tqdm import tqdm
 
 from schnetpack.data.atoms import AtomsDataError, DownloadableASEAtomsData
-from schnetpack.datasets.qm7x import download_and_check
+from schnetpack.datasets.download import download_and_check
 from schnetpack.transform.base import Transform
 
 __all__ = ["MPTraj"]

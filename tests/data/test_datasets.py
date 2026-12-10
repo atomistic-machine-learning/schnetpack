@@ -16,8 +16,8 @@ from schnetpack.data import (
 )
 from schnetpack.data.splitting import random_split
 from schnetpack.datasets import MD17, MP20, QM7X, QM9, MPTraj, rMD17
+from schnetpack.datasets.download import md5sum
 from schnetpack.datasets.mptraj import iter_json_object
-from schnetpack.datasets.qm7x import md5sum
 from schnetpack.lightning import AtomsDataModule
 
 

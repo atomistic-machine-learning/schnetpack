@@ -10,7 +10,7 @@ import numpy as np
 from tqdm import tqdm
 
 from schnetpack.data.atoms import DownloadableASEAtomsData
-from schnetpack.datasets.qm7x import download_and_check
+from schnetpack.datasets.download import download_and_check
 from schnetpack.transform.base import Transform
 
 __all__ = ["MP20"]
