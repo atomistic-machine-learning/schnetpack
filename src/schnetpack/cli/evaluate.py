@@ -53,6 +53,7 @@ smact (``pip install schnetpack[crystals]``).
 import json
 import os
 import time
+import warnings
 from glob import glob
 from importlib.metadata import version
 from itertools import tee
@@ -98,6 +99,8 @@ def main(config: DictConfig):
             start = time.perf_counter()
             with connect(path) as db:
                 structures = [row.toatoms() for row in db.select()]
+            if not structures:
+                raise ValueError(f"{path} holds no structures")
             if structures[0].pbc.any():
                 result = _crystals(
                     path, structures, calculator, known, reference, config
@@ -311,12 +314,23 @@ def _write_relaxed(path: str, scored, before, energies, converged, forces):
 
 
 def _known(path: str, split: str | None) -> list[Atoms]:
-    """The crystals of the db; with a split file, its train and val rows only."""
+    """The crystals of the db: the train and val rows of a split file, or else of
+    the split in the db's metadata (split 0, as MP20 writes it); without either,
+    every row."""
     keep = None
-    if split is not None:
-        indices = np.load(split)
-        keep = set(indices["train_idx"].tolist()) | set(indices["val_idx"].tolist())
     with connect(path) as db:
+        splits = db.metadata.get("splits", {})
+        if split is not None:
+            indices = np.load(split)
+            keep = set(indices["train_idx"].tolist()) | set(indices["val_idx"].tolist())
+        elif "train" in splits and "val" in splits:
+            keep = set(splits["train"][0]) | set(splits["val"][0])
+        else:
+            warnings.warn(
+                f"{path} holds no split and split= is not given: every crystal of "
+                "it counts as known, also those of a test split",
+                stacklevel=2,
+            )
         return [
             row.toatoms()
             for i, row in enumerate(db.select())

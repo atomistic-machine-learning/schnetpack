@@ -895,6 +895,37 @@ def test_spk_evaluate_counts_as_converged_what_its_relaxer_stopped_on():
     assert _relax([crystal], calculator, 0.05, 500, 1)[3] == [True]
 
 
+def test_spk_evaluates_known_crystals_by_the_split_of_the_known_db(tmp_path):
+    """Without split=, the train and val rows of the split in the db's metadata
+    (as MP20 writes it, split 0) are known; without one there, every row."""
+    from ase import Atoms
+
+    from schnetpack.cli.evaluate import _known
+
+    def db(path, metadata):
+        with connect(path) as db:
+            for z in (3, 11, 19):
+                db.write(Atoms([z], cell=[3, 3, 3], pbc=True))
+            db.metadata = metadata
+        return str(path)
+
+    splits = {"splits": {"train": [[0]], "val": [[2]], "test": [[1]]}}
+    known = _known(db(tmp_path / "mp20.db", splits), None)
+    assert [a.get_chemical_symbols() for a in known] == [["Li"], ["K"]]
+    np.savez(tmp_path / "split.npz", train_idx=[0], val_idx=[2], test_idx=[1])
+    known = _known(db(tmp_path / "plain.db", {}), str(tmp_path / "split.npz"))
+    assert [a.get_chemical_symbols() for a in known] == [["Li"], ["K"]]
+    with pytest.warns(UserWarning, match="every crystal"):
+        assert len(_known(str(tmp_path / "plain.db"), None)) == 3
+
+
+def test_spk_evaluate_names_an_empty_db(tmp_path):
+    connect(tmp_path / "empty.db").count()  # an ASE db without rows
+    result = spk("evaluate", "dbs=empty.db", cwd=tmp_path, check=False)
+    assert result.returncode != 0
+    assert "empty.db holds no structures" in result.stderr
+
+
 def test_spk_evaluate_matches_predicted_crystals_with_their_truth(tmp_path):
     pytest.importorskip("pymatgen")
     pytest.importorskip("smact")
