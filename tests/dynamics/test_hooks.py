@@ -225,6 +225,44 @@ def test_scaffold_non_generative_dynamics_overwrites():
     assert torch.allclose(x[~mask], torch.full((1, 2), 0.5**4))
 
 
+@pytest.mark.parametrize(
+    "optimizer, options",
+    [("GradientDescent", {"step_size": 0.1}), ("LBFGS", {})],
+    ids=["GradientDescent", "LBFGS"],
+)
+def test_freeze_scaffold_costs_one_model_call_per_step(optimizer, options):
+    # the hook's before_step keeps the batch its after_step froze, so the
+    # calculator's cache holds for the step after the convergence test
+    import schnetpack.dynamics as dynamics
+
+    calls = []
+
+    def model(batch):
+        calls.append(1)
+        x = batch[properties.R]
+        return {"energy": 0.5 * x.pow(2).sum().view(1), "forces": -x}
+
+    mask = torch.tensor([True, False, False])
+    reference = torch.tensor([[1.0, 2.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    batch = scaffold_batch(mask, reference)
+    batch.update(
+        {
+            properties.R: torch.ones(3, 3),
+            properties.idx_m: torch.zeros(3, dtype=torch.long),
+            properties.n_atoms: torch.tensor([3]),
+        }
+    )
+    run = getattr(dynamics, optimizer)(
+        dynamics.ForceCalculator(model),
+        fmax=1e-9,
+        hooks=[FreezeScaffold()],
+        **options,
+    )
+    out = run.run(batch, 10)
+    assert len(calls) <= 11
+    assert torch.equal(out[properties.R][mask], reference[mask])
+
+
 def test_sample_without_structures_raises():
     with pytest.raises(ValueError, match="no structures"):
         Descent(Calculator(lambda batch: {})).sample(2, 1)
