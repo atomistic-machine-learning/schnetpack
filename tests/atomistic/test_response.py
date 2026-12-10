@@ -157,3 +157,41 @@ def test_activated_stress_is_written_under_the_given_key(response_cls):
     torch.testing.assert_close(
         out["my_stress"], reference(dict(batch))[spk.properties.stress]
     )
+
+
+@pytest.mark.parametrize(
+    "cls, extra",
+    [
+        (spk.model.SchNet, {}),
+        (spk.model.PaiNN, {}),
+        (spk.model.SO3net, {"lmax": 1}),
+        (spk.model.FieldSchNet, {}),
+    ],
+)
+def test_representations_require_a_cutoff_fn(cls, extra):
+    rbf = spk.nn.GaussianRBF(n_rbf=5, cutoff=5.0)
+    with pytest.raises(TypeError, match="required positional argument: 'cutoff_fn'"):
+        cls(n_atom_basis=8, n_interactions=1, radial_basis=rbf, **extra)
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.bfloat16])
+def test_field_schnet_runs_in_the_dtype_of_its_weights(dtype):
+    from schnetpack.interfaces import AtomsConverter
+    from schnetpack.transform import MatScipyNeighborList
+
+    response = [spk.properties.forces, spk.properties.dipole_moment]
+    net = spk.model.FieldSchNet(
+        n_atom_basis=8,
+        n_interactions=1,
+        radial_basis=spk.nn.GaussianRBF(n_rbf=5, cutoff=5.0),
+        cutoff_fn=spk.nn.CosineCutoff(5.0),
+        response_properties=response,
+    ).to(dtype)
+    batch = AtomsConverter(MatScipyNeighborList(cutoff=5.0))(molecule("H2O"))
+    batch = {k: v.to(dtype) if v.is_floating_point() else v for k, v in batch.items()}
+    for module in (
+        spk.model.PairwiseDistances(),
+        spk.model.StaticExternalFields(response_properties=response),
+    ):
+        batch = module(batch)
+    assert net(batch)["scalar_representation"].dtype == dtype

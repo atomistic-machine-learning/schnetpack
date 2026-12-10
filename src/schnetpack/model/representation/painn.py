@@ -144,7 +144,7 @@ class PaiNN(nn.Module):
         n_atom_basis: int,
         n_interactions: int,
         radial_basis: nn.Module,
-        cutoff_fn: Callable | None = None,
+        cutoff_fn: Callable,
         activation: Callable | None = F.silu,
         shared_interactions: bool = False,
         shared_filters: bool = False,

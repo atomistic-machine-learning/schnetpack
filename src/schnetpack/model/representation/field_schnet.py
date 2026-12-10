@@ -271,9 +271,9 @@ class FieldSchNet(nn.Module):
         n_atom_basis: int,
         n_interactions: int,
         radial_basis: nn.Module,
+        cutoff_fn: Callable,
         external_fields: list[str] | None = None,
         response_properties: list[str] | None = None,
-        cutoff_fn: Callable | None = None,
         activation: Callable | None = shifted_softplus,
         n_filters: int | None = None,
         shared_interactions: bool = False,
@@ -286,11 +286,11 @@ class FieldSchNet(nn.Module):
                 This determines the size of each embedding vector; i.e. embeddings_dim.
             n_interactions: number of interaction blocks.
             radial_basis: layer for expanding interatomic distances in a basis set
+            cutoff_fn: cutoff function
             external_fields (list(str)): List of required external fields. Either this or the requested response
                                          properties needs to be specified.
             response_properties (list(str)): List of requested response properties. If this is not None, it is used to
                                              determine the required external fields.
-            cutoff_fn: cutoff function
             activation (callable): activation function for nonlinearities.
             n_filters: number of filters used in continuous-filter convolution
             shared_interactions: if True, share the weights across

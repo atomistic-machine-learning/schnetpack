@@ -29,7 +29,7 @@ class SO3net(nn.Module):
         n_interactions: int,
         lmax: int,
         radial_basis: nn.Module,
-        cutoff_fn: Callable | None = None,
+        cutoff_fn: Callable,
         shared_interactions: bool = False,
         return_vector_representation: bool = False,
         nuclear_embedding: nn.Module | None = None,
