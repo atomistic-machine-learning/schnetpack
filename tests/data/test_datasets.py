@@ -4,10 +4,11 @@ import os
 
 import numpy as np
 import pytest
+from ase import Atoms
 from ase.db import connect
 from ase.units import GPa
 
-from schnetpack.data import GroupSplit, SubsamplePartitions
+from schnetpack.data import ASEAtomsData, GroupSplit, SubsamplePartitions
 from schnetpack.data.splitting import random_split
 from schnetpack.datasets import MD17, MP20, QM7X, QM9, MPTraj, rMD17
 from schnetpack.datasets.mptraj import iter_json_object
@@ -434,3 +435,21 @@ def test_qm7x_interrupted_extraction_leaves_no_partial_file(tmp_path, monkeypatc
 
     qm7x_module.extract_xz(str(source), str(target))
     assert target.read_bytes() == content
+
+
+def test_subsample_partitions_on_a_view_returns_positions_in_the_view(tmp_path):
+    """The partitions hold db rows; on a view the split gives positions in the
+    view, as the data module reads them."""
+    path = str(tmp_path / "rows.db")
+    db = ASEAtomsData.create(path, distance_unit="Ang", property_unit_dict={})
+    db.add_systems([{}] * 12, [Atoms("H")] * 12)
+    db.update_metadata(
+        splits={"train": [[0, 1, 2, 3, 4, 5]], "val": [[6, 7]], "test": [[8, 9]]}
+    )
+    view = ASEAtomsData(path, subset_idx=list(range(1, 12)))
+    parts = SubsamplePartitions(["train", "val", "test"]).split(view, None, None, None)
+    assert [sorted(view.subset_idx[i] for i in p) for p in parts] == [
+        [1, 2, 3, 4, 5],
+        [6, 7],
+        [8, 9],
+    ]

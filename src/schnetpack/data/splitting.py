@@ -197,10 +197,17 @@ class SubsamplePartitions(SplittingStrategy):
             split_partition_idx[src].append(i)
 
         partitions = dataset.metadata[self.partition_key]
+        # the partitions hold db rows; a view (subset_idx) is split into its
+        # positions, keeping the members inside it
+        pos = None
+        if dataset.subset_idx is not None:
+            pos = {int(row): i for i, row in enumerate(dataset.subset_idx)}
 
         split_indices = [None] * len(split_sizes)
         for src in self._unique_sources:
             partition = partitions[src][self.split_id]
+            if pos is not None:
+                partition = [pos[row] for row in partition if row in pos]
             partition_split_indices = random_split(
                 len(partition), *split_partition_sizes[src]
             )
