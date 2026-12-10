@@ -323,7 +323,9 @@ class SpkCalculator(Calculator):
             force_key: name of forces in model (default="forces")
             stress_key: name of stress tensor in model. Will not be computed if set to None (default=None)
             energy_unit: energy units used by model (default="kcal/mol")
-            position_unit: position units used by model (default="Angstrom")
+            position_unit: position units used by model (default="Angstrom"); the
+                positions and the cell are converted to it before the neighbor
+                list, whose cutoff is in this unit too
             device: device used for calculations (default="cpu")
             dtype: select model precision (default=float32)
             converter: converter used to set up input batches
@@ -404,6 +406,15 @@ class SpkCalculator(Calculator):
 
         return model
 
+    def _model_inputs(self, atoms: Atoms) -> dict[str, torch.Tensor]:
+        """The converter's batch of ``atoms`` with the positions and the cell in
+        the model's length unit, scaled before the converter's neighbor list runs."""
+        if self.position_conversion != 1.0:
+            atoms = atoms.copy()
+            atoms.set_positions(atoms.get_positions() / self.position_conversion)
+            atoms.set_cell(atoms.cell.array / self.position_conversion)
+        return self.converter(atoms)
+
     def calculate(
         self,
         atoms: Atoms | None = None,
@@ -434,7 +445,7 @@ class SpkCalculator(Calculator):
 
         # prepare calculation
         Calculator.calculate(self, atoms)
-        model_inputs = self.converter(atoms)
+        model_inputs = self._model_inputs(atoms)
 
         # calculate properties
         model_results = (self.compiled_model or self.model)(model_inputs)
@@ -510,7 +521,9 @@ class SpkEnsembleCalculator(SpkCalculator):
             force_key: name of forces in model (default="forces")
             stress_key: name of stress tensor in model. Will not be computed if set to None (default=None)
             energy_unit: energy units used by model (default="kcal/mol")
-            position_unit: position units used by model (default="Angstrom")
+            position_unit: position units used by model (default="Angstrom"); the
+                positions and the cell are converted to it before the neighbor
+                list, whose cutoff is in this unit too
             device: device used for calculations (default="cpu")
             dtype: select model input precision (default=float32)
             converter: converter used to set up input batches
@@ -602,7 +615,7 @@ class SpkEnsembleCalculator(SpkCalculator):
 
         # prepare calculation
         Calculator.calculate(self, atoms)
-        model_inputs = self.converter(atoms)
+        model_inputs = self._model_inputs(atoms)
 
         try:
             stacked = self.model(model_inputs)
