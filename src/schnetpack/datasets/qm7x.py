@@ -337,12 +337,5 @@ class QM7X(DownloadableASEAtomsData):
                 for key, ids in groups_ids.items():
                     groups_ids[key] = md["groups_ids"][key] + ids
 
-                # add the ids as in the database of the new added systems
-                last_id = md["groups_ids"]["id"][-1]
-                sys_ids = list(range(last_id + 1, last_id + len(atoms_list) + 1))
-                groups_ids["id"] = md["groups_ids"]["id"] + sys_ids
-            else:
-                groups_ids["id"] = list(range(1, len(atoms_list) + 1))
-
             self.update_metadata(groups_ids=groups_ids)
             logging.info("Done.")

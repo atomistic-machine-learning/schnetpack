@@ -99,9 +99,6 @@ class SplittingStrategy:
     Base class to implement various data splitting methods.
     """
 
-    def __init__(self):
-        pass
-
     def split(self, dataset, *split_sizes) -> list[list[int]]:
         """
         Args:
@@ -166,9 +163,7 @@ class SubsamplePartitions(SplittingStrategy):
         self.partition_key = partition_key
         self.split_id = split_id
 
-        self._unique_sources, self._splits_indices = np.unique(
-            self.split_partition_sources, return_inverse=True
-        )
+        self._unique_sources = np.unique(self.split_partition_sources)
         self.base_splitting = base_splitting or RandomSplit()
 
     def split(self, dataset, *split_sizes):
@@ -237,17 +232,14 @@ class GroupSplit(SplittingStrategy):
         self,
         splitting_key: str,
         meta_key: str = "groups_ids",
-        dataset_ids_key: str | None = None,
     ):
         """
         Args:
             splitting_key: the id's key which will be used for the group splitting.
             meta_key: key in the metadata under which the groups ids and other ids are saved.
-            dataset_ids_key: key in the metadata under which the ASE database ids are saved.
         """
         self.splitting_key = splitting_key
         self.meta_key = meta_key
-        self.dataset_ids_key = dataset_ids_key
 
     def split(self, dataset, *split_sizes) -> list[list[int]]:
         md = dataset.metadata
