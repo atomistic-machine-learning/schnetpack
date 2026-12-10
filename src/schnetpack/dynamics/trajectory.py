@@ -220,6 +220,10 @@ class TrajectoryWriter(Hook):
                     "cannot be continued with this run"
                 )
         else:
+            # as Checkpoint does: a run folder named in the path may not exist yet
+            directory = os.path.dirname(self.path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
             self.file = h5py.File(self.path, "w", libver="latest")
             molecules = self._dataset("molecules", (n, width))
             pbc = batch[properties.pbc].view(-1, 3)[:n_molecules]

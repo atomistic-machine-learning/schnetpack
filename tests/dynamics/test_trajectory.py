@@ -114,7 +114,7 @@ def test_a_continued_run_appends_and_a_new_one_refuses(tmp_path):
 
 
 def test_an_optimizer_trajectory(tmp_path):
-    path = tmp_path / "relax.h5"
+    path = tmp_path / "relax" / "traj.h5"  # the folder is created
     case, frames = load("methanol_nve")
     batch = start_batch(case, frames)
     batch.pop(properties.momenta)
