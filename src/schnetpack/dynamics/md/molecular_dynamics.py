@@ -244,12 +244,14 @@ class MolecularDynamics(Dynamics):
         batch = self._hold(self.evaluate(batch))
 
         self.start_run(batch)
-        for i in trange(n_steps) if self.progress else range(n_steps):
-            batch = self.before_step(batch, i, n_steps)
-            batch = self.step(batch)
-            batch = self.after_step(batch, i + 1, n_steps)
-        batch = {**batch, self.rng_key: self.generator.get_state()}
-        self.end_run(batch)
+        try:
+            for i in trange(n_steps) if self.progress else range(n_steps):
+                batch = self.before_step(batch, i, n_steps)
+                batch = self.step(batch)
+                batch = self.after_step(batch, i + 1, n_steps)
+            batch = {**batch, self.rng_key: self.generator.get_state()}
+        finally:
+            self.end_run(batch)
         return batch
 
     def _check_beads(self, batch: Mapping[str, Any]) -> None:

@@ -232,31 +232,35 @@ class Optimizer(Dynamics):
         state = self.init_state(batch, idx_m)
 
         self.start_run(batch)
-        for i in range(n_steps):
-            converged = self._converged(batch, cell_rows, idx_m)
-            if converged is not None and bool(converged.all()):
-                break
+        try:
+            for i in range(n_steps):
+                converged = self._converged(batch, cell_rows, idx_m)
+                if converged is not None and bool(converged.all()):
+                    break
 
-            batch = self.before_step(batch, i, n_steps)
-            x, forces = self._rows(batch, cell_rows)
-            x_new, state = self.step(batch, x, forces, state)
-            moves = self._moves(batch, converged, idx_m, len(x))
-            if moves is not None:
-                x_new = torch.where(moves.unsqueeze(-1), x_new, x)
-            if cell_rows is None:
-                batch = {**batch, self.key: x_new}
-            else:
-                positions, cell = unpack(x_new, cell0, batch[properties.idx_m], n_atoms)
-                cell_rows = x_new[len(positions) :]
-                batch = {
-                    **batch,
-                    properties.R: positions.to(batch[properties.R].dtype),
-                    properties.cell: cell.to(batch[properties.cell].dtype).view_as(
-                        batch[properties.cell]
-                    ),
-                }
-            batch = self.after_step(batch, i + 1, n_steps)
-        self.end_run(batch)
+                batch = self.before_step(batch, i, n_steps)
+                x, forces = self._rows(batch, cell_rows)
+                x_new, state = self.step(batch, x, forces, state)
+                moves = self._moves(batch, converged, idx_m, len(x))
+                if moves is not None:
+                    x_new = torch.where(moves.unsqueeze(-1), x_new, x)
+                if cell_rows is None:
+                    batch = {**batch, self.key: x_new}
+                else:
+                    positions, cell = unpack(
+                        x_new, cell0, batch[properties.idx_m], n_atoms
+                    )
+                    cell_rows = x_new[len(positions) :]
+                    batch = {
+                        **batch,
+                        properties.R: positions.to(batch[properties.R].dtype),
+                        properties.cell: cell.to(batch[properties.cell].dtype).view_as(
+                            batch[properties.cell]
+                        ),
+                    }
+                batch = self.after_step(batch, i + 1, n_steps)
+        finally:
+            self.end_run(batch)
         return batch
 
     def init_state(self, batch: Mapping[str, Any], idx_m: torch.Tensor | None) -> Any:

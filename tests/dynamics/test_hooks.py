@@ -10,6 +10,7 @@ from schnetpack.dynamics import (
     FreezeScaffold,
     GradientDescent,
     Hook,
+    MolecularDynamics,
     UniformGrid,
 )
 from schnetpack.generative import VE, VP, GaussianInterpolant
@@ -141,6 +142,51 @@ def test_optimizer_hooks_end_also_after_an_early_stop():
         ("end", optimizer),
     ]
     assert torch.equal(bracket.log[-1][2], out[properties.R])
+
+
+class FailsAtStep(Hook):
+    """Raises ``error`` in after_step at ``step``."""
+
+    def __init__(self, step, error=RuntimeError):
+        self.step, self.error = step, error
+
+    def after_step(self, batch, step, n_steps):
+        if step == self.step:
+            raise self.error(f"step {step}")
+        return batch
+
+
+def zero_energy_model(batch):
+    """F = -x, energy zero."""
+    return {"energy": torch.zeros(1), "forces": -batch[properties.R]}
+
+
+@pytest.mark.parametrize("driver", ["molecular_dynamics", "optimizer", "sampler"])
+def test_hooks_end_also_after_an_exception(driver):
+    bracket = Bracket()
+    hooks = [bracket, FailsAtStep(2)]
+    batch = {**toy_batch((3, 3)), properties.R: torch.ones(3, 3)}
+    if driver == "molecular_dynamics":
+        batch[properties.Z] = torch.ones(3, dtype=torch.long)
+        dynamics = MolecularDynamics(zero_energy_model, 0.5, hooks=hooks)
+    elif driver == "optimizer":
+        dynamics = GradientDescent(
+            ForceCalculator(zero_energy_model), step_size=0.1, hooks=hooks
+        )
+    else:
+        vp = GaussianInterpolant(VP())
+        dynamics = sde_sampler(batch_model(lambda x, t: -x), vp, hooks=hooks)
+        batch = vp.prior(toy_batch((3, 1)))
+
+    with pytest.raises(RuntimeError, match="step 2"):
+        dynamics.run(batch, 5)
+
+    assert [entry[:2] for entry in bracket.log] == [
+        ("start", dynamics),
+        ("after", 1),
+        ("after", 2),
+        ("end", dynamics),
+    ]
 
 
 # --- scaffold ------------------------------------------------------------- #

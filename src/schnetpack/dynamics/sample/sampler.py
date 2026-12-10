@@ -918,13 +918,15 @@ class Sampler(Dynamics):
 
         batch = self._with_times(batch, at(0))
         self.start_run(batch)
-        for i in range(n_steps):
-            batch = self.before_step(batch, i, n_steps)
-            batch = self.step(batch, at(i), at(i + 1))
-            batch = self._with_times(batch, at(i + 1))
-            batch = self.correct(batch, at(i + 1), correctors[i + 1])
-            batch = self.after_step(batch, i + 1, n_steps)
-        self.end_run(batch)
+        try:
+            for i in range(n_steps):
+                batch = self.before_step(batch, i, n_steps)
+                batch = self.step(batch, at(i), at(i + 1))
+                batch = self._with_times(batch, at(i + 1))
+                batch = self.correct(batch, at(i + 1), correctors[i + 1])
+                batch = self.after_step(batch, i + 1, n_steps)
+        finally:
+            self.end_run(batch)
         return batch
 
     def step(

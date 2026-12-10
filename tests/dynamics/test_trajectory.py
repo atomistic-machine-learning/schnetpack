@@ -15,6 +15,7 @@ from schnetpack import properties
 from schnetpack.dynamics import (
     GradientDescent,
     HDF5Loader,
+    Hook,
     LangevinThermostat,
     MolecularDynamics,
     TrajectoryWriter,
@@ -111,6 +112,35 @@ def test_a_continued_run_appends_and_a_new_one_refuses(tmp_path):
     np.testing.assert_allclose(data.get_positions(), positions)
     with pytest.raises(FileExistsError):
         run("methanol", path, 10)
+
+
+class Interrupt(Hook):
+    """A KeyboardInterrupt after ``step``."""
+
+    def __init__(self, step):
+        self.step = step
+
+    def after_step(self, batch, step, n_steps):
+        if step == self.step:
+            raise KeyboardInterrupt
+        return batch
+
+
+def test_an_interrupted_run_writes_its_buffer(tmp_path):
+    path = tmp_path / "md.h5"
+    case, frames = load("methanol_nve")
+    writer = TrajectoryWriter(str(path), every_n_steps=1, buffer_size=10)
+    md = MolecularDynamics(
+        calculator("methanol"),
+        case["integrator"]["time_step"],
+        hooks=[writer, Interrupt(15)],
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        md.run(start_batch(case, frames), 20)
+
+    assert writer.file is None
+    assert HDF5Loader(str(path), load_properties=False).entries == 15
 
 
 def test_an_optimizer_trajectory(tmp_path):
