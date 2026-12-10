@@ -289,9 +289,18 @@ def test_cache_statistics_match_the_db_pass(dataset, molecules_db, divide_by_ato
         )["energy"]
         torch.testing.assert_close(mean, expected[0].double())
         torch.testing.assert_close(std, expected[1].double())
+    # a dataset's atom references are float32: subtracted in float64 all the same
+    ref32 = (1000 * atomref).float()
+    float32, float64 = (
+        calculate_stats(
+            dataset, {"energy": divide_by_atoms}, {"energy": r}, indices=idx
+        )
+        for r in (ref32, ref32.double())
+    )
+    assert float32["energy"] == float64["energy"]
     got = fit_atomrefs(*flat(cache, "energy", idx), is_extensive=not divide_by_atoms)
     expected = estimate_atomrefs(dataset, {"energy": not divide_by_atoms}, indices=idx)
-    torch.testing.assert_close(got, expected["energy"])
+    torch.testing.assert_close(got, expected["energy"], rtol=0.0, atol=1e-8)
 
 
 def test_array_stats_equal_the_db_provider(dataset, molecules_db):

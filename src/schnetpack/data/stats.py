@@ -86,11 +86,11 @@ def calculate_stats(
     for props in tqdm(dataloader, "calculating statistics"):
         sample_values = []
         for p in property_names:
-            val = props[p][None, :]
+            val = props[p][None, :].double()
 
             if atomref and p in atomref:
-                ar = atomref[p]
-                ar = ar[props[properties.Z]]
+                # in float64: a dataset's atom references are float32
+                ar = atomref[p].double()[props[properties.Z]]
                 idx_m = props[properties.idx_m]
                 tmp = torch.zeros((idx_m[-1] + 1,), dtype=ar.dtype, device=ar.device)
                 v0 = tmp.index_add(0, idx_m, ar)
