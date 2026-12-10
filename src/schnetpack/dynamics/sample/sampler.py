@@ -376,8 +376,9 @@ class AncestralUpdate(Update):
 
     On a :class:`~schnetpack.generative.noising.CategoricalNoising`, the D3PM
     categorical posterior q(z_s | z_t) marginalized over the predicted denoiser
-    p(z0 | z_t): every atom may change type at every step. The ``excluded``
-    classes do not apply.
+    p(z0 | z_t): every atom may change type at every step. The step that
+    reaches the schedule's t_min draws every type from the field. The
+    ``excluded`` classes do not apply.
 
     Guidance is added to the field: x0_hat, or p(z0 | z_t) of a discrete
     variable.
@@ -526,6 +527,9 @@ class AncestralUpdate(Update):
         # no clean type lies outside the base's support (MASK for a uniform
         # base); a type drawn there would be absorbing, <A, pi> = 0
         probs = probs * (pi > 0)
+        if reaches(s, schedule.t_min):
+            # a grid ends at t_min, where a < 1: draw the clean types
+            return torch.multinomial(probs, 1).squeeze(-1).to(z.dtype)
         a_t, a_s = schedule.a(t).to(probs), schedule.a(s).to(probs)
         a = a_t / a_s
         rows = torch.arange(z.shape[0], device=z.device)

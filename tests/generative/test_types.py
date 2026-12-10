@@ -370,3 +370,15 @@ def test_categorical_sampling_never_draws_a_class_outside_the_base(seed):
     torch.manual_seed(seed)
     z = sample_categorical(categorical_types(1.0 / T), torch.zeros(60, N_CLASSES), 20)
     assert (z != MASK).all()
+
+
+def test_a_categorical_chain_ends_at_the_denoisers_types():
+    # A perfect denoiser over a grid that ends at t_min = 1e-2: the chain
+    # ended at z_{t_min}, which still carries the corruption of that level
+    # (about 0.9 % of the types wrong). The last step now draws z0.
+    torch.manual_seed(0)
+    z0 = torch.randint(1, N_CLASSES, (2000,))
+    logits = torch.full((2000, N_CLASSES), -20.0)
+    logits[torch.arange(2000), z0] = 20.0
+    z = sample_categorical(categorical_types(1e-2), logits, 20)
+    assert torch.equal(z, z0)
