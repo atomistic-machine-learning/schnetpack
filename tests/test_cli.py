@@ -200,6 +200,34 @@ def test_spk_train_keeps_the_random_seed_on_resume(tmp_path):
         assert "hyper_parameters" not in torch.load(checkpoint, weights_only=True)
 
 
+def test_spk_train_reads_relative_paths_from_the_start_folder(tmp_path):
+    os.makedirs(tmp_path / "data")
+    shutil.copy(TEST_QM9, tmp_path / "data" / "qm9.db")
+    relative = ("run.path=runs", "run.data_dir=data", "+data.dataset.download=false")
+    common = (*QM9, "trainer.max_epochs=1", "trainer.accelerator=cpu")
+    spk("train", *common, *relative, "run.id=run", "print_config=False", cwd=tmp_path)
+
+    run = tmp_path / "runs" / "run"
+    assert (run / "split.npz").exists()
+    assert not (run / "runs").exists() and not (run / "data").exists()
+    config = yaml.safe_load((run / "config.yaml").read_text())
+    assert config["run"]["data_dir"] == str(tmp_path / "data")
+
+    # from another folder, without data_dir=: the run's data and split
+    os.makedirs(tmp_path / "elsewhere")
+    result = spk("test", f"run_dir={run}", "device=cpu", cwd=tmp_path / "elsewhere")
+    assert "Writing new split" not in result.stdout + result.stderr
+    assert os.listdir(tmp_path / "elsewhere") == []
+
+    # a split file in the data folder, as the benchmark configs give it
+    shutil.copy(run / "split.npz", tmp_path / "data" / "split.npz")
+    split = "data.split_file=${run.data_dir}/split.npz"
+    spk("train", *common, *relative, "run.id=bench", split, cwd=tmp_path)
+    bench = tmp_path / "runs" / "bench"
+    assert not (bench / "data").exists()
+    assert json.loads((bench / "test_metrics.json").read_text())["n_test"] == 5
+
+
 def test_spk_test_refuses_a_run_without_its_split_file(qm9_run, tmp_path):
     copy = tmp_path / "run"
     shutil.copytree(qm9_run, copy)
