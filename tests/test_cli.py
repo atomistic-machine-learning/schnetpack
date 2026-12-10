@@ -525,6 +525,27 @@ def test_spk_md_runs_ring_polymers_and_constant_pressure(argon, overrides):
     assert bool((state[properties.cell] != cell).any()) == npt
 
 
+def test_rpmd_config_sets_the_springs_at_the_thermostat_temperature():
+    def integrator(*overrides):
+        """The rpmd integrator of spk md's config, on a model without forces."""
+        with initialize_config_dir(os.path.join(CONFIG_DIR, "md"), version_base="1.2"):
+            config = compose("md", overrides=[*RPMD, *overrides])
+        build = hydra.utils.instantiate(
+            config.dynamics.integrator, _partial_=True, _convert_="all"
+        )
+        return build(lambda inputs: {})
+
+    pile = (
+        "+dynamics/thermostat=pile_local",
+        "dynamics.thermostat.temperature_bath=500",
+    )
+    assert integrator(*pile).bead_temperature == 500
+    given = integrator("dynamics.integrator.bead_temperature=400")
+    assert given.bead_temperature == 400
+    with pytest.raises(ValueError, match="bead_temperature"):
+        integrator()
+
+
 def test_spk_md_restarts_where_the_run_stopped(argon):
     thermostat = "+dynamics/thermostat=langevin"
     once = md_run(argon, "once", *LJ, thermostat, "dynamics.n_steps=6")
