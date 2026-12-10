@@ -132,6 +132,11 @@ class LBFGS(Optimizer):
         self.device = torch.device(device)
 
     def init_state(self, batch, idx_m) -> LBFGSState:
+        if idx_m is None:
+            raise ValueError(
+                "LBFGS keeps a history per structure and needs the batch layout "
+                "(idx_m, n_atoms)"
+            )
         # the layout is fixed for a run: read it once, not on every step
         return LBFGSState(
             n_structures=batch[properties.n_atoms].shape[0],

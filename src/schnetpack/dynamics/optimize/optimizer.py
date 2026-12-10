@@ -215,6 +215,11 @@ class Optimizer(Dynamics):
         batch = self.calculator.prepare(batch)
         # a batch without a layout runs as long as nothing asks for one
         idx_m = batch.get(properties.idx_m)
+        if idx_m is None and (self.fmax is not None or self.relax_cell):
+            raise ValueError(
+                f"{type(self).__name__} with fmax or relax_cell treats each "
+                "structure on its own and needs the batch layout (idx_m, n_atoms)"
+            )
         cell0 = cell_rows = None
         if self.relax_cell:
             n_atoms = batch[properties.n_atoms]

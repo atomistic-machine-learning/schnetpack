@@ -3,6 +3,7 @@ import torch
 
 from schnetpack import properties
 from schnetpack.dynamics import (
+    LBFGS,
     DatasetStructures,
     DirectDenoising,
     FieldCalculator,
@@ -158,3 +159,17 @@ def test_direct_denoising_trained_gpff_assembly():
 
     assert torch.isfinite(samples).all()
     assert samples.mean().item() == pytest.approx(mu, abs=0.2)
+
+
+def test_a_batch_without_a_layout_is_refused_where_one_is_needed():
+    # fmax and L-BFGS treat each structure on its own: a clear error instead of
+    # a TypeError from deep inside
+    def model(batch):
+        return {"prediction": -batch[properties.R]}
+
+    batch = {properties.R: torch.randn(3, 3), properties.n_atoms: torch.tensor([3])}
+    DirectDenoising(model).run(dict(batch), 2)  # without fmax it runs
+    with pytest.raises(ValueError, match="layout"):
+        DirectDenoising(model, fmax=1e-3).run(dict(batch), 2)
+    with pytest.raises(ValueError, match="layout"):
+        LBFGS(ForceCalculator(model, kind="pseudo")).run(dict(batch), 2)
