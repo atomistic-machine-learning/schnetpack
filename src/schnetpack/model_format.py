@@ -59,7 +59,9 @@ def _format_1_to_2(hyperparameters: dict, state: dict) -> tuple[dict, dict]:
 
 #: format n -> n + 1: a function that edits the hyperparameters and the weights of a
 #: file of format n before the model is built (a class or argument renamed, weights
-#: renamed or reshaped), or refuses a file it cannot carry over.
+#: renamed or reshaped), or refuses a file it cannot carry over. The weights are {}
+#: when only the hyperparameters are read (load_hyperparameters, spk sample): edit
+#: the weights only when they are given, and the hyperparameters without them.
 MIGRATIONS: dict[int, Callable[[dict, dict], tuple[dict, dict]]] = {1: _format_1_to_2}
 
 #: the registered classes, by the module and name they are defined under
