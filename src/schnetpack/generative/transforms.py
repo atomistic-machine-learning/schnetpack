@@ -93,7 +93,10 @@ class Diffuse(Transform):
                 pair it with
                 :class:`~schnetpack.dynamics.hooks.FreezeScaffold` at sampling.
                 Use an :class:`~schnetpack.generative.couplings.IdentityCoupling`
-                with it, so a re-pairing does not move context atoms.
+                with it: a re-pairing leaves the context atoms in place but
+                pairs the generated atoms with the prior draws nearest to
+                them, which moves their x1 away from the prior the sampler
+                starts from.
         """
         super().__init__()
         self.variables = list(variables)
