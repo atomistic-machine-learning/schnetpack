@@ -304,6 +304,19 @@ def test_spk_test_refuses_a_run_without_its_split_file(qm9_run, tmp_path):
     assert (copy / "test_metrics.json").read_bytes() == before
 
 
+@pytest.mark.slow
+def test_spk_train_starts_every_ddp_rank(tmp_path):
+    """Lightning starts rank 1 itself (about a minute on two CPU ranks)."""
+    run = train(tmp_path, *QM9, "trainer=ddp_debug", "trainer.max_epochs=1", "seed=0")
+
+    assert (run / "train_ddp_process_1.log").exists()
+    assert (run / "best_model" / "model.safetensors").exists()
+    assert json.loads((run / "test_metrics.json").read_text())["n_test"] == 5
+    logs = "".join(p.read_text() for p in run.glob("*.log"))
+    assert logs.count("Best model stored") == 1
+    assert logs.count("Test metrics stored") == 1
+
+
 def test_spk_test_writes_the_test_metrics_spk_train_wrote(qm9_run, tmp_path):
     trained = json.loads((qm9_run / "test_metrics.json").read_text())
     # the data moved since training

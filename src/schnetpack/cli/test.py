@@ -42,3 +42,7 @@ def main(config: DictConfig):
         run.trainer, logger=False, callbacks=[], _convert_="partial"
     )
     test_checkpoint(trainer, datamodule, _task(run), best[0])
+
+
+if __name__ == "__main__":  # the other DDP ranks, see schnetpack.cli.main
+    main()

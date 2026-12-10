@@ -255,3 +255,7 @@ def test_checkpoint(
             json.dump(result, f, indent=2)
         log.info(f"Test metrics stored at {os.path.abspath(path)}")
     return task
+
+
+if __name__ == "__main__":  # the other DDP ranks, see schnetpack.cli.main
+    main()
