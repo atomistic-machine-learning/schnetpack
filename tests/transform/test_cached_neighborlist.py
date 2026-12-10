@@ -19,10 +19,10 @@ class CountingNeighborList(ASENeighborList):
 
 
 @pytest.fixture
-def cached_nbl(tmp_path, cutoff):
+def cached_nbl(tmp_path):
     return CachedNeighborList(
         cache_path=str(tmp_path / "cache"),
-        neighbor_list=CountingNeighborList(cutoff),
+        neighbor_list=CountingNeighborList(5.0),
     )
 
 
@@ -64,12 +64,12 @@ def test_corrupt_cache_is_rebuilt(cached_nbl, inputs, caplog):
     assert_same_neighbors(torch.load(cache_file, weights_only=True), reference)
 
 
-def test_the_list_transforms_run_on_every_read(tmp_path, cutoff, inputs):
+def test_the_list_transforms_run_on_every_read(tmp_path, inputs):
     from schnetpack.transform import CollectAtomTriples
 
     cached = CachedNeighborList(
         cache_path=str(tmp_path / "cache"),
-        neighbor_list=ASENeighborList(cutoff),
+        neighbor_list=ASENeighborList(5.0),
         nbh_transforms=[CollectAtomTriples()],
     )
     built, read = cached(dict(inputs)), cached(dict(inputs))

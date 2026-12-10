@@ -4,10 +4,36 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 import torch
+from ase import Atoms
 from ase.db import connect
 
 import schnetpack.properties as structure
 from schnetpack.data import ASEAtomsData, calculate_stats
+
+UNITS = dict(property1="ev", derivative1="ev/Ang", contributions1="ev", property2="D")
+
+
+@pytest.fixture(scope="module")
+def example_data():
+    """20 random (ase.Atoms, properties) pairs of 2 to 9 atoms."""
+    rng = np.random.default_rng(0)
+    data = []
+    for _ in range(20):
+        n = rng.integers(2, 10)
+        atoms = Atoms(
+            numbers=rng.integers(1, 100, n),
+            positions=rng.normal(size=(n, 3)),
+            cell=rng.normal(size=(3, 3)),
+            pbc=rng.integers(0, 2, 3) > 0,
+        )
+        props = dict(
+            property1=rng.random(1),
+            derivative1=rng.random((n, 3)),
+            contributions1=rng.random((n, 1)),
+            property2=rng.random(1),
+        )
+        data.append((atoms, props))
+    return data
 
 
 @pytest.fixture
@@ -16,10 +42,10 @@ def asedbpath(tmpdir):
 
 
 @pytest.fixture(scope="function")
-def asedb(asedbpath, example_data, property_units):
+def asedb(asedbpath, example_data):
     with connect(asedbpath, use_lock_file=False) as conn:
         conn.metadata = {
-            "_property_unit_dict": property_units,
+            "_property_unit_dict": UNITS,
             "_distance_unit": "Ang",
             "atomrefs": {},
         }

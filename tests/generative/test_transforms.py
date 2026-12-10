@@ -62,11 +62,6 @@ def cell_like(view="y"):
     )
 
 
-@pytest.fixture
-def vp():
-    return GaussianInterpolant(VP())
-
-
 # --- what it writes ------------------------------------------------------- #
 
 

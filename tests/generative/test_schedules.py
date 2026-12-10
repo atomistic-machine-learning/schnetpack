@@ -61,11 +61,6 @@ def process(schedule):
 
 
 @pytest.fixture
-def vp():
-    return GaussianInterpolant(VP())
-
-
-@pytest.fixture
 def ve():
     return GaussianInterpolant(VE(2e-4, 1.0))
 

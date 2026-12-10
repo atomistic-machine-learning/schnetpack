@@ -46,17 +46,13 @@ from schnetpack.utils.cell import (
     to_frac,
     wrap,
 )
+from tests.transform.test_cell import skewed_si
+from tests.utils.test_cell import random_cells
 
 T = 1000
 
 # MP-20 statistics of GEODE (Lou et al. 2026, App. D.1)
 CELL = CellParameters(length=2.94, angle=99.7, var_length=2.52, var_angle=297.0)
-
-
-def random_cells(n, seed=0):
-    generator = torch.Generator().manual_seed(seed)
-    noise = torch.randn(n, 3, 3, generator=generator, dtype=torch.float64)
-    return 4.0 * torch.eye(3, dtype=torch.float64) + noise
 
 
 def rotated(cells, seed=0):
@@ -92,14 +88,6 @@ def batch_of(cells, n_atoms, seed=0):
     frac = torch.rand(n, 3, generator=generator, dtype=torch.float64)
     batch[properties.R] = to_cart(frac, atom_cells(batch))
     return batch, frac
-
-
-def skewed_si():
-    """Diamond Si in a skewed, unreduced basis of its lattice."""
-    atoms = bulk("Si", "diamond", a=5.43)
-    atoms.set_cell([[1, 0, 0], [1, 1, 0], [-1, 1, 1]] @ atoms.cell.array)
-    atoms.wrap()
-    return atoms
 
 
 def periodic_distances(atoms_or_sample):

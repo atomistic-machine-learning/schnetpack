@@ -20,18 +20,12 @@ from schnetpack.datasets.download import md5sum
 from schnetpack.datasets.mptraj import iter_json_object
 from schnetpack.lightning import AtomsDataModule
 
-
-@pytest.fixture
-def test_qm9_path():
-    path = os.path.join(os.path.dirname(__file__), "../testdata/test_qm9.db")
-    return path
+QM9_DB = os.path.join(os.path.dirname(__file__), "../testdata/test_qm9.db")
 
 
-@pytest.mark.download
-@pytest.mark.slow
-def test_qm9(test_qm9_path, tmp_path, monkeypatch):
+def test_qm9(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    dataset = QM9(test_qm9_path, remove_uncharacterized=True)
+    dataset = QM9(QM9_DB, remove_uncharacterized=True)
     qm9 = AtomsDataModule(
         dataset,
         num_train=10,

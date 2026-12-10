@@ -13,12 +13,7 @@ from schnetpack.generative import (
     VelocityParametrization,
 )
 from schnetpack.utils.alignment import kabsch_align
-
-
-def rotation(seed):
-    g = torch.Generator().manual_seed(seed)
-    r = torch.linalg.qr(torch.randn(3, 3, generator=g, dtype=torch.float64))[0]
-    return r * torch.linalg.det(r)
+from tests.utils.test_alignment import rotation
 
 
 def cloud(n, seed):

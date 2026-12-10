@@ -204,8 +204,8 @@ def test_triples_and_neighbor_counts_of_atoms_without_neighbors():
     assert out[structure.idx_j_triples].shape == (0,)
 
 
-def test_single_atom(single_atom, neighbor_list, cutoff):
-    neighbor_list = neighbor_list(cutoff)
+def test_single_atom(single_atom, neighbor_list):
+    neighbor_list = neighbor_list(5.0)
     props_after = neighbor_list(single_atom)
     R = props_after[structure.R]
     props_after[structure.Rij] = (

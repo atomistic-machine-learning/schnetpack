@@ -108,11 +108,6 @@ def draw(dynamics, shape, n_steps):
     return dynamics.run(dynamics.prior(template), n_steps)[properties.R]
 
 
-@pytest.fixture
-def vp():
-    return GaussianInterpolant(VP())
-
-
 def analytic_score(process, mu0, s0, x1_std=1.0):
     """Exact score of p_t for Gaussian data N(mu0, s0^2) under an affine schedule."""
 
