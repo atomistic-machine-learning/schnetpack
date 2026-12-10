@@ -263,6 +263,10 @@ What else changes for an MD run:
 - Configs: a progress bar callback, and a wandb logger setup (#787).
 - How-tos for batch-wise relaxations, ensemble calculations and guidance.
   The tutorials and how-tos are now stored as jupytext `py:percent` files.
+- `experiment=forcefield`: energies and forces on a database of one's own
+  (`data=custom`).
+- `experiment=forcefield_stress`: the same with the stress of periodic structures
+  as a third target.
 - `py.typed`. SchNetPack now ships its type annotations.
 - Molecular dynamics in `schnetpack.dynamics`: `MolecularDynamics`
   (classical, ring-polymer and constant-pressure), the Berendsen, Langevin,
@@ -295,6 +299,8 @@ What else changes for an MD run:
   hold the weights and the training state, no pickled model, outputs or
   optimizer class, and load with `weights_only=True`; runs written before
   cannot be resumed or tested.
+- `spk train` resolves a relative `data.dataset.datapath` against the folder it
+  was started in.
 - `AddOffsets` and `RemoveOffsets` keep the size of the atom reference table
   they were built with (`zmax`, 100 by default): atom references from the data
   are padded with zeros, and non-zero entries beyond it raise an error.

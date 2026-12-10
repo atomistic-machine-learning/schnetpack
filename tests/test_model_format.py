@@ -38,12 +38,16 @@ FORMAT_1_OUTPUTS = os.path.join(HERE, "testdata", "model_format_1_outputs.json")
 
 
 def batch(cutoff: float = 5.0) -> dict[str, torch.Tensor]:
-    """Ethanol and water, with the time of a generative model."""
+    """Ethanol and water, with the time of a generative model. Each has a box
+    without periodic boundaries: the stress divides by its volume."""
     converter = spk.interfaces.AtomsConverter(
         neighbor_list=trn.MatScipyNeighborList(cutoff=min(cutoff, 20.0)),
         dtype=torch.float32,
     )
-    inputs = converter([molecule("CH3CH2OH"), molecule("H2O")])
+    molecules = [molecule("CH3CH2OH"), molecule("H2O")]
+    for atoms in molecules:
+        atoms.set_cell([12.0, 12.0, 12.0])
+    inputs = converter(molecules)
     inputs["t"] = torch.full((len(inputs[properties.Z]),), 0.3)
     return inputs
 
@@ -135,6 +139,11 @@ EXPERIMENTS = {
     "md17": [],
     "rmd17": [],
     "forcefield": ["data.dataset.datapath=x", "data.num_train=1", "data.num_val=1"],
+    "forcefield_stress": [
+        "data.dataset.datapath=x",
+        "data.num_train=1",
+        "data.num_val=1",
+    ],
     "response": [],  # FieldSchNet
     "distillation": [],
     # the generative benchmarks: a time-agnostic and a time-conditioned model

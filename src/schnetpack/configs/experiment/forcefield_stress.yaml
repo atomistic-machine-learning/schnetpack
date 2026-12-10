@@ -1,0 +1,90 @@
+# @package _global_
+# Energies, forces and stress on a database of periodic structures of your own:
+#   spk train experiment=forcefield_stress data.dataset.datapath=my_data.db data.num_train=0.8 data.num_val=0.1
+# It is experiment=forcefield with the stress as a third target: Strain, the first
+# input module, deforms the cell, and Forces takes the stress from the same energy.
+# The database stores the stress per structure with shape (1, 3, 3).
+# The database units are kept; set data.dataset.property_units to convert on load.
+# The stress weight is meant for eV/Ang^3; task.outputs.2.loss_weight changes it.
+
+defaults:
+  - override /model: nnp
+  - override /data: custom
+
+run:
+  experiment: forcefield_stress
+
+globals:
+  cutoff: 5.
+  lr: 1e-3
+  energy_key: energy
+  forces_key: forces
+  stress_key: stress
+
+data:
+  dataset:
+    transforms:
+      - _target_: schnetpack.transform.SubtractCenterOfMass
+      - _target_: schnetpack.transform.MatScipyNeighborList
+        cutoff: ${globals.cutoff}
+  batch_transforms:
+      - _target_: schnetpack.transform.RemoveOffsets
+        property: energy
+        remove_mean: True
+      - _target_: schnetpack.transform.CastTo32
+
+model:
+  input_modules:
+    - _target_: schnetpack.model.Strain
+    - _target_: schnetpack.model.PairwiseDistances
+  output_modules:
+    - _target_: schnetpack.model.Atomwise
+      output_key: ${globals.energy_key}
+      n_in: ${model.representation.n_atom_basis}
+      aggregation_mode: sum
+    - _target_: schnetpack.model.Forces
+      calc_stress: True
+      energy_key: ${globals.energy_key}
+      force_key: ${globals.forces_key}
+      stress_key: ${globals.stress_key}
+  postprocessors:
+    - _target_: schnetpack.transform.CastTo64
+    - _target_: schnetpack.transform.AddOffsets
+      property: energy
+      add_mean: True
+
+task:
+  outputs:
+    - _target_: schnetpack.ModelOutput
+      name: ${globals.energy_key}
+      loss_fn:
+        _target_: torch.nn.MSELoss
+      metrics:
+        mae:
+          _target_: torchmetrics.regression.MeanAbsoluteError
+        rmse:
+          _target_: torchmetrics.regression.MeanSquaredError
+          squared: False
+      loss_weight: 0.01
+    - _target_: schnetpack.ModelOutput
+      name: ${globals.forces_key}
+      loss_fn:
+        _target_: torch.nn.MSELoss
+      metrics:
+        mae:
+          _target_: torchmetrics.regression.MeanAbsoluteError
+        rmse:
+          _target_: torchmetrics.regression.MeanSquaredError
+          squared: False
+      loss_weight: 0.99
+    - _target_: schnetpack.ModelOutput
+      name: ${globals.stress_key}
+      loss_fn:
+        _target_: torch.nn.MSELoss
+      metrics:
+        mae:
+          _target_: torchmetrics.regression.MeanAbsoluteError
+        rmse:
+          _target_: torchmetrics.regression.MeanSquaredError
+          squared: False
+      loss_weight: 100.
