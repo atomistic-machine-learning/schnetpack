@@ -24,6 +24,10 @@ endif()
 
 # LAMMPS' own settings for plugins: MPI, integer sizes, the `lammps` target
 list(APPEND CMAKE_MODULE_PATH "${LAMMPS_HEADER_DIR}/../examples/plugins")
+# as LAMMPS' own plugin example: a serial build finds STUBS/mpi.h, and the
+# interface's OpenMP check finds check_include_file_cxx
+set(LAMMPS_SOURCE_DIR "${LAMMPS_HEADER_DIR}")
+include(CheckIncludeFileCXX)
 include(LAMMPSInterfaceCXX)
 
 find_package(Torch 2.14 REQUIRED)
