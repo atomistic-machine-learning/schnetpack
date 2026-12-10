@@ -72,3 +72,13 @@ def test_smear_gaussian_trainable():
     assert len(params) == 2
     assert len(params[0]) == 5
     assert len(params[1]) == 5
+
+
+def test_gaussian_rbf_follows_the_default_dtype():
+    default = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        smear = GaussianRBF(n_rbf=6, cutoff=5.0)
+    finally:
+        torch.set_default_dtype(default)
+    assert smear.widths.dtype == smear.offsets.dtype == torch.float64

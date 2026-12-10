@@ -1,10 +1,12 @@
+import pytest
 import torch
 from ase.build import molecule
 
 import schnetpack as spk
 import schnetpack.transform as trn
 from schnetpack import properties
-from schnetpack.nn import ConditionEmbedding
+from schnetpack.nn import ConditionEmbedding, NuclearEmbedding
+from schnetpack.nn.embedding import electron_config
 
 
 def layout():
@@ -89,3 +91,19 @@ def test_a_conditioned_model_is_saved_and_loaded(tmp_path):
     embedding = loaded.representation.electronic_embeddings[0]
     assert (embedding.mean, embedding.std) == (6.0, 2.0)
     torch.testing.assert_close(loaded(dict(inputs))["eps_pred"], expected)
+
+
+@pytest.mark.parametrize("max_z", [10, 101])
+def test_a_nuclear_embedding_has_max_z_rows(max_z):
+    embedding = NuclearEmbedding(max_z=max_z, num_features=8, zero_init=False)
+    assert embedding(torch.tensor([1, 6, max_z - 1])).shape == (3, 8)
+    with pytest.raises(ValueError, match="at most 101"):
+        NuclearEmbedding(max_z=102, num_features=8)
+
+
+def test_uranium_has_one_6d_and_three_5f_valence_electrons():
+    # the last two columns are the valence d and f electrons: U is [Rn] 5f3 6d1
+    # 7s2, between Pa (5f2 6d1) and Np (5f4 6d1)
+    pa, u, np_ = electron_config[91], electron_config[92], electron_config[93]
+    assert pa[-2] == u[-2] == np_[-2]
+    assert pa[-1] < u[-1] < np_[-1]
