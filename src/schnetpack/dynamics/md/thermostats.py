@@ -460,13 +460,16 @@ class GLEThermostat(Thermostat):
     Generalized Langevin (colored noise) thermostat: every degree of freedom
     is coupled to s auxiliary momenta through the drift matrix A and the
     diffusion matrix C, as tuned on http://gle4md.org. Each half step applies
-    the exact Ornstein-Uhlenbeck flow of the extended momenta (p, s) as a row,
+    the exact Ornstein-Uhlenbeck flow of d(p, s)/dt = -A (p, s) + noise, the
+    column form of gle4md and i-PI. With T = exp(-A dt/2), the extended momenta
+    are a row,
 
-        (p, s) <- (p, s) c1 + sqrt(m) xi c2,
+        (p, s) <- (p, s) T^T + sqrt(m) xi c2,
 
-    with c1 = exp(-A dt/2) and c2 c2^T = C - c1^T C c1, so (p, s) stays
-    distributed with covariance m C for any A. Without a C in the file,
-    C = kB T (kB T_n for a ring polymer).
+    with c2^T c2 = C - T C T^T, so (p, s) stays distributed with covariance
+    m C for every valid pair (A, C). A pair for which C - T C T^T is not
+    positive semidefinite is refused. Without a C in the file, C = kB T
+    (kB T_n for a ring polymer).
 
     A file with one matrix set thermostats every normal mode of a ring polymer
     with it (PI-GLE); a file with one set per normal mode gives PIGLET
@@ -503,12 +506,18 @@ class GLEThermostat(Thermostat):
         if c is None:
             c = np.eye(a.shape[-1])[None] * self.kt * md.n_beads
         c = np.broadcast_to(c, a.shape)
-        c1 = np.stack([scipy.linalg.expm(-0.5 * md.dt * ak) for ak in a])
-        c2 = np.stack(
-            [scipy.linalg.sqrtm(ck - bk.T @ ck @ bk).real for ck, bk in zip(c, c1)]
-        )
+        t = np.stack([scipy.linalg.expm(-0.5 * md.dt * ak) for ak in a])
+        c2 = []
+        for k, (ck, tk) in enumerate(zip(c, t)):
+            values, vectors = np.linalg.eigh(ck - tk @ ck @ tk.T)
+            if values.min() < -1e-8 * np.abs(values).max():
+                raise ValueError(
+                    f"{self.gle_file}, normal mode {k}: the matrices A and C give "
+                    "noise of negative variance (is A transposed?)"
+                )
+            c2.append(vectors * np.sqrt(values.clip(min=0)) @ vectors.T)
         root = np.stack([scipy.linalg.sqrtm(ck).real for ck in c])
-        return c1, c2, root
+        return t.transpose(0, 2, 1), np.stack(c2), root
 
     @staticmethod
     def _apply(x: torch.Tensor, matrices: torch.Tensor, md) -> torch.Tensor:
