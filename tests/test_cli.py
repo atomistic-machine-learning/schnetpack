@@ -740,6 +740,41 @@ def test_spk_md_refuses_a_group_written_without_its_path(argon):
     assert "+dynamics/thermostat=langevin" in result.stderr
 
 
+def test_spk_samples_grid_starts_at_the_t_max_of_the_variables():
+    """A grid that sets no t_start starts where the schedule ends, as the
+    Sampler's own default grid: an exploding InverseSigmoidSNR is infinite at 1."""
+    from schnetpack.cli.sample import build_sampler, sample_settings
+
+    target = "schnetpack.generative."
+    schedule = {"_target_": target + "InverseSigmoidSNR", "variance": "exploding"}
+    positions = {
+        "_target_": target + "Variable",
+        "name": "positions",
+        "view": properties.R,
+        "per": "atom",
+        "noising": {"_target_": target + "GaussianInterpolant", "schedule": schedule},
+        "parametrization": {"_target_": target + "EpsParametrization"},
+        "output_key": "eps",
+    }
+
+    dataset = ASEAtomsData(TEST_QM9)
+
+    def first_time(saved):
+        sampler = build_sampler(
+            torch.nn.Identity(),
+            {"positions": positions},
+            sample_settings(saved),
+            dataset,
+            "cpu",
+        )
+        return float(sampler.grids["positions"](4)[0])
+
+    assert first_time({}) == pytest.approx(0.999)
+    assert first_time({"grid": {"t_start": 0.5}}) == pytest.approx(0.5)
+    uniform = {"_target_": "schnetpack.dynamics.UniformGrid"}
+    assert first_time({"grids": {"positions": uniform}}) == pytest.approx(0.999)
+
+
 def test_spk_evaluate_writes_one_entry_per_db_to_eval_json(tmp_path):
     pytest.importorskip("rdkit")
     for name in ("steps5_seed3", "steps7_seed3"):
