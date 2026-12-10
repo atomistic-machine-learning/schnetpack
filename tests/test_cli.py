@@ -300,6 +300,31 @@ def test_spk_predict_runs_the_runs_best_model_on_every_structure(qm9_run, tmp_pa
     torch.testing.assert_close(predicted["energy_U0"], expected)
 
 
+def test_spk_predict_computes_the_forces_of_a_force_model(tmp_path):
+    model_dir = os.path.join(TESTDATA, "model_format_1")
+    spk(
+        "predict",
+        f"model_dir={model_dir}",
+        f"db={TEST_QM9}",
+        "out=predictions",
+        "trainer.accelerator=cpu",
+        cwd=tmp_path,
+    )
+
+    predicted = torch.load(tmp_path / "predictions" / "predictions.pt")
+    model = schnetpack.load_model(model_dir)
+    dataset = ASEAtomsData(
+        TEST_QM9,
+        transforms=[
+            SubtractCenterOfMass(),
+            MatScipyNeighborList(cutoff=float(model.representation.cutoff)),
+            CastTo32(),
+        ],
+    )
+    batch = next(iter(AtomsLoader(dataset, batch_size=len(dataset))))
+    torch.testing.assert_close(predicted["forces"], model(batch)["forces"].detach())
+
+
 def test_spk_sample_samples_the_runs_variables_on_its_test_compositions(
     generative_run, tmp_path
 ):
@@ -777,3 +802,4 @@ def test_spk_convert_updates_the_metadata_of_an_old_db(tmp_path):
     assert meta["_distance_unit"] == "Ang"
     assert meta["_property_unit_dict"] == {"energy": "kcal/mol", "dipole": "Debye"}
     assert dipole.shape == (1, 3)
+

@@ -11,7 +11,7 @@ out: ???  # the folder the predictions are written to
 ckpt_path: null  # a training checkpoint whose weights replace the model's
 batch_size: 100
 write_interval: epoch
-enable_grad: false
+enable_grad: null  # null: on when the model differentiates (forces, stress)
 compile: false
 write_idx_m: false
 
