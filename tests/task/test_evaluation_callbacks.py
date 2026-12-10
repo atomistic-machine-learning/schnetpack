@@ -268,7 +268,7 @@ def test_the_linear_baseline_of_a_bin():
 
 def test_adapt_times_sets_the_density_from_the_validation_loss(tmp_path):
     log_file = tmp_path / "run" / "time_sampler.jsonl"
-    callback = AdaptTimes(rule="loss", floor=0.2, log_file=str(log_file))
+    callback = AdaptTimes(rule="sym", floor=0.2, log_file=str(log_file))
     _, trainer = fit(tmp_path / "run", [callback], adaptive=True)
     sampler = trainer.datamodule.batch_transforms[0].t_sampler
     record = [json.loads(line) for line in log_file.read_text().splitlines()][-1]
@@ -276,10 +276,12 @@ def test_adapt_times_sets_the_density_from_the_validation_loss(tmp_path):
     assert torch.allclose(sampler.probs, probs)
     assert float(probs.sum()) == pytest.approx(1.0)
     assert float(probs.min()) >= 0.2 / 8 - 1e-12
-    # rule "loss": the loss over the label's power, plus the floor
-    density = torch.tensor(record["losses"][0], dtype=torch.float64) / torch.tensor(
-        record["power"][0], dtype=torch.float64
+    # rule "sym": w abs(B - L) over the label's power, plus the floor
+    loss, baseline, power, weight = (
+        torch.tensor(record[k][0], dtype=torch.float64)
+        for k in ("losses", "baseline", "power", "weight")
     )
+    density = weight * (baseline - loss).abs().clamp(max=power) / power
     total = density.sum() * (sampler.u_max - sampler.u_min) / 8
     share = 0.8 * total / (total + AdaptTimes.QUIET)
     assert torch.allclose(probs, share * density / density.sum() + (1 - share) / 8)
@@ -287,7 +289,7 @@ def test_adapt_times_sets_the_density_from_the_validation_loss(tmp_path):
     assert min(record["rows"][0]) > 0
 
     # the density comes back from the checkpoint
-    resumed = AdaptTimes(rule="loss", floor=0.2, log_file=None)
+    resumed = AdaptTimes(rule="sym", floor=0.2, log_file=None)
     ckpt = trainer.checkpoint_callback.best_model_path
     assert ckpt
     _, trainer = fit(
@@ -296,7 +298,7 @@ def test_adapt_times_sets_the_density_from_the_validation_loss(tmp_path):
     assert torch.allclose(trainer.datamodule.batch_transforms[0].t_sampler.probs, probs)
 
 
-@pytest.mark.parametrize("rule", ["gap", "sym", "half", "progress"])
+@pytest.mark.parametrize("rule", ["gap", "sym"])
 @pytest.mark.parametrize("fit_density", [None, "normal"])
 def test_the_rules_of_adapt_times(rule, fit_density):
     callback = AdaptTimes(rule=rule, floor=0.1, fit=fit_density, log_file=None)
@@ -325,19 +327,15 @@ def test_the_rules_of_adapt_times(rule, fit_density):
     probs = callback.axis.probs
     assert float(probs.sum()) == pytest.approx(1.0)
     assert float(probs.min()) >= 0.1 / 4 - 1e-12
-    if rule != "progress":
-        # the second bin is the furthest below the baseline; the first and the
-        # last are at it
-        assert int(probs.argmax()) == 1
-        if fit_density is None:
-            assert float(probs[0]) == float(probs[3]) == float(probs.min())
-    elif fit_density is None:
-        assert int(probs.argmax()) == 3  # the largest decrease, times w
-        assert float(probs[0]) == float(probs.min())  # no decrease
+    # the second bin is the furthest below the baseline; the first and the last
+    # are at it
+    assert int(probs.argmax()) == 1
+    if fit_density is None:
+        assert float(probs[0]) == float(probs[3]) == float(probs.min())
     # a bin above its baseline counts for "sym" alone
     behind = torch.tensor([[1.0, 0.8, 0.5, 0.9]], dtype=torch.float64)
     callback.use(None, None, dict(first, losses=behind))
-    if fit_density is None and rule in ("gap", "sym", "half"):
+    if fit_density is None:
         assert int(callback.axis.probs.argmax()) == (3 if rule == "sym" else 0)
     # a loss that is not finite, or a bin without rows, moves nothing there
     before = callback.axis.probs
@@ -345,14 +343,13 @@ def test_the_rules_of_adapt_times(rule, fit_density):
     assert torch.equal(callback.axis.probs, before)
     rows = torch.tensor([[9.0, 0.0, 9.0, 9.0]], dtype=torch.float64)
     callback.use(None, None, dict(first, losses=loss, rows=rows))
-    if fit_density is None and rule != "progress":
+    if fit_density is None:
         assert float(callback.axis.probs[1]) == float(callback.axis.probs.min())
     # a rule that has found next to nothing stays close to even
     faint = baseline.clone()
     faint[0, 1] -= 1e-5
-    callback._passes = []
     callback.use(None, None, dict(first, losses=faint))
-    if rule in ("gap", "half"):
+    if rule == "gap":
         assert torch.allclose(
             callback.axis.probs, torch.full((4,), 0.25).double(), atol=5e-3
         )
@@ -363,6 +360,10 @@ def test_adapt_times_needs_an_adaptive_sampler(tmp_path):
         fit(tmp_path / "run", [AdaptTimes(log_file=None)])
     with pytest.raises(ValueError, match="rule"):
         AdaptTimes(rule="best")
+    for dropped in ("half", "loss", "progress"):
+        with pytest.raises(ValueError, match="rule"):
+            AdaptTimes(rule=dropped)
+    assert AdaptTimes(log_file=None).rule == "gap"
 
 
 def test_sampled_validity_is_logged_and_training_is_unchanged(tmp_path):
