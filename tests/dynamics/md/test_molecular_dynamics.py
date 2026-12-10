@@ -336,6 +336,27 @@ def test_thermostat_keeps_free_particles_at_the_bath_temperature(thermostat, tmp
     assert np.mean(values[1:]) == pytest.approx(1.0, abs=0.03)
 
 
+def test_nhc_counts_only_the_free_atoms():
+    """Half of 200 free particles fixed: the chain thermostats the 3 N_free degrees
+    of freedom of the free half, which stay at T within 0.05."""
+    batch = free_particles(200)
+    fixed = torch.arange(200) < 100
+    batch[properties.fixed_atoms] = fixed
+    batch[properties.momenta] = batch[properties.momenta].masked_fill(fixed[:, None], 0)
+    args = (
+        batch[properties.masses],
+        batch[properties.idx_m],
+        batch[properties.n_atoms],
+    )
+    md = MolecularDynamics(no_forces, 1.0, NHCThermostat(T, 50.0), seed=0)
+    values = []
+    for _ in range(100):
+        batch = md.run(batch, 10)
+        values.append(temperature(batch[properties.momenta], *args, fixed).item())
+
+    assert np.mean(values[20:]) / T == pytest.approx(1.0, abs=0.05)
+
+
 def test_berendsen_relaxes_the_temperature_with_its_time_constant():
     batch = free_particles(10)
     args = (

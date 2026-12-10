@@ -128,6 +128,34 @@ def test_ring_polymer_thermostat_keeps_the_centroid_at_the_bath_temperature(ther
     assert np.mean(values[20:]) / T == pytest.approx(1.0, abs=0.04)
 
 
+@pytest.mark.parametrize(
+    "thermostat",
+    [
+        lambda: LangevinThermostat(T, 20.0, centroid="global"),
+        lambda: NHCThermostat(T, 20.0, centroid="global"),
+    ],
+    ids=["pile_global", "nhc_global"],
+)
+def test_global_centroid_thermostats_count_only_the_free_atoms(thermostat):
+    """The first half of 400 free ring polymers fixed: the centroid of the free half
+    stays at T within 0.05."""
+    n_beads = 4
+    batch = free_ring_polymers(400, n_beads)
+    fixed = (torch.arange(400) < 200).repeat(n_beads)
+    batch[properties.fixed_atoms] = fixed
+    batch[properties.momenta] = batch[properties.momenta].masked_fill(fixed[:, None], 0)
+    md = MolecularDynamics(no_forces, 0.5, thermostat(), n_beads=n_beads, seed=0)
+    args = (batch[properties.masses][:400], batch[properties.idx_m][:400])
+    values = []
+    for _ in range(80):
+        batch = md.run(batch, 5)
+        momenta = centroid(batch[properties.momenta], n_beads)
+        n_atoms = batch[properties.n_atoms][:1]
+        values.append(temperature(momenta, *args, n_atoms, fixed[:400]).item())
+
+    assert np.mean(values[20:]) / T == pytest.approx(1.0, abs=0.05)
+
+
 class GLEStub:
     """The parts of MolecularDynamics a GLE thermostat reads."""
 
