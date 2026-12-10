@@ -343,11 +343,17 @@ class AtomsDataModule(pl.LightningDataModule):
 
     def state_dict(self) -> dict[str, Any]:
         # With cache=True, the training order comes from a generator of its own
-        # (BudgetBatches), which a resumed run has to continue. Without a cache,
-        # the order comes from torch's global generator, which the task restores.
+        # (BudgetBatches), which a resumed run has to continue, with the number
+        # of batches per epoch: its seed is drawn after the split, which draws
+        # from the global generator only when it writes the split file. Without
+        # a cache, the order comes from torch's global generator, which the task
+        # restores.
         batches = getattr(self.loaders.get("train"), "batch_sampler", None)
         if isinstance(batches, BudgetBatches):
-            return {"train_order": batches.rng.bit_generator.state}
+            return {
+                "train_order": batches.rng.bit_generator.state,
+                "n_batches": batches.n_batches,
+            }
         return {}
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
@@ -355,6 +361,8 @@ class AtomsDataModule(pl.LightningDataModule):
         if "train_order" in state_dict:
             batches = self.loaders["train"].batch_sampler
             batches.rng.bit_generator.state = state_dict["train_order"]
+            # a checkpoint from before it was stored keeps this run's length
+            batches.n_batches = state_dict.get("n_batches", batches.n_batches)
 
     def teardown(self, stage: str | None = None) -> None:
         # Transforms with external resources (e.g. cached neighbor lists)
