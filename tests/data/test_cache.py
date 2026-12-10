@@ -184,6 +184,14 @@ def test_padded_batch_matches_the_collated_batch(dataset, molecules_db):
     assert (batch[properties.offsets][:P] == 0).all()
 
 
+def test_free_slots_and_the_padding_structure_hold_no_db_index(molecules_db):
+    cache = cache_of(molecules_db)
+    batch = cache.gather(torch.tensor([3, 0]), 20, None, n_slots=4)
+    assert batch[properties.idx].tolist() == [3, 0, -1, -1, -1]
+    empty = cache.gather(torch.tensor([], dtype=torch.long), 1, None, n_slots=2)
+    assert empty[properties.idx].tolist() == [-1, -1, -1]
+
+
 def test_molecules_with_a_stored_neighbor_list(dataset, molecules_db):
     """The pairs of the dataset's neighbor list (pairs within its cutoff) are what a
     padded batch of molecules holds, in its order."""

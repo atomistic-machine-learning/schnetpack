@@ -309,7 +309,8 @@ class AtomsCache:
         cutoff, so the cutoff function zeroes their messages, and of nonzero
         length. ``properties.atom_mask`` and ``properties.structure_mask`` mark the
         real entries (1.0) and the padding. ``properties.idx`` holds the db index
-        of each real structure and -1 in the free slots.
+        of each real structure and -1 in the free slots and the padding
+        structure.
 
         The gather runs on one torch thread: its ops are many and small, and
         torch's thread pool only adds waits to them (on a busy CPU, 100 times the
@@ -370,7 +371,7 @@ class AtomsCache:
         # the structures: db index, atoms, the structure of each atom (padding atoms
         # belong to the padding structure B), sizes, cells, pbc, masks
         index = self.index[sel]
-        per_structure(properties.idx, index, -1, index[0] if k else -1)
+        per_structure(properties.idx, index, -1, -1)
         per_atom(properties.Z, self.Z)
         per_atom(properties.R, self.R)
         idx_m = new(properties.idx_m, (A,), torch.int64)
