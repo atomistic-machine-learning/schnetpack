@@ -62,9 +62,9 @@ class ANI1(DownloadableASEAtomsData):
             high_energies: whether to include high-energy conformations
             load_properties: subset of properties to load
             transforms: Transform applied to each system separately before batching
-            train_transforms: overrides transform_fn for training
-            val_transforms: overrides transform_fn for validation
-            test_transforms: overrides transform_fn for testing
+            train_transforms: overrides transforms for training
+            val_transforms: overrides transforms for validation
+            test_transforms: overrides transforms for testing
             subset_idx: indices of the subset to load
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...).
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...).

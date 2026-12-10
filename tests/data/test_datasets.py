@@ -355,6 +355,16 @@ def test_random_split_fills_the_rest():
     assert [len(p) for p in random_split(20, 0.5, 0.25, None)] == [10, 5, 5]
 
 
+def test_random_split_takes_float_sizes():
+    """A float 1.0 is the whole dataset, a whole float is a count, and numpy
+    fractions stay fractions; every index is an int."""
+    assert [len(p) for p in random_split(20, 1.0, None)] == [20, 0]
+    assert [len(p) for p in random_split(20, 10.0, 5, None)] == [10, 5, 5]
+    parts = random_split(20, np.float32(0.5), None)
+    assert [len(p) for p in parts] == [10, 10]
+    assert all(isinstance(i, int) for p in parts for i in p)
+
+
 def test_qm7x_property_names_are_distinct():
     """Each property needs its own name. Otherwise the property tables collapse and
     one property silently loads the data of another."""

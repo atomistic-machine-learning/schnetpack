@@ -29,14 +29,17 @@ def splitting_lock(path: str) -> fasteners.InterProcessLock:
     return fasteners.InterProcessLock(os.path.join(directory, SPLITTING_LOCK))
 
 
-def absolute_split_sizes(dsize: int, split_sizes: list[int]) -> list[int]:
+def absolute_split_sizes(
+    dsize: int, split_sizes: list[int | float | None]
+) -> list[int]:
     """
-    Convert partition sizes to absolute values
+    Convert partition sizes to numbers of items.
 
     Args:
-        dsize - Size of dataset.
-        split_sizes - Sizes for each split. One can be set to -1 to assign all
-            remaining data.
+        dsize: number of items to split
+        split_sizes: size of each partition: a count, or a fraction of ``dsize``
+            (a size below 1, or a float 1.0). One size may be None or negative to
+            take the rest.
     """
     none_idx = None
     split_sizes = list(split_sizes)
@@ -53,9 +56,9 @@ def absolute_split_sizes(dsize: int, split_sizes: list[int]) -> list[int]:
                     f"Partition sizes: {split_sizes}"
                 )
         else:
-            if s < 1:
-                split_sizes[i] = int(math.floor(s * dsize))
-
+            if s < 1 or (s == 1 and isinstance(s, (float, np.floating))):
+                s = math.floor(s * dsize)
+            split_sizes[i] = int(s)
             psum += split_sizes[i]
 
     if none_idx is not None:
@@ -70,15 +73,16 @@ def absolute_split_sizes(dsize: int, split_sizes: list[int]) -> list[int]:
     return split_sizes
 
 
-def random_split(dsize: int, *split_sizes: int | float) -> list[torch.tensor]:
+def random_split(dsize: int, *split_sizes: int | float | None) -> list[list[int]]:
     """
-    Randomly split the dataset
+    Randomly split the items 0 .. dsize - 1.
 
     Args:
-        dsize - Size of dataset.
-        split_sizes - Sizes for each split. One value can be set to None to assign all
-            remaining data. Values in [0, 1) can be used to give relative partition
-            sizes.
+        dsize: number of items to split
+        split_sizes: size of each partition, as in :func:`absolute_split_sizes`
+
+    Returns:
+        the items of each partition
     """
     split_sizes = absolute_split_sizes(dsize, split_sizes)
     offsets = torch.cumsum(torch.tensor(split_sizes), dim=0)
@@ -98,17 +102,16 @@ class SplittingStrategy:
     def __init__(self):
         pass
 
-    def split(self, dataset, *split_sizes) -> list[torch.tensor]:
+    def split(self, dataset, *split_sizes) -> list[list[int]]:
         """
         Args:
-            dataset - The dataset that is supposed to be split (an instance of ASEAtomsData).
-            split_sizes - Sizes for each split. One can be set to -1 to assign all
-                remaining data. Values in [0, 1] can be used to give relative partition
-                sizes.
+            dataset: the dataset to split (an ASEAtomsData)
+            split_sizes: size of each partition: a count, or a fraction (a size
+                below 1, or a float 1.0). One size may be None or negative to take
+                the rest. The strategy decides what it counts (GroupSplit: groups).
 
         Returns:
-            list of partitions, where each one is a torch tensor with indices
-
+            the positions in ``dataset`` of each partition
         """
         raise NotImplementedError
 
@@ -118,7 +121,7 @@ class RandomSplit(SplittingStrategy):
     Splitting strategy that partitions the data randomly into the given sizes
     """
 
-    def split(self, dataset, *split_sizes) -> list[torch.tensor]:
+    def split(self, dataset, *split_sizes) -> list[list[int]]:
         dsize = len(dataset)
         partition_sizes_idx = random_split(dsize, *split_sizes)
         return partition_sizes_idx
@@ -239,7 +242,7 @@ class GroupSplit(SplittingStrategy):
         self.meta_key = meta_key
         self.dataset_ids_key = dataset_ids_key
 
-    def split(self, dataset, *split_sizes) -> list[torch.tensor]:
+    def split(self, dataset, *split_sizes) -> list[list[int]]:
         md = dataset.metadata
 
         groups_ids = torch.tensor(md[self.meta_key][self.splitting_key])

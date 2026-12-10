@@ -63,10 +63,10 @@ class ASEAtomsData(torch.utils.data.Dataset):
             load_properties: Set of properties to be loaded and returned.
                 If None, all properties in the ASE dB will be returned.
             load_structure: If True, load structure properties.
-            transforms: preprocessing torch.nn.Module (see schnetpack.data.transforms)
-            train_transforms: overrides transform_fn for training
-            val_transforms: overrides transform_fn for validation
-            test_transforms: overrides transform_fn for testing
+            transforms: transforms applied to each structure (see schnetpack.transform)
+            train_transforms: overrides transforms for training
+            val_transforms: overrides transforms for validation
+            test_transforms: overrides transforms for testing
             subset_idx: List of data indices.
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...)
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...)
