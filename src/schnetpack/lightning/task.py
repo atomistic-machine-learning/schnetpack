@@ -180,7 +180,6 @@ class AtomisticTask(pl.LightningModule):
             if self.distillation is not None
             else bool(self.model.required_derivatives)
         )
-        self.lr = self.optimizer_kwargs["lr"]
         self.warmup_steps = warmup_steps
         self.grad_clip = grad_clip
         self.skip_loss_above = skip_loss_above
@@ -403,11 +402,12 @@ class AtomisticTask(pl.LightningModule):
             scheduler_config["monitor"] = self.schedule_monitor
         return {"optimizer": optimizer, "lr_scheduler": scheduler_config}
 
-    def _warmup(self, param_groups):
+    def _warmup(self, optimizer):
+        # from the optimizer's own lr: the one given, or its class's default
         if self.global_step < self.warmup_steps:
             lr_scale = min(1.0, float(self.global_step + 1) / self.warmup_steps)
-            for pg in param_groups:
-                pg["lr"] = lr_scale * self.lr
+            for pg in optimizer.param_groups:
+                pg["lr"] = lr_scale * optimizer.defaults["lr"]
 
     def optimizer_step(
         self,
@@ -416,7 +416,7 @@ class AtomisticTask(pl.LightningModule):
         optimizer=None,
         optimizer_closure=None,
     ):
-        self._warmup(optimizer.param_groups)
+        self._warmup(optimizer)
 
         # update params
         optimizer.step(closure=optimizer_closure)
@@ -444,7 +444,7 @@ class AtomisticTask(pl.LightningModule):
                 grad_clip=self.grad_clip,
                 skip_loss_above=self.skip_loss_above,
             )
-        self._warmup(opt.param_groups)
+        self._warmup(opt)
         step = self._graph_step
         loss = step(batch)
         self.keep_step, self.skipped_steps = step.keep, step.skipped

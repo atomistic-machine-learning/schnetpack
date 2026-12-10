@@ -409,3 +409,19 @@ def test_train_metrics_only_on_the_steps_whose_logs_are_written(tmp_path):
     assert [float(m["train_loss"]) for m in written] == pytest.approx(
         [losses[3], losses[7], losses[11]]
     )
+
+
+def test_the_task_takes_the_optimizers_default_lr():
+    # optimizer_args=None used to fail with KeyError: 'lr'
+    task = AtomisticTask(model=LinearModel(), outputs=[make_output()])
+    assert task.configure_optimizers().defaults["lr"] == 1e-3
+
+
+@pytest.mark.parametrize("args, lr", [(None, 1e-3), ({"lr": 5e-4}, 5e-4)])
+def test_warmup_scales_the_optimizers_lr(args, lr):
+    task = AtomisticTask(
+        LinearModel(), [make_output()], optimizer_args=args, warmup_steps=4
+    )
+    optimizer = task.configure_optimizers()
+    task._warmup(optimizer)  # global_step is 0 without a trainer
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(lr / 4)

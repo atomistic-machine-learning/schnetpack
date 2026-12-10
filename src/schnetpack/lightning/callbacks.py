@@ -101,9 +101,10 @@ class PredictionWriter(BasePredictionWriter):
 
 class ModelCheckpoint(BaseModelCheckpoint):
     """
-    Like the PyTorch Lightning ModelCheckpoint callback,
-    but also saves the best inference model with activated post-processing,
-    to the model folder ``model_path`` (`schnetpack.save_model`).
+    Like the PyTorch Lightning ModelCheckpoint callback, but also saves the best
+    inference model to the model folder ``model_path`` (`schnetpack.save_model`),
+    with post-processing on unless ``do_postprocessing=False``. The final export
+    of ``spk train`` keeps post-processing on either way.
     """
 
     def __init__(self, model_path: str, do_postprocessing=True, *args, **kwargs):
@@ -151,7 +152,9 @@ class ModelCheckpoint(BaseModelCheckpoint):
 
         if current == self.best_model_score:
             if self.trainer.strategy.local_rank == 0:
-                self.task.save_model(self.model_path, do_postprocessing=True)
+                self.task.save_model(
+                    self.model_path, do_postprocessing=self.do_postprocessing
+                )
 
 
 class ExponentialMovingAverage(Callback):
