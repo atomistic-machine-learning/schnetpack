@@ -200,6 +200,20 @@ def test_spk_train_keeps_the_random_seed_on_resume(tmp_path):
         assert "hyper_parameters" not in torch.load(checkpoint, weights_only=True)
 
 
+def test_spk_test_refuses_a_run_without_its_split_file(qm9_run, tmp_path):
+    copy = tmp_path / "run"
+    shutil.copytree(qm9_run, copy)
+    (copy / "split.npz").unlink()
+    before = (copy / "test_metrics.json").read_bytes()
+
+    result = spk("test", f"run_dir={copy}", "device=cpu", cwd=tmp_path, check=False)
+
+    assert result.returncode != 0
+    assert "split file is missing" in result.stderr
+    assert not (copy / "split.npz").exists()
+    assert (copy / "test_metrics.json").read_bytes() == before
+
+
 def test_spk_test_writes_the_test_metrics_spk_train_wrote(qm9_run, tmp_path):
     trained = json.loads((qm9_run / "test_metrics.json").read_text())
     # the data moved since training

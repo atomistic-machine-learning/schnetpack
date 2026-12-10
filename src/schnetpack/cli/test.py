@@ -21,6 +21,14 @@ def main(config: DictConfig):
     run.trainer.accelerator = config.device
     os.chdir(config.run_dir)
 
+    # without the run's split file the datamodule would draw a new test split
+    split_file = run.data.get("split_file")
+    if split_file is None or not os.path.exists(split_file):
+        raise FileNotFoundError(
+            f"{split_file}: the run's split file is missing, so its test split is "
+            "unknown"
+        )
+
     # save_top_k=1: the best checkpoint is the one besides last.ckpt
     best = [c for c in glob("checkpoints/*.ckpt") if c != "checkpoints/last.ckpt"]
     if len(best) != 1:
