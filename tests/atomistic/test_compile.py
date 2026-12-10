@@ -43,7 +43,6 @@ def potential(representation, stress=False, shared=False):
             spk.model.Atomwise(n_in=16, output_key=properties.energy),
             spk.model.Forces(calc_stress=stress),
         ],
-        input_dtype_str="float64",
     ).to(device, torch.float64)
 
 

@@ -2,7 +2,6 @@ from collections.abc import Callable
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 import schnetpack.nn as snn
 import schnetpack.nn.so3 as so3
@@ -33,7 +32,6 @@ class SO3net(nn.Module):
         cutoff_fn: Callable | None = None,
         shared_interactions: bool = False,
         return_vector_representation: bool = False,
-        activation: Callable | None = F.silu,
         nuclear_embedding: nn.Module | None = None,
         electronic_embeddings: list | None = None,
         fused_kernel: bool = False,
@@ -75,7 +73,6 @@ class SO3net(nn.Module):
         self.register_buffer("cutoff", cutoff_fn.cutoff.clone(), persistent=False)
         self.radial_basis = radial_basis
         self.return_vector_representation = return_vector_representation
-        self.activation = activation
 
         # initialize embeddings
         if nuclear_embedding is None:

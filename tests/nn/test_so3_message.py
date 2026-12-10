@@ -56,7 +56,6 @@ def so3net_pair(lmax, n_atom_basis, dtype, device):
                 spk.model.Atomwise(n_in=n_atom_basis, output_key=properties.energy),
                 spk.model.Forces(),
             ],
-            input_dtype_str=str(dtype).split(".")[1],
         ).to(device, dtype)
 
     sparse, fused = build(False), build(True)

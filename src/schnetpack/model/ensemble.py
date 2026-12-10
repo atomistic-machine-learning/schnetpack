@@ -41,12 +41,6 @@ class NNEnsemble(nn.Module):
             properties = [properties]
         self.properties = list(properties)
 
-    def setup(self, stage: str | None = None) -> None:
-        for model in self.models:
-            setup = getattr(model, "setup", None)
-            if setup is not None:
-                setup(stage)
-
     def forward(self, inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         collected: dict[str, list[torch.Tensor]] = {p: [] for p in self.properties}
         for index, model in enumerate(self.models):

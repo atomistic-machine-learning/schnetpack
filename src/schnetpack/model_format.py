@@ -29,25 +29,38 @@ __all__ = ["register", "save_model", "load_model", "load_hyperparameters"]
 FORMAT = 2
 
 
-def _pseudo_force_halved(hyperparameters: dict, state: dict) -> tuple[dict, dict]:
+def _without_unread_arguments(node):
+    """``node`` without the arguments format 2 dropped because nothing read them:
+    every model's ``input_dtype_str`` and SO3net's ``activation``."""
+    if isinstance(node, list):
+        return [_without_unread_arguments(v) for v in node]
+    if not isinstance(node, dict):
+        return node
+    so3net = str(node.get("_target_", "")).endswith(".SO3net")
+    return {
+        k: _without_unread_arguments(v)
+        for k, v in node.items()
+        if k != "input_dtype_str" and not (so3net and k == "activation")
+    }
+
+
+def _format_1_to_2(hyperparameters: dict, state: dict) -> tuple[dict, dict]:
     """Format 1 -> 2: the pseudo force became x0 - x_t, half the 2 (x0 - x_t) of
     format 1. A model trained on the old one would double every jump, so it is
-    refused."""
+    refused. Arguments nothing read are dropped."""
     if "PseudoForceParametrization" in json.dumps(hyperparameters.get("generative")):
         raise ValueError(
             "this model was trained on the pseudo force 2 (x0 - x_t) of model format "
             "1; SchNetPack now uses F = x0 - x_t, and the model would double every "
             "jump. Train it again."
         )
-    return {**hyperparameters, "format": 2}, state
+    return {**_without_unread_arguments(hyperparameters), "format": 2}, state
 
 
 #: format n -> n + 1: a function that edits the hyperparameters and the weights of a
 #: file of format n before the model is built (a class or argument renamed, weights
 #: renamed or reshaped), or refuses a file it cannot carry over.
-MIGRATIONS: dict[int, Callable[[dict, dict], tuple[dict, dict]]] = {
-    1: _pseudo_force_halved
-}
+MIGRATIONS: dict[int, Callable[[dict, dict], tuple[dict, dict]]] = {1: _format_1_to_2}
 
 #: the registered classes, by the module and name they are defined under
 _CLASSES: dict[str, type] = {}

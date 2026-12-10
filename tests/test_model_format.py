@@ -461,6 +461,17 @@ def test_a_format_1_pseudo_force_model_is_refused(tmp_path):
         spk.load_hyperparameters(path)
 
 
+def test_a_format_1_model_drops_arguments_nothing_read(tmp_path):
+    path = saved(tmp_path)
+    edit(
+        path,
+        lambda h: h.update(format=1) or h["model"].update(input_dtype_str="float64"),
+    )
+
+    assert "input_dtype_str" not in spk.load_hyperparameters(path)["model"]
+    spk.load_model(path)
+
+
 def test_a_model_scripts_and_deep_copies(tmp_path):
     model = trained(potential(postprocessors=[trn.AddOffsets("energy", add_mean=True)]))
 

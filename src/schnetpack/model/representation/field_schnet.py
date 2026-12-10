@@ -303,7 +303,6 @@ class FieldSchNet(nn.Module):
             external_fields = []
         super().__init__()
         self.n_atom_basis = n_atom_basis
-        self.size = (self.n_atom_basis,)
         self.n_filters = n_filters or self.n_atom_basis
         self.radial_basis = radial_basis
         self.cutoff_fn = cutoff_fn
@@ -410,7 +409,7 @@ class FieldSchNet(nn.Module):
         q = self.embedding(atomic_numbers)[:, None]
         qs = q.shape
         mu = {
-            field: torch.zeros((qs[0], 3, qs[2]), device=q.device)
+            field: torch.zeros((qs[0], 3, qs[2]), device=q.device, dtype=q.dtype)
             for field in self.external_fields
         }
 

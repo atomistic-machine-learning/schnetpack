@@ -128,7 +128,6 @@ def build_model():
             spk.model.Forces(calc_stress=True),
         ],
         postprocessors=[spk.transform.CastTo64(), offsets],
-        input_dtype_str="float64",
     )
     return model.double().eval()
 

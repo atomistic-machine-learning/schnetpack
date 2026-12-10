@@ -70,7 +70,6 @@ def potential(
             spk.model.Forces(calc_stress=True),
         ],
         postprocessors=postprocessors,
-        input_dtype_str="float64",
     ).double()
 
 

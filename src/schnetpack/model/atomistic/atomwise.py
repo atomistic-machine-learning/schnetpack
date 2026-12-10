@@ -335,9 +335,6 @@ class Polarizability(nn.Module):
             sactivation=activation,
         )
 
-        self.requires_dr = False
-        self.requires_stress = False
-
     def forward(self, inputs):
         positions = inputs[properties.R]
         l0 = inputs["scalar_representation"]
