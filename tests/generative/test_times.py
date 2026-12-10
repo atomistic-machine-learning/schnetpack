@@ -15,7 +15,6 @@ from schnetpack.generative import (
     Interpolant,
     LogNormalTimes,
     NormalTimes,
-    PathTimes,
     PseudoForceParametrization,
     UniformTimes,
     Variable,
@@ -296,14 +295,3 @@ def test_independent_times_draw_one_column_per_sampler(ve):
     assert float(t[:, 0].max()) <= 0.1 < float(t[:, 1].max())
     # independent draws: no correlation between the columns
     assert abs(float(torch.corrcoef(t.T)[0, 1])) < 0.05
-
-
-def test_path_times_keep_the_ratio_of_the_noise_levels():
-    process = GaussianInterpolant(VELinear(sigma_max=30.0))
-    sampler = PathTimes(UniformTimes(process), factors=[1.0, 3.0])
-    torch.manual_seed(0)
-    t = sampler(10_000)
-    assert t.shape == (10_000, 2)
-    below = t[:, 0] < 1.0 / 3.0
-    assert torch.allclose(t[below, 1], 3.0 * t[below, 0])
-    assert bool((t[~below, 1] == 1.0).all())

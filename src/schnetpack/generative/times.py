@@ -24,7 +24,6 @@ __all__ = [
     "LogNormalTimes",
     "AdaptiveTimes",
     "IndependentTimes",
-    "PathTimes",
 ]
 
 
@@ -41,8 +40,7 @@ class TimeSampler(abc.ABC):
         Returns:
             Times of shape (n,), within the process's [t_min, t_max]: one time
             shared by all variables. A sampler of one time per variable
-            (:class:`IndependentTimes`, :class:`PathTimes`) returns
-            (n, n_variables).
+            (:class:`IndependentTimes`) returns (n, n_variables).
         """
         raise NotImplementedError
 
@@ -336,29 +334,3 @@ class IndependentTimes(TimeSampler):
 
     def __call__(self, n, device=None):
         return torch.stack([sampler(n, device) for sampler in self.samplers], dim=1)
-
-
-class PathTimes(TimeSampler):
-    """
-    One time per variable from one draw per structure: column k is the drawn
-    time times ``factors[k]``, at most 1. On schedules with sigma = sigma_max t
-    (:class:`~schnetpack.generative.VELinear`) the noise levels of the
-    variables keep fixed ratios until one reaches its largest, so the variables
-    are trained on one path through their noise levels.
-
-    TODO: a path couples the noise levels sigma of the variables. A sampler
-    that matches their signal-to-noise ratios instead, which also accounts for
-    the scale of each variable's data, may replace this class.
-    """
-
-    def __init__(self, sampler: TimeSampler, factors: Sequence[float]):
-        """
-        Args:
-            sampler: draws the time that is scaled
-            factors: one factor per variable, in the order of the variables
-        """
-        self.sampler, self.factors = sampler, list(factors)
-
-    def __call__(self, n, device=None):
-        t = self.sampler(n, device)
-        return (t[:, None] * t.new_tensor(self.factors)).clamp(max=1.0)
