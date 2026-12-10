@@ -213,6 +213,29 @@ def test_fixed_atoms_stay_where_they_are():
     assert (final[properties.R][2:] != batch[properties.R][2:]).all()
 
 
+@pytest.mark.parametrize(
+    "thermostat", [None, LangevinThermostat(T, 20.0)], ids=["nve", "langevin"]
+)
+def test_remove_com_motion_leaves_fixed_atoms_at_rest(thermostat):
+    batch = methanol()
+    fixed = torch.tensor([True, True, False, False, False, False])
+    batch = maxwell_boltzmann({**batch, properties.fixed_atoms: fixed}, T)
+    md = MolecularDynamics(
+        calculator("methanol"),
+        0.5,
+        thermostat=thermostat,
+        hooks=[RemoveCOMMotion(every_n_steps=1, remove_rotation=True)],
+        seed=0,
+    )
+
+    final = md.run(batch, 20)
+
+    torch.testing.assert_close(final[properties.R][:2], batch[properties.R][:2])
+    assert (final[properties.momenta][:2] == 0).all()
+    total = final[properties.momenta][2:].sum(0)
+    torch.testing.assert_close(total, torch.zeros_like(total), rtol=0, atol=1e-12)
+
+
 def test_wrap_positions_moves_atoms_into_the_cell_without_changing_the_energy():
     case, frames = load("argon_nve")
     batch = start_batch(case, frames)
