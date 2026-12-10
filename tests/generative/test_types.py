@@ -174,6 +174,17 @@ def test_diffuse_writes_label_and_weight_of_the_types():
     assert torch.equal(out[properties.Z][~masked], z0[~masked])
 
 
+@pytest.mark.parametrize("collated", [False, True], ids=["structure", "batch"])
+def test_the_types_weight_takes_the_positions_dtype(collated):
+    inputs = structure()
+    if collated:
+        inputs[properties.n_atoms] = torch.tensor([2, 4])
+        inputs[properties.idx_m] = torch.tensor([0, 0, 1, 1, 1, 1])
+    out = Diffuse([types(), positions()])(inputs)
+    assert out["weight_types"].dtype == torch.float64
+    assert out["weight_positions"].dtype == torch.float64
+
+
 def test_at_t_1_a_diffuse_batch_matches_the_sampling_start():
     torch.manual_seed(0)
     t_types, t_pos = types(), positions()
