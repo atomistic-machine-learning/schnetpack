@@ -5,11 +5,15 @@ fingerprint and the on-disk statistics cache derived from the split file.
 
 import os
 
+import numpy as np
+import pytest
 import torch
+from ase import Atoms
 
 import schnetpack.data.provider
 from schnetpack.data import (
     ASEAtomsData,
+    GroupSplit,
     calculate_stats,
     estimate_atomrefs,
 )
@@ -260,3 +264,46 @@ def test_dataset_atomrefs_are_never_persisted(
     assert len(calls) == 0
     # dataset-provided atomrefs live in the DB metadata; nothing to persist
     assert not os.path.exists(tmp_path / "split_stats.npz")
+
+
+@pytest.mark.parametrize("num_train, num_val", [(0.6, 0.2), (4, 2)])
+def test_group_split_through_the_data_module(tmp_path, num_train, num_val):
+    """GroupSplit counts groups: fractions are fractions of the groups, and a
+    second data module on the split file it wrote sets up (resume, DDP ranks)."""
+    sizes = [1, 2, 3, 4, 5, 6, 1, 2, 3, 8]  # 10 groups, 35 structures
+    gid = [g for g, n in enumerate(sizes) for _ in range(n)]
+    db = ASEAtomsData.create(
+        str(tmp_path / "groups.db"), distance_unit="Ang", property_unit_dict={}
+    )
+    db.add_systems([{}] * len(gid), [Atoms("H", positions=[[0, 0, 0]])] * len(gid))
+    db.update_metadata(groups_ids={"gid": gid})
+
+    def setup():
+        dm = AtomsDataModule(
+            ASEAtomsData(str(tmp_path / "groups.db")),
+            batch_size=5,
+            num_train=num_train,
+            num_val=num_val,
+            splitting=GroupSplit("gid"),
+            split_file=str(tmp_path / "split.npz"),
+            stats_file=None,
+            num_workers=0,
+        )
+        dm.setup()
+        return dm
+
+    dm = setup()
+    groups = np.array(gid)
+    parts = [set(groups[dm.train_idx]), set(groups[dm.val_idx])]
+    assert [len(p) for p in parts] == ([6, 2] if num_train == 0.6 else [4, 2])
+    assert not parts[0] & parts[1] and not parts[0] & set(groups[dm.test_idx])
+    assert setup().train_idx == dm.train_idx
+
+
+def test_a_random_split_fraction_counts_structures(stats_dbpath, tmp_path):
+    dm = _make_dm(stats_dbpath, tmp_path / "split.npz", num_train=0.6)
+    dm.setup()
+    assert len(dm.train_idx) == 12
+    dm = _make_dm(stats_dbpath, tmp_path / "split.npz", num_train=0.6)
+    dm.setup()
+    assert len(dm.train_idx) == 12
