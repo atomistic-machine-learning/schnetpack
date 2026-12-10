@@ -18,7 +18,8 @@ def main(config: DictConfig):
     """spk test: test the best checkpoint of a spk train run on the run's test split
     and write ``<run>/test_metrics.json``, as spk train does after training."""
     run = _run_config(config.run_dir, config.data_dir)
-    run.trainer.accelerator = config.device
+    if config.device is not None:
+        run.trainer.accelerator = config.device
     os.chdir(config.run_dir)
 
     # without the run's split file the datamodule would draw a new test split

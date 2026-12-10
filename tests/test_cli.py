@@ -247,14 +247,16 @@ def test_spk_test_writes_the_test_metrics_spk_train_wrote(qm9_run, tmp_path):
     # the data moved since training
     shutil.move(qm9_run.parent.parent / "data", tmp_path / "moved")
 
-    spk(
+    result = spk(
         "test",
         f"run_dir={qm9_run}",
         f"data_dir={tmp_path / 'moved'}",
-        "device=cpu",
         cwd=tmp_path,
     )
     tested = json.loads((qm9_run / "test_metrics.json").read_text())
+
+    # on the run's trainer.accelerator (cpu), also where a GPU is available
+    assert "used: False" in result.stdout + result.stderr
 
     assert os.listdir(tmp_path) == ["moved"]  # no Hydra output folder
     assert trained["checkpoint"].startswith("checkpoints/epoch=")
