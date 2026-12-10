@@ -22,8 +22,7 @@ __all__ = ["gaussian_rbf_linear_triton", "gaussian_rbf_linear_grad_triton", "sup
 BLOCK_P, BLOCK_C, BLOCK_K = 64, 64, 16
 # The forward kernel's tiles: 64 x 128 with 8 warps wrote GPFF's filters (3072
 # outputs, 164k and 314k pairs) in 1.5 and 2.9 ms against 2.2 and 4.3 ms with the
-# gradient kernel's 64 x 64 and 4 warps, with the same result to the bit (H100 PCIe;
-# sandbox/speedup/painn/probe_banded_tiles.py).
+# gradient kernel's 64 x 64 and 4 warps, with the same result to the bit (H100 PCIe).
 FORWARD_BLOCK_C, FORWARD_WARPS = 128, 8
 
 

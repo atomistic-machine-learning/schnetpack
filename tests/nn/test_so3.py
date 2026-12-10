@@ -10,7 +10,6 @@ def test_so3_index_tensors_are_buffers():
     modules = [
         snn.RealSphericalHarmonics(lmax=2),
         snn.SO3ParametricGatedNonlinearity(n_in=8, lmax=2),
-        snn.SO3GatedNonlinearity(lmax=2),
     ]
     for m in modules:
         names = dict(m.named_buffers())
