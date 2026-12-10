@@ -92,23 +92,14 @@ def test_gaussian_prior_draws_at_the_declared_scale():
     assert x1.std().item() == pytest.approx(50.0, rel=0.05)
 
 
-def test_couplings_declare_marginal_and_conditional_facts_separately():
-    # Two declarations, two facts. Re-ordering leaves x1's *marginal*
-    # untouched (gates the derived sampling prior); only a pairing that never
-    # looks at the values leaves the *conditional* p(x1|x0) untouched (gates
-    # the Gaussian kernel). The assignment couplings preserve the first and
-    # break the second.
+def test_couplings_declare_whether_they_keep_the_marginal():
+    # Re-ordering leaves x1's *marginal* untouched (gates the derived sampling
+    # prior); reshaping the values does not.
     assert IdentityCoupling.preserves_marginal
     assert PermutationCoupling.preserves_marginal
     assert OTCoupling.preserves_marginal
     assert BatchOTCoupling.preserves_marginal
     assert not PCVarianceCoupling.preserves_marginal
-
-    assert IdentityCoupling.independent_pairs
-    assert not PermutationCoupling.independent_pairs
-    assert not OTCoupling.independent_pairs
-    assert not BatchOTCoupling.independent_pairs
-    assert not PCVarianceCoupling.independent_pairs
 
 
 def test_identity_coupling_leaves_endpoints_untouched():
@@ -194,7 +185,6 @@ def test_couplings_never_draw():
             return x0, x1
 
     assert not Undeclared.preserves_marginal
-    assert not Undeclared.independent_pairs
 
 
 def test_coupling_is_abstract():
