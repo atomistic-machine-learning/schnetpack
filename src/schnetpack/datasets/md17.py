@@ -13,6 +13,20 @@ from schnetpack.transform.base import Transform
 
 __all__ = ["MD17"]
 
+#: the energies of the free atoms (kcal/mol) by atomic number, of the GDML data
+#: sets (MD17, MD22, rMD17): H, C, N, O
+GDML_ATOMREFS = [
+    0.0,
+    -313.5150902000774,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -23622.587180094913,
+    -34219.46811826416,
+    -47069.30768969713,
+]
+
 
 class GDMLDataset(DownloadableASEAtomsData):
     """
@@ -187,19 +201,7 @@ class MD17(GDMLDataset):
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...).
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...).
         """
-        atomrefs = {
-            self.energy: [
-                0.0,
-                -313.5150902000774,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                -23622.587180094913,
-                -34219.46811826416,
-                -47069.30768969713,
-            ]
-        }
+        atomrefs = {self.energy: GDML_ATOMREFS}
 
         datasets_dict = dict(
             aspirin="md17_aspirin.npz",

@@ -16,6 +16,7 @@ from schnetpack.data.splitting import (
     SplittingStrategy,
     SubsamplePartitions,
 )
+from schnetpack.datasets.md17 import GDML_ATOMREFS
 from schnetpack.transform.base import Transform
 
 __all__ = ["rMD17", "rMD17Split"]
@@ -69,19 +70,7 @@ class rMD17(DownloadableASEAtomsData):
     energy = "energy"
     forces = "forces"
 
-    _atomrefs = {
-        energy: [
-            0.0,
-            -313.5150902000774,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            -23622.587180094913,
-            -34219.46811826416,
-            -47069.30768969713,
-        ]
-    }
+    _atomrefs = {energy: GDML_ATOMREFS}
 
     datasets_dict = {
         "aspirin": "rmd17_aspirin.npz",
