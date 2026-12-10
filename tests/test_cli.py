@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+from unittest import mock
 
 import ase.io
 import h5py
@@ -23,6 +24,8 @@ from omegaconf import OmegaConf
 
 import schnetpack
 from schnetpack import load_hyperparameters, properties
+from schnetpack.cli import _run_config
+from schnetpack.cli import train as spk_train  # its test_checkpoint is no test
 from schnetpack.data import ASEAtomsData, AtomsLoader
 from schnetpack.transform import CastTo32, MatScipyNeighborList, SubtractCenterOfMass
 
@@ -248,6 +251,43 @@ def test_spk_train_reads_relative_paths_from_the_start_folder(tmp_path):
     bench = tmp_path / "runs" / "bench"
     assert not (bench / "data").exists()
     assert json.loads((bench / "test_metrics.json").read_text())["n_test"] == 5
+
+
+def test_test_checkpoint_writes_only_on_global_rank_zero(
+    qm9_run, tmp_path, monkeypatch
+):
+    shutil.copy(TEST_QM9, tmp_path / "qm9.db")
+    run = _run_config(qm9_run, tmp_path)
+    (best,) = [c for c in (qm9_run / "checkpoints").glob("*.ckpt") if c.stem != "last"]
+    trainer = pl.Trainer(logger=False, accelerator="cpu", enable_progress_bar=False)
+    path = tmp_path / "m.json"
+    synced = {}
+    log = pl.LightningModule.log
+
+    def record(self, name, value, **kwargs):
+        synced[name] = kwargs.get("sync_dist", False)
+        return log(self, name, value, **kwargs)
+
+    monkeypatch.setattr(pl.LightningModule, "log", record)
+    with mock.patch.object(
+        pl.Trainer, "is_global_zero", new_callable=mock.PropertyMock
+    ) as is_global_zero:
+        is_global_zero.return_value = False
+        spk_train.test_checkpoint(
+            trainer,
+            spk_train._datamodule(run),
+            spk_train._task(run),
+            str(best),
+            str(path),
+        )
+    assert not path.exists()
+
+    spk_train.test_checkpoint(
+        trainer, spk_train._datamodule(run), spk_train._task(run), str(best), str(path)
+    )
+    assert json.loads(path.read_text())["n_test"] == 5
+    # every rank's test loss enters the one written
+    assert synced["test_loss"] is True
 
 
 def test_spk_test_refuses_a_run_without_its_split_file(qm9_run, tmp_path):

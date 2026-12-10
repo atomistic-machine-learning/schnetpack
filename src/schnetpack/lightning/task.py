@@ -369,6 +369,7 @@ class AtomisticTask(pl.LightningModule):
             on_epoch=True,
             prog_bar=True,
             batch_size=self._batch_size(batch),
+            sync_dist=True,
         )
         return {"val_loss": loss, "pred": pred}
 
@@ -382,6 +383,7 @@ class AtomisticTask(pl.LightningModule):
             on_epoch=True,
             prog_bar=True,
             batch_size=self._batch_size(batch),
+            sync_dist=True,
         )
         return {"test_loss": loss}
 

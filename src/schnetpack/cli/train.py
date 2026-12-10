@@ -181,10 +181,10 @@ def main(config: DictConfig):
     log.info("Starting testing.")
     best_task = test_checkpoint(trainer, datamodule, _task(config), best_path)
 
-    # Store best model
-    log.info("Store best model")
+    # Store best model (save_model writes on global rank zero only)
     best_task.save_model(config.globals.model_path, do_postprocessing=True)
-    log.info(f"Best model stored at {os.path.abspath(config.globals.model_path)}")
+    if trainer.is_global_zero:
+        log.info(f"Best model stored at {os.path.abspath(config.globals.model_path)}")
 
 
 def _task(config: DictConfig) -> AtomisticTask:
@@ -249,7 +249,9 @@ def test_checkpoint(
         "n_test": len(datamodule.test_idx),
         "metrics": {k: {"value": v, "unit": units.get(k)} for k, v in metrics.items()},
     }
-    with open(path, "w") as f:
-        json.dump(result, f, indent=2)
-    log.info(f"Test metrics stored at {os.path.abspath(path)}")
+    # every rank tests its shard; one writes the metrics
+    if trainer.is_global_zero:
+        with open(path, "w") as f:
+            json.dump(result, f, indent=2)
+        log.info(f"Test metrics stored at {os.path.abspath(path)}")
     return task
