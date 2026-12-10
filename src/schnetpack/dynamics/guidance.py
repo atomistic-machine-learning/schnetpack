@@ -240,9 +240,13 @@ class ClassifierGuidance(Guidance):
     omega / s^2, this is classifier guidance [#cg1]_ of strength omega.
 
     The model is called on the batch as the sampler holds it, which carries
-    the time per atom and per structure and the neighbor list of the
-    sampled model. It has to live on the sampler's device and dtype, and has
-    to compute its pair vectors from the positions
+    the time per atom and per structure, and pairs only when they were built
+    into the batch (as spk sample's structure transforms do), not the
+    calculator's ``neighbor_list``. With a calculator ``neighbor_list``, or a
+    cutoff list that goes stale as the structures move, the model has to bring
+    its own (e.g. run a :class:`~schnetpack.dynamics.BatchNeighborList`
+    first). It has to live on the sampler's device and dtype, and has to
+    compute its pair vectors from the positions
     (:class:`~schnetpack.model.PairwiseDistances`), so that the prediction
     can be differentiated by them.
 

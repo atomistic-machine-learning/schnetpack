@@ -93,10 +93,14 @@ class Calculator:
                 neighbor list of the current structures. Without one, the
                 batch's own neighbor keys are used as they are, which is
                 stale for a cutoff list once the structures move.
-            device: device to run on; the model and every batch are moved
-                there (default: leave both where they are)
-            dtype: floating dtype to run in; the model and the floating
-                tensors of every batch are cast to it (default: unchanged)
+            device: device to run on; the model is moved there at
+                construction, and a batch by :meth:`prepare`, which every
+                driver calls once per run. A direct call, ``forces()`` or
+                ``energy()`` uses the batch as given, so call :meth:`prepare`
+                first (default: leave both where they are)
+            dtype: floating dtype to run in; the model is cast at
+                construction, the floating tensors of a batch by
+                :meth:`prepare`, as for ``device`` (default: unchanged)
             enable_grad: run the model with autograd enabled, for models that
                 differentiate their outputs (forces from an energy)
             cache_last: remember the outputs of the last call and return them
@@ -533,7 +537,8 @@ class EnsembleCalculator(ForceCalculator):
                 returned unconverted
 
         Remaining keyword arguments are ``guidance`` and those of
-        :class:`Calculator`.
+        :class:`Calculator`, except ``compile``: a compiled potential takes one
+        :class:`~schnetpack.model.AtomisticModel`, not an ensemble.
         """
         loaded = nn.ModuleList(
             [
