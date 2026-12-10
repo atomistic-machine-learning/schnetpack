@@ -8,7 +8,9 @@
 #   98,855 / 12,356 / 12,358), centered by geometry, all pairs of each molecule;
 # - noise: ln sigma ~ N(-0.7, 1.2^2) truncated at sigma_max = 30 A, x_t = x0 + sigma eps
 #   (eps not mean-free), label F = 2 (x0 - x_t), loss weight min(1, 1/sigma^2), mean
-#   over atoms and xyz;
+#   over atoms and xyz (our label is x0 - x_t, half of it, so our loss is a quarter
+#   of gpff's: the gradient clip and the loss skip below are a quarter of gpff's 1
+#   and 1e3);
 # - model: PaiNN 4 x 256, 600 Gaussians on a 150 A cosine cutoff (every pair of a QM9
 #   molecule), a gated-equivariant vector head of 3 layers, no time input;
 # - training: AdamW 1e-4 without weight decay, batch 512, gradient norm clipped at 1,
@@ -117,8 +119,8 @@ task:
   scheduler_args:
     patience: 250
     cooldown: 10
-  grad_clip: 1.0
-  skip_loss_above: 1000.0
+  grad_clip: 0.25
+  skip_loss_above: 250.0
   compile: true
   cuda_graph: true
 

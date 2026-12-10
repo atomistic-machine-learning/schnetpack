@@ -444,6 +444,23 @@ def test_loading_refuses_a_newer_format(tmp_path):
         spk.load_model(path)
 
 
+def test_a_format_1_pseudo_force_model_is_refused(tmp_path):
+    # format 1 trained the pseudo force 2 (x0 - x_t), format 2 trains x0 - x_t
+    path = saved(tmp_path)
+    parametrization = {"_target_": "schnetpack.generative.PseudoForceParametrization"}
+    edit(
+        path,
+        lambda h: h.update(
+            format=1, generative={"positions": {"parametrization": parametrization}}
+        ),
+    )
+
+    with pytest.raises(ValueError, match="pseudo force 2"):
+        spk.load_model(path)
+    with pytest.raises(ValueError, match="pseudo force 2"):
+        spk.load_hyperparameters(path)
+
+
 def test_a_model_scripts_and_deep_copies(tmp_path):
     model = trained(potential(postprocessors=[trn.AddOffsets("energy", add_mean=True)]))
 
@@ -523,7 +540,8 @@ def test_a_saved_format_1_model_loads_with_the_same_outputs():
 
     outputs = spk.load_model(FORMAT_1)(batch())
 
-    assert spk.load_hyperparameters(FORMAT_1)["format"] == 1
+    # read in the current format
+    assert spk.load_hyperparameters(FORMAT_1)["format"] == FORMAT
     assert sorted(outputs) == sorted(expected)
     # the model computes in float32 and casts its outputs to float64: the stored
     # values are met to float32 accuracy on another platform or Python version

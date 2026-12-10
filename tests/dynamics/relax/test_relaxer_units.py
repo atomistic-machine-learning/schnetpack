@@ -387,15 +387,15 @@ def test_zero_step_limit_evaluates_the_start():
 
 
 def test_lbfgs_on_a_pseudo_force_starts_with_the_gpff_jump():
-    """alpha = 2 by default, so the first step x + F/2 lands on x0."""
+    """alpha = 1 by default, so the first step x + F lands on x0."""
 
     def gpff(batch):
-        return {"prediction": -2.0 * batch[properties.R]}  # x0 = 0
+        return {"prediction": -batch[properties.R]}  # x0 = 0
 
     inputs = make_inputs([3, 2])
     inputs[properties.R] *= 0.1
     relaxer = make_relaxer(ForceCalculator(gpff, kind="pseudo"), maxstep=1.0)
-    assert relaxer.H0 == pytest.approx(0.5)
+    assert relaxer.H0 == pytest.approx(1.0)
 
     relaxed = relaxer.run(inputs, 1)
     torch.testing.assert_close(relaxed[properties.R], torch.zeros(5, 3))

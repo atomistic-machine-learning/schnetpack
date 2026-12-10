@@ -399,7 +399,7 @@ def test_pseudo_force_parametrization_returns_its_output_untouched():
 
 @pytest.mark.parametrize("cls", PARAM_CLASSES, ids=lambda c: c.__name__)
 def test_noise_and_pseudo_force_follow_from_score_and_x0(cls):
-    # eps = -sigma score and F = 2 (x0 - x_t), whichever route computes them
+    # eps = -sigma score and F = x0 - x_t, whichever route computes them
     schedule = VP()
     p = cls()
     torch.manual_seed(0)
@@ -413,13 +413,13 @@ def test_noise_and_pseudo_force_follow_from_score_and_x0(cls):
     )
     torch.testing.assert_close(
         p.to_pseudo_force(schedule, output, x_t, t),
-        2.0 * (p.to_x0(schedule, output, x_t, t) - x_t),
+        p.to_x0(schedule, output, x_t, t) - x_t,
     )
 
 
 def test_pseudo_force_magnitude_carries_b_on_a_ve_schedule():
     # The claim the parametrization exists for: on VE a = 1, so the target
-    # collapses to -2 b x1 and the spread of F/2 estimates b. This is what
+    # collapses to -b x1 and the spread of F estimates b. This is what
     # lets a GPFF head do without a time input.
     process = GaussianInterpolant(VE(2e-4, 1.0))
     p = PseudoForceParametrization()
@@ -432,13 +432,13 @@ def test_pseudo_force_magnitude_carries_b_on_a_ve_schedule():
         b = process.schedule.b(t)[0].item()
 
         target = p.target(process.schedule, x0, x1, t)
-        assert torch.allclose(target, -2.0 * b * x1, rtol=1e-9, atol=1e-9)
+        assert torch.allclose(target, -b * x1, rtol=1e-9, atol=1e-9)
         # b read back off the prediction alone, told nothing about t
-        assert (0.5 * target).std().item() == pytest.approx(b, rel=0.05)
+        assert target.std().item() == pytest.approx(b, rel=0.05)
 
 
 def test_pseudo_force_recovers_x0_where_a_b_division_would_not():
-    # x0 = x_t + F/2 never divides, so unlike the score route it is exact as
+    # x0 = x_t + F never divides, so unlike the score route it is exact as
     # b -> 0 rather than 0/0.
     process = GaussianInterpolant(VE(2e-4, 1.0))
     p = PseudoForceParametrization()
@@ -448,7 +448,7 @@ def test_pseudo_force_recovers_x0_where_a_b_division_would_not():
     t = torch.zeros(8, dtype=torch.float64)  # b = b_min
 
     x0_hat = p.to_x0(process.schedule, output, x_t, t)
-    assert torch.allclose(x0_hat, x_t + 0.5 * output)
+    assert torch.allclose(x0_hat, x_t + output)
     assert torch.isfinite(x0_hat).all()
 
 

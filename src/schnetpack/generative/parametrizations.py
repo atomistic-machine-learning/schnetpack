@@ -149,8 +149,8 @@ class Parametrization(abc.ABC):
         x_t: torch.Tensor,
         t: torch.Tensor,
     ) -> torch.Tensor:
-        """Pseudo force F = 2 (x0 - x_t), from the raw output."""
-        return 2.0 * (self.to_x0(schedule, output, x_t, t) - x_t)
+        """Pseudo force F = x0 - x_t, from the raw output."""
+        return self.to_x0(schedule, output, x_t, t) - x_t
 
 
 class ScoreParametrization(Parametrization):
@@ -258,12 +258,12 @@ class VelocityParametrization(Parametrization):
 
 class PseudoForceParametrization(Parametrization):
     """
-    The head predicts the pseudo force F = 2 (x0 - x_t) (GPFF convention).
-    Any schedule.
+    The head predicts the pseudo force F = x0 - x_t, half of GPFF's
+    2 (x0 - x_t). Any schedule.
 
-    Recovering x0 = x_t + F/2 needs neither division nor sigma, which is what
+    Recovering x0 = x_t + F needs neither division nor sigma, which is what
     :class:`~schnetpack.dynamics.optimize.DirectDenoising` relies on. On a VE
-    path the target is -2 b x1, so the norm of F carries the noise level and
+    path the target is -b x1, so the norm of F carries the noise level and
     the head needs no time input; the target's scale then runs with b, so pass
     ``weight=lambda t: (1 / schedule.b(t)**2).clamp(max=1.0)`` to the loss.
     """
@@ -271,17 +271,17 @@ class PseudoForceParametrization(Parametrization):
     def target(self, schedule, x0, x1, t):
         a = expand_t(schedule.a(t), x0)
         b = expand_t(schedule.b(t), x1)
-        return 2.0 * ((1.0 - a) * x0 - b * x1)
+        return (1.0 - a) * x0 - b * x1
 
     def to_x0(self, schedule, output, x_t, t):
         # Direct, and exact at b = 0 — the definition of F rearranged.
-        return x_t + 0.5 * output
+        return x_t + output
 
     def to_pseudo_force(self, schedule, output, x_t, t):
         return output
 
     def to_score(self, schedule, output, x_t, t):
-        # Tweedie on the recovered x0; for VE this reduces to F / (2 sigma^2).
+        # Tweedie on the recovered x0; for VE this reduces to F / sigma^2.
         a = expand_t(schedule.a(t), x_t)
         sigma = expand_t(schedule.sigma(t), x_t)
         return (a * self.to_x0(schedule, output, x_t, t) - x_t) / sigma**2

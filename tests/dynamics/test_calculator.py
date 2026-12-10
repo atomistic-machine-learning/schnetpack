@@ -344,7 +344,7 @@ def test_a_pseudo_force_model_sees_time_zero_and_returns_a_length():
 
     def gpff(batch):
         seen["t"] = batch[properties.t]
-        return {"prediction": -2.0 * batch[properties.R]}
+        return {"prediction": -batch[properties.R]}
 
     batch = angstrom_batch()
     batch[properties.t] = torch.ones(3)
@@ -352,8 +352,8 @@ def test_a_pseudo_force_model_sees_time_zero_and_returns_a_length():
         calculator = ForceCalculator(gpff, kind="pseudo", position_unit=unit)
         forces = calculator.forces(batch)
         assert torch.equal(seen["t"], torch.zeros(3))
-        # the jump x + F/2 lands on the model's x0 = 0 in any unit
-        torch.testing.assert_close(batch[properties.R] + forces / 2, torch.zeros(3, 3))
+        # the jump x + F lands on the model's x0 = 0 in any unit
+        torch.testing.assert_close(batch[properties.R] + forces, torch.zeros(3, 3))
     assert not calculator.physical
     assert not calculator.enable_grad
 

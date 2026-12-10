@@ -524,7 +524,7 @@ def test_pseudo_force_guidance_is_added_as_a_length():
 
 
 def test_direct_denoising_relaxes_onto_a_restraint():
-    # a flat pseudo-force: the jump x + F/2 follows the restraint alone
+    # a flat pseudo-force: the jump x + F follows the restraint alone
     batch = restrained_batch([3, 3], [[(0, 2)], [(0, 1)]], [1.3, 0.9], [5.0, 5.0])
     calculator = ForceCalculator(
         IDLE, kind="pseudo", guidance=[HarmonicRestraint(weight=0.1)]

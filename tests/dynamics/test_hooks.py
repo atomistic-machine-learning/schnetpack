@@ -161,7 +161,7 @@ def test_scaffold_direct_denoising_model_sees_clean_scaffold():
 
     def model(x, t):
         seen.append(x[mask].clone())
-        return -x  # pseudo force pulling everything to the origin
+        return 1.0 - x  # pseudo force pulling everything to (1, 1)
 
     sampler = direct_denoising(model, hooks=[FreezeScaffold()])
     out = sampler.run(sampler.prior(scaffold_batch(mask, reference)), 6)
@@ -170,7 +170,8 @@ def test_scaffold_direct_denoising_model_sees_clean_scaffold():
     # the scaffold atoms are fixed: held and overwritten
     assert all(torch.equal(s, reference[mask]) for s in seen)
     assert torch.equal(x[mask], reference[mask])
-    assert not torch.allclose(x[~mask], torch.zeros(2, 2))  # still moved
+    # the free atoms jumped to the model's x0, not to the reference's zeros
+    torch.testing.assert_close(x[~mask], torch.ones(2, 2))
 
 
 def test_scaffold_sampler_model_sees_clean_scaffold():

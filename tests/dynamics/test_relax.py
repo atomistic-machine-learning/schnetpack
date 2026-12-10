@@ -34,7 +34,7 @@ def test_direct_denoising_ends_on_the_x0_estimate():
     process = GaussianInterpolant(VE(0.01, 3.0))
 
     def model(x, t):
-        return 2.0 * (mu0 - x)  # pseudo force straight to mu0
+        return mu0 - x  # pseudo force straight to mu0
 
     sampler = gpff(batch_model(model), process)
 
@@ -104,12 +104,12 @@ def test_direct_denoising_runs_on_a_pseudo_force_only():
 
 
 def test_direct_denoising_stops_on_fmax():
-    # F = 2 (0 - x): the first jump lands on 0, the second check stops the run
+    # F = 0 - x: the first jump lands on 0, the second check stops the run
     calls = []
 
     def model(batch):
         calls.append(None)
-        return {"prediction": -2.0 * batch[properties.R]}
+        return {"prediction": -batch[properties.R]}
 
     batch = {
         properties.R: torch.randn(3, 3),

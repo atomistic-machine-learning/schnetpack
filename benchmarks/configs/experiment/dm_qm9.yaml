@@ -2,7 +2,8 @@
 #
 # Time-aware diffusion model (DM) on QM9: the baseline of the GPFF paper. Settings of
 # gpff's run dm_t_aware_seed999 (GPFF paper, Table S1, and that run's config.yaml),
-# which are those of gpff_qm9.yaml except for the label, the loss weight and the head:
+# which are those of gpff's GPFF run (gpff_qm9.yaml) except for the label, the loss
+# weight and the head:
 #
 # - data: gpff's filtered QM9 (123,569 molecules) and split (split_seed999.npz),
 #   centered by geometry, all pairs of each molecule;

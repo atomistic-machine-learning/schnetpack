@@ -6,7 +6,7 @@ A calculator runs a model for one family of drivers:
 - :class:`ForceCalculator` hands the time-free drivers a force at the
   current structures. Its ``kind`` says which: a *physical* force, the
   negative gradient of an energy, in eV/Angstrom; or a *pseudo* force, a
-  displacement such as GPFF's 2 (x0 - x), in Angstrom, with no energy
+  displacement x0 - x, in Angstrom, with no energy
   behind it. It adds its :mod:`~schnetpack.dynamics.guidance` terms to the
   forces, so a driver sees only the guided force.
 - :class:`FieldCalculator` hands the
@@ -205,8 +205,8 @@ class ForceCalculator(Calculator):
       is reported rather than run on. Runs with autograd enabled by default,
       for models that differentiate their energy.
     - ``"pseudo"``: a displacement toward the data with no energy behind it,
-      such as GPFF's F = 2 (x0 - x). It is a length, so it comes back in
-      Angstrom. The model sees the path time 0 under ``time_key``: a
+      F = x0 - x (half of GPFF's 2 (x0 - x)). It is a length, so it comes
+      back in Angstrom. The model sees the path time 0 under ``time_key``: a
       time-free driver has no noise level to report.
 
     :meth:`forces` adds the guidance terms — restraints such as
@@ -215,7 +215,7 @@ class ForceCalculator(Calculator):
     the energies of the terms that have one; the outputs of a plain call are
     the model's alone. On a physical force the weight is a plain
     factor. A pseudo-force is minus the gradient of the pseudo-energy
-    ||x - x0||^2, in Angstrom^2, and a term of energy E enters it as w E: the
+    ||x - x0||^2 / 2, in Angstrom^2, and a term of energy E enters it as w E: the
     weight converts eV to Angstrom^2, so it is in Angstrom^2/eV, and the
     weighted term w F is in Angstrom like the pseudo-force.
 
@@ -227,7 +227,7 @@ class ForceCalculator(Calculator):
     pseudo-force model trained on data in Angstrom runs.
 
     The drivers read ``kind`` for the defaults that depend on it: the L-BFGS
-    starting curvature (70 eV/Angstrom^2 or 2) and the unit of the stop
+    starting curvature (70 eV/Angstrom^2 or 1) and the unit of the stop
     tolerance (eV/Angstrom or Angstrom).
     """
 
