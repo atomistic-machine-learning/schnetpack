@@ -259,10 +259,9 @@ def _csp(path: str, generated: list[Atoms], valid: np.ndarray, truth: str) -> di
 
 def _relax(crystals: list[Atoms], calculator, fmax: float, steps: int, batch_size: int):
     """The crystals relaxed with ``calculator``, cell and positions, ``batch_size`` at
-    a time; their energies before and after, in eV; which are converged: at the
-    relaxed crystal the largest force on an atom, and on the cell (a row of the
-    virial over the number of atoms), is below ``fmax``; and the forces on the atoms
-    before, in eV/Å."""
+    a time; their energies before and after, in eV; which are converged, by the
+    relaxer's own stop test (the largest force, cell rows included, below
+    ``fmax``); and the forces on the atoms before, in eV/Å."""
     from schnetpack.dynamics import LBFGS
     from schnetpack.interfaces.ase_interface import atoms_to_batch, batch_to_atoms
 
@@ -282,14 +281,7 @@ def _relax(crystals: list[Atoms], calculator, fmax: float, steps: int, batch_siz
         ]
         batch = relaxer.run(batch, steps)
         after += calculator.energy(batch).flatten().tolist()
-        n_atoms = batch[properties.n_atoms]
-        volume = torch.linalg.det(batch[properties.cell].view(-1, 3, 3)).abs()
-        on_cell = calculator.stress(batch) * (volume / n_atoms)[:, None, None]
-        largest = on_cell.norm(dim=-1).amax(dim=-1)
-        largest = largest.scatter_reduce(
-            0, batch[properties.idx_m], calculator.forces(batch).norm(dim=-1), "amax"
-        )
-        converged += (largest < fmax).tolist()
+        converged += relaxer.converged.tolist()
         relaxed += batch_to_atoms(batch)
     return relaxed, before, after, converged, forces
 

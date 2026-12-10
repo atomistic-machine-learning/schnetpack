@@ -192,3 +192,17 @@ def test_cell_steps_refuse_a_structure_without_a_cell():
     start = to_batch([make_crystals()[0], molecule("H2O")])
     with pytest.raises(ValueError, match=r"structures \[1\]"):
         relaxer().run(start, MAX_STEPS)
+
+
+def test_the_relaxer_reports_which_structures_passed_its_stop_test():
+    crystals = make_crystals()
+    done = relaxer()
+    done.run(to_batch(crystals), MAX_STEPS)
+    assert done.converged.tolist() == [True, True, True]
+    early = relaxer()
+    early.run(to_batch(crystals), 2)
+    assert not early.converged.any()
+    calculator = ForceCalculator(EMTModel(stress=True), stress_key="stress")
+    descent = dynamics.GradientDescent(calculator, step_size=0.01, relax_cell=True)
+    descent.run(to_batch(crystals[:1]), 2)
+    assert descent.converged is None

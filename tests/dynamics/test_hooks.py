@@ -305,7 +305,8 @@ def test_freeze_scaffold_costs_one_model_call_per_step(optimizer, options):
         **options,
     )
     out = run.run(batch, 10)
-    assert len(calls) <= 11
+    # one call per step, plus the convergence test at the final batch
+    assert len(calls) <= 12
     assert torch.equal(out[properties.R][mask], reference[mask])
 
 

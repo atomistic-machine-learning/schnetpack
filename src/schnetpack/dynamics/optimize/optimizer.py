@@ -71,6 +71,9 @@ class Optimizer(Dynamics):
     stops before ``n_steps``, so a hook's final
     ``after_step(step == n_steps)`` only fires when the step limit is reached;
     its ``end`` runs either way.
+
+    After :meth:`run`, ``converged`` holds which structures of the final batch
+    pass the stop test, ``(n_structures,)`` boolean; None without ``fmax``.
     """
 
     def __init__(
@@ -120,6 +123,7 @@ class Optimizer(Dynamics):
         self.key = key
         self.fmax = fmax
         self.relax_cell = relax_cell
+        self.converged: torch.Tensor | None = None
 
     def forces(self, batch: Mapping[str, Any]) -> torch.Tensor:
         """
@@ -266,6 +270,9 @@ class Optimizer(Dynamics):
                         ),
                     }
                 batch = self.after_step(batch, i + 1, n_steps)
+            else:  # the step limit: the test at the final batch
+                converged = self._converged(batch, cell_rows, idx_m)
+            self.converged = converged
         finally:
             self.end_run(batch)
         return batch

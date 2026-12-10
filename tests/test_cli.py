@@ -826,6 +826,22 @@ def test_spk_evaluate_relaxes_crystals_with_the_calculator_it_is_given(tmp_path)
     ).returncode != 0  # the energies of a hull come from a calculator
 
 
+def test_spk_evaluate_counts_as_converged_what_its_relaxer_stopped_on():
+    """A strained Ag crystal the relaxer stops on with fmax 0.05: its largest
+    generalized force (cell rows n log F) is below it, a raw virial row is not."""
+    from schnetpack.cli.evaluate import _relax
+    from schnetpack.dynamics import ForceCalculator
+
+    from .dynamics.relax.test_relaxer_vs_ase import EMTModel
+
+    crystal = bulk("Ag", cubic=True)
+    strain = np.random.default_rng(109).normal(scale=0.08, size=(3, 3))
+    crystal.set_cell(crystal.cell @ (np.eye(3) + strain), scale_atoms=True)
+    crystal.rattle(0.05, seed=109)
+    calculator = ForceCalculator(EMTModel(stress=True), stress_key="stress")
+    assert _relax([crystal], calculator, 0.05, 500, 1)[3] == [True]
+
+
 def test_spk_evaluate_matches_predicted_crystals_with_their_truth(tmp_path):
     pytest.importorskip("pymatgen")
     pytest.importorskip("smact")
