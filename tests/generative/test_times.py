@@ -13,6 +13,7 @@ from schnetpack.generative import (
     GaussianInterpolant,
     IndependentTimes,
     Interpolant,
+    InverseSigmoidSNR,
     LogNormalTimes,
     NormalTimes,
     PseudoForceParametrization,
@@ -260,6 +261,17 @@ def test_adaptive_times_need_a_finite_axis():
         AdaptiveTimes(GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0)))
     with pytest.raises(ValueError, match="give t_min and t_max"):
         AdaptiveTimes(GaussianInterpolant(VPCosine()))
+    exploding = GaussianInterpolant(InverseSigmoidSNR(variance="exploding"))
+    with pytest.raises(ValueError, match="give t_min and t_max"):
+        AdaptiveTimes(exploding, t_max=1.0)  # b(1) = inf
+
+
+def test_adaptive_times_take_a_schedule_of_many_decades():
+    # b(t_min) = 2.5e-10: small, but neither 0 nor infinite
+    schedule = InverseSigmoidSNR(eta=1.6, variance="exploding")
+    sampler = AdaptiveTimes(GaussianInterpolant(schedule))
+    assert sampler.u_min == pytest.approx(-22.1, abs=0.05)
+    assert sampler.u_max == pytest.approx(0.0, abs=0.05)
 
 
 def test_an_adaptive_draw_is_a_few_operations_whatever_its_size(ve):

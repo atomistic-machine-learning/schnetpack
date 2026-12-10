@@ -11,6 +11,7 @@ import pytest
 import pytorch_lightning as pl
 import torch
 from ase import Atoms
+from omegaconf import OmegaConf
 from pytorch_lightning.loggers import TensorBoardLogger
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
@@ -22,12 +23,16 @@ from schnetpack.generative import (
     AdaptiveTimes,
     Diffuse,
     EpsParametrization,
+    FlowMatching,
     GaussianInterpolant,
     GaussianPrior,
+    Interpolant,
+    InverseSigmoidSNR,
     UniformTimes,
     Variable,
     VariableOutput,
     VELinear,
+    VelocityParametrization,
 )
 from schnetpack.lightning import (
     AdaptTimes,
@@ -188,6 +193,35 @@ def test_the_bins_give_back_the_validation_loss_and_go_to_tensorboard(tmp_path):
     events = EventAccumulator(logger.log_dir, size_guidance={"images": 0})
     events.Reload()
     assert len(events.Images("loss_per_time")) == 2
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        VELinear(t_min=0.0),
+        VELinear(),
+        FlowMatching(),
+        InverseSigmoidSNR(variance="preserving"),
+        InverseSigmoidSNR(variance="exploding"),
+    ],
+    ids=["velinear-0", "velinear", "flow", "sigmoid-vp", "sigmoid-ve"],
+)
+def test_the_stock_loss_per_time_config_builds_its_axis(schedule):
+    config = os.path.join(
+        os.path.dirname(spk.__file__), "configs", "callbacks", "loss_per_time.yaml"
+    )
+    values = OmegaConf.to_container(OmegaConf.load(config).loss_per_time)
+    values.pop("_target_")
+    variable = Variable(
+        name="positions",
+        view=properties.R,
+        per="atom",
+        noising=Interpolant(schedule),
+        parametrization=VelocityParametrization(),
+        output_key="velocity",
+    )
+    axis = LossPerTime(**values)._axis(Diffuse([variable]))
+    assert math.isfinite(axis.u_min) and math.isfinite(axis.u_max)
 
 
 def test_even_times_fill_the_bins_alike_and_leave_training_alone(tmp_path):

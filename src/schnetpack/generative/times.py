@@ -221,7 +221,9 @@ class AdaptiveTimes(TimeSampler):
         ends = torch.tensor([self.t_min, self.t_max], dtype=torch.float64)
         self.u_min, self.u_max = self.u(ends).tolist()
         # the noise at t_min and the signal at t_max, which may be 0 up to rounding
-        if min(float(self.schedule.b(ends)[0]), float(self.schedule.a(ends)[1])) < 1e-9:
+        # (VPCosine's a(1) is 6e-17), or infinite
+        least = min(float(self.schedule.b(ends)[0]), float(self.schedule.a(ends)[1]))
+        if least < 1e-14 or not math.isfinite(self.u_min + self.u_max):
             raise ValueError(
                 f"the noise-to-signal ratio is 0 or infinite at an end of "
                 f"[{self.t_min}, {self.t_max}]: give t_min and t_max inside it"
