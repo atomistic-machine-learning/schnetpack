@@ -422,6 +422,18 @@ class PeriodicInterpolant(Interpolant):
         return x_t, x0, x0 + d, t
 
 
+def _check_keep_ends_near_zero(schedule: Schedule, cls: type) -> None:
+    """Raise unless a(t_max), the share of types a discrete noising keeps at
+    the start of sampling, is at most 0.01."""
+    a_end = float(schedule.a(torch.tensor(schedule.t_max, dtype=torch.float64)))
+    if a_end > 0.01:
+        raise ValueError(
+            f"{cls.__name__} keeps a share a(t_max) = {a_end:.3g} of the types "
+            "at t_max, where sampling starts from no information; use a "
+            "schedule whose a(t) falls to 0, e.g. FlowMatching"
+        )
+
+
 class MaskNoising(ForwardNoising):
     """
     Absorbing-state masking of atom types (D3PM): each atom keeps its type
@@ -440,7 +452,11 @@ class MaskNoising(ForwardNoising):
         Args:
             schedule: its a(t) is the probability to keep a type, falling
                 from 1 at t = 0 to 0 at t = 1
+
+        Raises:
+            ValueError: if a(t_max) exceeds 0.01.
         """
+        _check_keep_ends_near_zero(schedule, type(self))
         self.schedule = schedule
         self.prior = MaskPrior()
 
@@ -495,7 +511,11 @@ class CategoricalNoising(ForwardNoising):
                 over the classes, :data:`~schnetpack.generative.priors.MASK`
                 excluded); see :func:`~schnetpack.generative.priors.uniform_base`
                 and :func:`schnetpack.utils.type_frequencies`
+
+        Raises:
+            ValueError: if a(t_max) exceeds 0.01.
         """
+        _check_keep_ends_near_zero(schedule, type(self))
         self.schedule = schedule
         self.prior = CategoricalPrior(base if base is not None else uniform_base())
         self.base = self.prior.base

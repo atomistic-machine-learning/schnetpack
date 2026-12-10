@@ -312,3 +312,18 @@ def test_a_discrete_head_needs_its_noising():
         CategoricalParametrization(N_CLASSES),
         "y",
     )
+
+
+@pytest.mark.parametrize("noising", ["mask", "categorical"])
+def test_a_discrete_noising_needs_a_keep_probability_that_falls_to_zero(noising):
+    # On VE (a = 1) a discrete noising never changed a type, while sampling
+    # starts from all-MASK or the base: the model never saw its start. The
+    # tolerance on a(t_max) is 0.01, which admits VP (0.0066) and
+    # FlowMatching(t_max=0.999) (0.001).
+    from schnetpack.generative import VP, CategoricalNoising
+
+    cls = MaskNoising if noising == "mask" else CategoricalNoising
+    with pytest.raises(ValueError, match=r"a\(t_max\)"):
+        cls(VE(0.01, 1.0))
+    cls(FlowMatching())
+    cls(VP())
