@@ -629,16 +629,17 @@ class CachedNeighborList(NeighborListWrapper):
             cache_path: Path of caching directory.
             neighbor_list: the neighbor list to use
             nbh_transforms: transforms for manipulating the neighbor lists
-                provided by neighbor_list
-            keep_cache: Keep cache at `cache_location` at the end of training, or copy
+                provided by neighbor_list; they run on every read, since the cache
+                holds the pairs only
+            keep_cache: Keep cache at `cache_path` at the end of training, or copy
                 built/updated cache there from `cache_workdir` (if set). A pre-existing
-                cache at `cache_location` will not be deleted, while a temporary cache
+                cache at `cache_path` will not be deleted, while a temporary cache
                 at `cache_workdir` will always be removed.
             cache_workdir: If this is set, the cache will be build here, e.g. a cluster
                 scratch space for faster performance. An existing cache at
-                `cache_location` is copied here at the beginning of training, and
-                afterwards (if `keep_cache=True`) the final cache is copied to
-                `cache_workdir`.
+                `cache_path` is copied here at the beginning of training, and
+                afterwards (if `keep_cache=True`) the final cache is copied back to
+                `cache_path`.
         """
         super().__init__(neighbor_list, nbh_transforms)
         self.keep_cache = keep_cache
@@ -698,7 +699,7 @@ class CachedNeighborList(NeighborListWrapper):
 
                 if data is None:
                     # now it is safe to calculate and cache
-                    inputs = self._build_neighbors(inputs)
+                    inputs = self.neighbor_list(inputs)
                     data = {
                         properties.idx_i: inputs[properties.idx_i],
                         properties.idx_j: inputs[properties.idx_j],
@@ -709,9 +710,10 @@ class CachedNeighborList(NeighborListWrapper):
                     tmp_file = cache_file + ".tmp"
                     torch.save(data, tmp_file)
                     os.replace(tmp_file, cache_file)
-                    return inputs
 
         inputs.update(data)
+        for nbh_transform in self.nbh_transforms:
+            inputs = nbh_transform(inputs)
         return inputs
 
     def teardown(self):

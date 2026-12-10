@@ -62,3 +62,16 @@ def test_corrupt_cache_is_rebuilt(cached_nbl, inputs, caplog):
     assert "rebuilding it" in caplog.text
     # the rebuilt cache replaced the corrupt file
     assert_same_neighbors(torch.load(cache_file, weights_only=True), reference)
+
+
+def test_the_list_transforms_run_on_every_read(tmp_path, cutoff, inputs):
+    from schnetpack.transform import CollectAtomTriples
+
+    cached = CachedNeighborList(
+        cache_path=str(tmp_path / "cache"),
+        neighbor_list=ASENeighborList(cutoff),
+        nbh_transforms=[CollectAtomTriples()],
+    )
+    built, read = cached(dict(inputs)), cached(dict(inputs))
+    for key in (structure.idx_i_triples, structure.idx_j_triples):
+        torch.testing.assert_close(read[key], built[key])
