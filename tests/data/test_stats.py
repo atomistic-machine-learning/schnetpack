@@ -166,3 +166,13 @@ def test_estimated_atomrefs_of_one_molecule_set_up(tmp_path, cache):
     counts = torch.bincount(torch.tensor(ETHANOL), minlength=100).double()
     energies = torch.cat([dm.dataset[i][ENERGY] for i in dm.train_idx])
     torch.testing.assert_close(offsets.atomref @ counts, energies.double().mean())
+
+
+def test_the_statistics_passes_leave_the_global_generator_untouched(stats_dbpath):
+    # a run that computes the statistics and one that reads them from a file
+    # draw the same seeds after
+    data = ASEAtomsData(stats_dbpath)
+    state = torch.random.get_rng_state()
+    calculate_stats(data, divide_by_atoms={ENERGY: True}, indices=list(range(10)))
+    estimate_atomrefs(data, is_extensive={ENERGY: True}, indices=list(range(10)))
+    assert torch.equal(state, torch.random.get_rng_state())

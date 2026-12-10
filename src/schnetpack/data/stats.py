@@ -59,7 +59,9 @@ def calculate_stats(
     Returns:
         Mapping from property name to `(mean, std)` tensors.
     """
-    loader_kwargs = loader_kwargs or {}
+    # a generator of its own: each pass draws a seed from it, which would
+    # advance the global one only in a run that computes the statistics
+    loader_kwargs = {"generator": torch.Generator(), **(loader_kwargs or {})}
     dataset = _raw_view(dataset, indices)
 
     dataloader = AtomsLoader(
@@ -147,7 +149,9 @@ def estimate_atomrefs(
     Returns:
         Mapping from property name to estimated atom reference tensor.
     """
-    loader_kwargs = loader_kwargs or {}
+    # a generator of its own: each pass draws a seed from it, which would
+    # advance the global one only in a run that computes the statistics
+    loader_kwargs = {"generator": torch.Generator(), **(loader_kwargs or {})}
     dataset = _raw_view(dataset, indices)
 
     dataloader = AtomsLoader(

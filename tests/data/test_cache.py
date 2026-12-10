@@ -524,6 +524,13 @@ def test_a_cached_loader_leaves_the_global_generator_untouched(dataset, molecule
     assert batches and torch.equal(state, torch.random.get_rng_state())
 
 
+def test_making_a_cache_leaves_the_global_generator_untouched(dataset):
+    # a run that makes the cache and one that loads it draw the same seeds after
+    state = torch.random.get_rng_state()
+    AtomsCache.from_dataset(dataset)
+    assert torch.equal(state, torch.random.get_rng_state())
+
+
 @pytest.mark.parametrize("use_cache", [False, True])
 def test_a_loader_moves_the_batches_and_transforms_them(
     dataset, molecules_db, use_cache

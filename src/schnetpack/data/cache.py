@@ -177,6 +177,9 @@ class AtomsCache:
             num_workers=num_workers,
             collate_fn=_columns,
             timeout=600 if num_workers else 0,  # raise rather than hang
+            # of its own: each pass draws a seed from it, which would advance
+            # the global one only in a run that makes the cache
+            generator=torch.Generator(),
         )
         columns: dict[str, list[torch.Tensor]] = {}
         kinds: dict[str, str] = {}  # each property: "atom" or "structure"
