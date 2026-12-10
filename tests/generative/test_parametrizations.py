@@ -12,7 +12,6 @@ from schnetpack.generative import (
     FlowMatching,
     GaussianInterpolant,
     GaussianPrior,
-    HarmonicPrior,
     IdentityCoupling,
     Interpolant,
     MaskNoising,
@@ -25,6 +24,7 @@ from schnetpack.generative import (
     PseudoForceParametrization,
     ScoreParametrization,
     SNRWeight,
+    UniformCellPrior,
     Variable,
     VELinear,
     VelocityParametrization,
@@ -211,7 +211,7 @@ def test_score_and_noise_parametrizations_require_the_gaussian_kernel():
     "noising",
     [
         Interpolant(VP(), coupling=PermutationCoupling()),
-        Interpolant(VP(), prior=HarmonicPrior()),
+        Interpolant(VP(), prior=UniformCellPrior()),
         Interpolant(VP(), prior=GaussianPrior(std=2.0)),
         Interpolant(VE(0.01, 3.0), prior=GaussianPrior(std=1.0)),
         PeriodicInterpolant(FlowMatching()),
@@ -220,7 +220,7 @@ def test_score_and_noise_parametrizations_require_the_gaussian_kernel():
     ],
     ids=[
         "repaired",
-        "harmonic-prior",
+        "uniform-prior",
         "prior-std",
         "prior-below-sigma-max",
         "periodic-uniform",
