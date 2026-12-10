@@ -7,10 +7,12 @@ import pytest
 import torch
 
 from schnetpack import properties
-from schnetpack.dynamics import AncestralUpdate
+from schnetpack.dynamics import AncestralUpdate, FieldCalculator, Sampler
 from schnetpack.generative import (
     MASK,
     VE,
+    CategoricalNoising,
+    CategoricalParametrization,
     Diffuse,
     EpsParametrization,
     FlowMatching,
@@ -21,6 +23,7 @@ from schnetpack.generative import (
     MaskNoising,
     MaskPrior,
     Variable,
+    uniform_base,
 )
 
 T = 1000
@@ -327,3 +330,43 @@ def test_a_discrete_noising_needs_a_keep_probability_that_falls_to_zero(noising)
         cls(VE(0.01, 1.0))
     cls(FlowMatching())
     cls(VP())
+
+
+# --- non-absorbing categorical types: sampling ---------------------------- #
+
+
+def categorical_types(t_min):
+    return Variable(
+        "types",
+        properties.Z,
+        "atom",
+        CategoricalNoising(FlowMatching(t_min, 1.0), uniform_base(N_CLASSES)),
+        CategoricalParametrization(N_CLASSES),
+        "type_logits",
+    )
+
+
+def sample_categorical(v, logits, n_steps):
+    """Run a Sampler from the base with a head that returns ``logits``."""
+    n = logits.shape[0]
+    batch = {
+        properties.Z: torch.zeros(n, dtype=torch.long),
+        properties.idx_m: torch.zeros(n, dtype=torch.long),
+        properties.n_atoms: torch.tensor([n]),
+    }
+    sampler = Sampler(
+        FieldCalculator(lambda batch: {"type_logits": logits}),
+        [AncestralUpdate(v)],
+        [v],
+    )
+    return sampler.run(sampler._start_from(batch), n_steps)[properties.Z]
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_categorical_sampling_never_draws_a_class_outside_the_base(seed):
+    # Zero logits put 1 / N_CLASSES on MASK, which the uniform base excludes.
+    # A type drawn as MASK is absorbing under the posterior (A = a e_MASK,
+    # <A, pi> = 0), so the next step divided 0 by 0 and multinomial raised.
+    torch.manual_seed(seed)
+    z = sample_categorical(categorical_types(1.0 / T), torch.zeros(60, N_CLASSES), 20)
+    assert (z != MASK).all()

@@ -509,7 +509,8 @@ class AncestralUpdate(Update):
         the class k to
             A_k [ (1 - a_s) pi_k c + a_s p0_k / Z_k ],
         A_k = (1 - a) pi_{z_t} + a [k = z_t],  Z_k = (1 - a_s) <A, pi> + a_s A_k,
-        c = sum_k p0_k / Z_k, with p0 = p(z0 | z_t) the ``probs`` field.
+        c = sum_k p0_k / Z_k, with p0 = p(z0 | z_t) the ``probs`` field
+        without the classes outside the base's support.
 
         Args:
             z: types at t, shape (n_atoms,)
@@ -522,6 +523,9 @@ class AncestralUpdate(Update):
         """
         schedule = self.variable.noising.schedule
         pi = self.variable.noising.base.to(device=probs.device, dtype=probs.dtype)
+        # no clean type lies outside the base's support (MASK for a uniform
+        # base); a type drawn there would be absorbing, <A, pi> = 0
+        probs = probs * (pi > 0)
         a_t, a_s = schedule.a(t).to(probs), schedule.a(s).to(probs)
         a = a_t / a_s
         rows = torch.arange(z.shape[0], device=z.device)
