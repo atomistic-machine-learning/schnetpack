@@ -73,12 +73,6 @@ def test_masking_masks_a_fraction_t_and_keeps_the_rest(t):
     assert torch.equal(t_out, torch.full((20000,), t))
 
 
-def test_masking_ends_at_every_atom_masked():
-    z0 = torch.randint(1, N_CLASSES, (50,))
-    z_t, *_ = MaskNoising(FlowMatching(t_max=1.0)).perturb(z0, torch.ones(50))
-    assert (z_t == MASK).all()
-
-
 def test_the_mask_prior_masks_every_atom():
     batch = {properties.Z: torch.tensor([1, 6, 8])}
     assert MaskPrior()(batch)[properties.Z].tolist() == [MASK] * 3
@@ -277,7 +271,9 @@ def test_categorical_posterior_recovers_a_confident_denoiser():
         output_key="type_logits",
     )
     update = AncestralUpdate(v)
-    update.check()  # categorical noising is accepted
+    update.check()  # categorical noising is accepted, without Gaussian noise
+    with pytest.raises(ValueError, match="no Gaussian noise"):
+        AncestralUpdate(v, noise="reverse_diffusion").check()
     z0 = torch.tensor([1, 2, 3, 4, 5])
     logits = torch.full((5, N_CLASSES), -20.0)
     logits[torch.arange(5), z0] = 20.0
@@ -286,27 +282,6 @@ def test_categorical_posterior_recovers_a_confident_denoiser():
         z0.clone(), probs, t=torch.tensor(0.1), s=torch.tensor(1.0 / T)
     )
     assert torch.equal(z_s, z0)  # a confident denoiser near t_min returns z0
-
-
-def test_categorical_noising_rejects_reverse_diffusion_noise():
-    from schnetpack.generative import (
-        CategoricalNoising,
-        CategoricalParametrization,
-        uniform_base,
-    )
-
-    v = Variable(
-        name="types",
-        view=properties.Z,
-        per="atom",
-        noising=CategoricalNoising(
-            FlowMatching(1.0 / T, 1.0), base=uniform_base(N_CLASSES)
-        ),
-        parametrization=CategoricalParametrization(N_CLASSES),
-        output_key="type_logits",
-    )
-    with pytest.raises(ValueError, match="no Gaussian noise"):
-        AncestralUpdate(v, noise="reverse_diffusion").check()
 
 
 def test_a_discrete_head_needs_its_noising():

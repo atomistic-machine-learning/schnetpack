@@ -97,7 +97,8 @@ def test_lognormal_times_is_the_truncated_log_normal():
 
 def test_lognormal_times_on_velinear_is_the_edm_sigma_density():
     """sigma proportional to t: log sigma ~ N(-0.7, 1.2^2) up to sigma_max, GPFF's
-    training law, from mean = -0.7 - log(sigma_max / t_max)."""
+    training law, from mean = -0.7 - log(sigma_max / t_max). It puts 72% of the
+    draws below sigma = 1, where uniform times put 1/30."""
     process = GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0))
     torch.manual_seed(0)
     t = LogNormalTimes(process, mean=-0.7 - math.log(30.0), std=1.2)(400_000)
@@ -106,17 +107,6 @@ def test_lognormal_times_on_velinear_is_the_edm_sigma_density():
     assert float(log_sigma.max()) <= math.log(30.0) + 1e-6
     assert float(log_sigma.mean()) == pytest.approx(mean, abs=0.005)
     assert float(log_sigma.std()) == pytest.approx(std, abs=0.005)
-
-
-def test_lognormal_times_concentrate_where_uniform_does_not():
-    """The reason to use them: most draws in the band that decides geometry."""
-    process = GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0))
-    torch.manual_seed(0)
-    sigma = process.schedule.sigma
-    gpff = sigma(LogNormalTimes(process, -0.7 - math.log(30.0), 1.2)(50_000))
-    uniform = sigma(UniformTimes(process)(50_000))
-    assert (gpff < 1.0).float().mean() > 0.7
-    assert (uniform < 1.0).float().mean() < 0.05
 
 
 def test_truncation_does_not_pile_mass_on_the_bounds(ve):

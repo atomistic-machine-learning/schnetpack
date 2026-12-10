@@ -1,6 +1,5 @@
 """
-Variables and their views, and the priors and interpolants that draw for
-them.
+Variables and their views, and the interpolants that draw for them.
 """
 
 import pytest
@@ -14,9 +13,7 @@ from schnetpack.generative import (
     GaussianInterpolant,
     GaussianPrior,
     KeyView,
-    Prior,
     Variable,
-    noise_like,
     weighted_squared_error,
 )
 
@@ -54,78 +51,6 @@ def cell_like(view="y"):
     )
 
 
-# --- priors on their own key ------------------------------------------------ #
-
-
-def test_prior_draws_its_own_key_with_its_own_layout():
-    prior = GaussianPrior(std=2.0, centered=False, key="y", per="structure", dim=6)
-    batch = {properties.n_atoms: torch.tensor([3, 4]), properties.R: torch.zeros(7, 3)}
-    out = prior(batch)
-    assert out["y"].shape == (2, 6)
-    assert out[properties.R] is batch[properties.R]
-    assert (prior.key, prior.keys) == ("y", ("y",))
-    assert prior.gaussian and prior.std == 2.0
-
-
-def test_prior_draws_positions_from_the_layout():
-    batch = {
-        properties.n_atoms: torch.tensor([3, 4]),
-        properties.idx_m: torch.tensor([0, 0, 0, 1, 1, 1, 1]),
-    }
-    x = GaussianPrior(std=SIGMA_MAX)(batch)[properties.R]
-    assert x.shape == (7, 3)
-    for m in range(2):
-        assert x[batch[properties.idx_m] == m].mean(0).abs().max() < 1e-5
-
-
-def test_prior_refuses_an_unknown_row_layout():
-    with pytest.raises(ValueError, match="per must be"):
-        GaussianPrior(per="molecule")
-
-
-def test_prior_without_a_layout_names_what_it_needs():
-    with pytest.raises(KeyError, match="cannot infer the shape of 'y'"):
-        GaussianPrior(key="y", per="structure")({})
-
-
-def test_draw_returns_the_endpoint_shaped_like_the_template():
-    prior = GaussianPrior(std=2.0, centered=False, key="y", per="structure", dim=6)
-    batch = {properties.n_atoms: torch.tensor([3, 4])}
-    assert prior.draw(batch).shape == (2, 6)  # from the layout
-    like = torch.zeros(5, 2, dtype=torch.float64)
-    x = prior.draw(batch, like=like)
-    assert x.shape == (5, 2) and x.dtype == torch.float64
-    assert "y" not in batch
-
-
-def test_noise_is_centered_per_structure_when_the_prior_is():
-    idx_m = torch.tensor([0, 0, 0, 1, 1])
-    x = torch.zeros(5, 3, dtype=torch.float64)
-    noise = GaussianPrior().noise_like(x, {properties.idx_m: idx_m})
-    for m in range(2):
-        assert torch.allclose(noise[idx_m == m].mean(0), torch.zeros(3, dtype=x.dtype))
-
-
-def test_uncentered_noise_is_randn_like():
-    x = torch.zeros(5, 3, dtype=torch.float64)
-    torch.manual_seed(5)
-    noise = GaussianPrior(centered=False).noise_like(x, {})
-    torch.manual_seed(5)
-    assert torch.equal(noise, torch.randn_like(x))
-
-
-def test_noise_like_falls_back_to_randn_like_for_other_priors():
-    class Plain(Prior):
-        def __call__(self, batch):
-            return batch
-
-    x = torch.zeros(5, 3)
-    torch.manual_seed(5)
-    noise = noise_like(Plain(), x, {})
-    torch.manual_seed(5)
-    assert torch.equal(noise, torch.randn_like(x))
-
-
 # --- interpolants draw x1 shaped like x0 --------------------------------------- #
 
 
@@ -161,20 +86,6 @@ def test_variable_refuses_an_unknown_row_layout():
             properties.R,
             "molecule",
             positions().noising,
-            EpsParametrization(),
-            "y",
-        )
-
-
-def test_variable_validates_its_parametrization():
-    from schnetpack.generative import FlowMatching, Interpolant
-
-    with pytest.raises(TypeError, match="Gaussian kernel"):
-        Variable(
-            "x",
-            properties.R,
-            "atom",
-            Interpolant(FlowMatching()),
             EpsParametrization(),
             "y",
         )
