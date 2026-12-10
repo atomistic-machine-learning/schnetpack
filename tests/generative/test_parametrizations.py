@@ -6,13 +6,16 @@ from schnetpack.generative import (
     VE,
     VP,
     BatchOTCoupling,
+    CategoricalNoising,
     Coupling,
     EpsParametrization,
     FlowMatching,
     GaussianInterpolant,
     GaussianPrior,
+    HarmonicPrior,
     IdentityCoupling,
     Interpolant,
+    MaskNoising,
     OTCoupling,
     Parametrization,
     PCVarianceCoupling,
@@ -20,8 +23,10 @@ from schnetpack.generative import (
     PseudoForceParametrization,
     ScoreParametrization,
     SNRWeight,
+    Variable,
     VELinear,
     VelocityParametrization,
+    VPCosine,
     X0Parametrization,
     expand_t,
 )
@@ -200,27 +205,55 @@ def test_coupling_is_abstract():
 
 def test_score_and_noise_parametrizations_require_the_gaussian_kernel():
     # The score/noise targets are statements about a Gaussian kernel; a
-    # schedule without sigma is refused by validate — which every consumer
-    # calls at its own construction.
+    # schedule without sigma is refused by validate, which a Variable calls
+    # when it is built.
     for cls in GAUSSIAN_ONLY:
         with pytest.raises(TypeError, match="Gaussian kernel"):
-            cls().validate(FlowMatching())
-        # the same head on a Gaussian schedule is fine
-        cls().validate(VP())
+            cls().validate(Interpolant(FlowMatching()))
+        # the same head on a Gaussian interpolant is fine
+        cls().validate(GaussianInterpolant(VP()))
+
+
+@pytest.mark.parametrize(
+    "noising",
+    [
+        Interpolant(VP(), coupling=PermutationCoupling()),
+        Interpolant(VP(), prior=HarmonicPrior()),
+        Interpolant(VP(), prior=GaussianPrior(std=2.0)),
+        MaskNoising(VPCosine()),
+        CategoricalNoising(VPCosine()),
+    ],
+    ids=["repaired", "harmonic-prior", "prior-std", "mask", "categorical"],
+)
+@pytest.mark.parametrize("cls", GAUSSIAN_ONLY, ids=lambda c: c.__name__)
+def test_the_noising_is_judged_not_the_schedule(noising, cls):
+    # VP is a Gaussian schedule, but re-paired endpoints, a prior that is not
+    # isotropic Gaussian, one of another std than sigma_max, or a discrete
+    # noising take the Gaussian kernel away: the variable refuses a score or
+    # noise head
+    with pytest.raises(TypeError, match="Gaussian kernel"):
+        Variable(
+            name="positions",
+            view=properties.R,
+            per="atom",
+            noising=noising,
+            parametrization=cls(),
+            output_key="head",
+        )
 
 
 def test_conditional_expectation_parametrizations_accept_any_process():
     plain = Interpolant(VE(6e-3, 30.0), coupling=PCVarianceCoupling())
     for cls in ANY_PROCESS:
-        cls().validate(plain.schedule)  # must not raise
+        cls().validate(plain)  # must not raise
 
 
 def test_gpff_pseudo_force_runs_on_any_configuration():
     # The headline: swapping the prior/coupling is one argument, not a new
     # process class. Plain GPFF is a Gaussian VE; shape-prior or aligned-noise
     # GPFF is the same parametrization on the same class, reconfigured.
-    PseudoForceParametrization().validate(VE(0.3, 30.0))
-    PseudoForceParametrization().validate(FlowMatching())
+    PseudoForceParametrization().validate(GaussianInterpolant(VE(0.3, 30.0)))
+    PseudoForceParametrization().validate(Interpolant(FlowMatching()))
 
 
 def test_parametrization_is_abstract():

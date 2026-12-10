@@ -847,7 +847,8 @@ def test_updates_must_fit_the_noising():
         def perturb(self, x0, t=None, batch=None, groups=None):
             return x0, x0, None, None
 
-    swap = Variable("swap", properties.R, "atom", Swap(), EpsParametrization(), "y")
+    # an eps head refuses this noising itself; an x0 head leaves it to the update
+    swap = Variable("swap", properties.R, "atom", Swap(), X0Parametrization(), "y")
     with pytest.raises(TypeError, match="interpolant"):
         Sampler(calculator, [ODEUpdate(swap)], [swap])
 

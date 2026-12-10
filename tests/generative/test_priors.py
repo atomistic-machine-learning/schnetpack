@@ -129,7 +129,7 @@ def test_a_gaussian_interpolant_accepts_it():
 
 
 def test_the_noise_parametrization_accepts_it():
-    EpsParametrization().validate(GaussianInterpolant(VE(2e-3, 10.0)).schedule)
+    EpsParametrization().validate(GaussianInterpolant(VE(2e-3, 10.0)))
 
 
 # --- the two entry points -------------------------------------------------- #

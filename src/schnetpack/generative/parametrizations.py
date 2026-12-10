@@ -5,8 +5,8 @@ A parametrization is stateless field math; every method takes the
 :class:`~schnetpack.generative.schedules.Schedule` it applies to. It owns the
 training target (:meth:`Parametrization.target`) and the conversions of a raw
 output into the canonical fields (``to_score``, ``to_velocity``, ``to_x0``).
-Consumers that pair it with a schedule call :meth:`Parametrization.validate`
-at construction. The model stays a bare callable that returns the raw head;
+A :class:`~schnetpack.generative.variables.Variable` calls
+:meth:`Parametrization.validate` with its noising when it is built. The model stays a bare callable that returns the raw head;
 the sampler's updates convert it with the parametrization of its
 :class:`~schnetpack.generative.variables.Variable`.
 Theory and the catalog: :doc:`/generative/theory/parametrizations`.
@@ -17,9 +17,13 @@ import abc
 import torch
 import torch.nn.functional as F
 
-from schnetpack.generative.noising import expand_t
+from schnetpack.generative.noising import (
+    ForwardNoising,
+    GaussianInterpolant,
+    expand_t,
+)
 from schnetpack.generative.priors import MASK
-from schnetpack.generative.schedules import GaussianSchedule, Schedule
+from schnetpack.generative.schedules import Schedule
 from schnetpack.generative.sde import SDE
 
 __all__ = [
@@ -36,15 +40,21 @@ __all__ = [
 ]
 
 
-def _require_gaussian(schedule: Schedule, cls: type) -> None:
-    """Raise unless ``schedule`` is a Gaussian schedule."""
-    if not isinstance(schedule, GaussianSchedule):
+def _require_gaussian(noising: ForwardNoising, cls: type) -> None:
+    """Raise unless ``noising`` is a Gaussian interpolant: a Gaussian schedule, an
+    isotropic Gaussian prior of std sigma_max and independent pairs."""
+    if not isinstance(noising, GaussianInterpolant):
+        parts = [
+            type(getattr(noising, key)).__name__
+            for key in ("schedule", "prior", "coupling")
+            if hasattr(noising, key)
+        ]
         raise TypeError(
             f"{cls.__name__} regresses a target that is a statement about a "
-            f"Gaussian kernel, which needs a GaussianSchedule; got "
-            f"{type(schedule).__name__}. Switch to a velocity, x0 or "
-            "pseudo-force parametrization — those targets are plain "
-            "conditional expectations, valid for any schedule."
+            "Gaussian kernel p(x_t | x0), which needs a GaussianInterpolant; got "
+            f"{type(noising).__name__}({', '.join(parts)}). Switch to a velocity, "
+            "x0 or pseudo-force parametrization — those targets are plain "
+            "conditional expectations, valid for any noising."
         )
 
 
@@ -67,8 +77,8 @@ class Parametrization(abc.ABC):
     then steps it on any interpolant.
     """
 
-    def validate(self, schedule: Schedule) -> None:  # noqa: B027 - optional hook
-        """Raise unless this parametrization's target is meaningful for ``schedule``."""
+    def validate(self, noising: ForwardNoising) -> None:  # noqa: B027 - optional hook
+        """Raise unless this parametrization's target is meaningful for ``noising``."""
 
     # -- training --------------------------------------------------------- #
 
@@ -155,14 +165,15 @@ class Parametrization(abc.ABC):
 
 class ScoreParametrization(Parametrization):
     """
-    The head predicts the score directly. Requires the Gaussian kernel.
+    The head predicts the score directly. Requires the Gaussian kernel of a
+    :class:`~schnetpack.generative.noising.GaussianInterpolant`.
 
     The target -x1 / (b std^2) spans whatever range b does; on a VE schedule
     pass ``weight=lambda t: schedule.b(t)**2`` to the loss.
     """
 
-    def validate(self, schedule):
-        _require_gaussian(schedule, type(self))
+    def validate(self, noising):
+        _require_gaussian(noising, type(self))
 
     def target(self, schedule, x0, x1, t):
         # score of p(x_t | x0): -(x_t - a x0) / sigma^2 = -x1 / (b std^2)
@@ -175,11 +186,13 @@ class ScoreParametrization(Parametrization):
 class EpsParametrization(Parametrization):
     """
     The head predicts the unit noise eps = x1 / std (DDPM convention).
-    Requires the Gaussian kernel; the target has unit variance at every t.
+    Requires the Gaussian kernel of a
+    :class:`~schnetpack.generative.noising.GaussianInterpolant`; the target has
+    unit variance at every t.
     """
 
-    def validate(self, schedule):
-        _require_gaussian(schedule, type(self))
+    def validate(self, noising):
+        _require_gaussian(noising, type(self))
 
     def target(self, schedule, x0, x1, t):
         return x1 / schedule.sigma_max
