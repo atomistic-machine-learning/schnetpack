@@ -367,6 +367,28 @@ def test_a_registered_class_of_your_own_round_trips(tmp_path):
         spk.save_model(potential(output_modules=[Unregistered(8)]), str(tmp_path / "x"))
 
 
+@spk.register
+class KeywordEnergy(ScaledEnergy):
+    """A head of a user's own that hands its keywords to its parent."""
+
+    def __init__(self, n_in: int, **kwargs):
+        super().__init__(n_in, scale=2.0, **kwargs)
+
+
+def test_the_keywords_of_a_registered_class_are_kept_by_name(tmp_path):
+    model = trained(potential(output_modules=[KeywordEnergy(8, output_key="energy")]))
+
+    spk.save_model(model, str(tmp_path / "model"))
+
+    tree = spk.load_hyperparameters(str(tmp_path / "model"))["model"]
+    assert tree["output_modules"][0] == {
+        "_target_": f"{__name__}.KeywordEnergy",
+        "n_in": 8,
+        "output_key": "energy",
+    }
+    assert_same_model(model, spk.load_model(str(tmp_path / "model")))
+
+
 def test_a_model_changed_after_construction_is_not_saved(tmp_path):
     model = potential(output_modules=[spk.model.Atomwise(n_in=8, output_key="energy")])
     model.output_modules.append(spk.model.Forces())
