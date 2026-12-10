@@ -583,3 +583,29 @@ def test_qm7x_skips_the_listed_duplicates(tmp_path, monkeypatch):
     data = QM7X(str(tmp_path / "qm7x.db"), raw_data_path=str(raw))
     assert len(data) == 1
     assert isinstance(data.duplicates_ids, set)
+
+
+def test_the_materials_project_config_opens_an_existing_db_without_a_key(tmp_path):
+    import hydra
+    from ase import Atoms
+    from hydra import compose, initialize_config_dir
+
+    import schnetpack
+    import schnetpack.cli  # noqa: F401  (the config resolvers)
+
+    with connect(tmp_path / "materials_project.db") as db:
+        db.write(
+            Atoms("Si2", positions=[[0, 0, 0], [1.3] * 3], cell=[5] * 3, pbc=True),
+            data={"formation_energy_per_atom": [0.1]},
+        )
+        db.metadata = {
+            "_property_unit_dict": {"formation_energy_per_atom": "eV"},
+            "_distance_unit": "Ang",
+        }
+    config_dir = os.path.join(os.path.dirname(schnetpack.__file__), "configs")
+    with initialize_config_dir(config_dir, version_base="1.2"):
+        config = compose(
+            "train", overrides=["data=materials_project", f"run.data_dir={tmp_path}"]
+        )
+
+    assert len(hydra.utils.instantiate(config.data.dataset)) == 1

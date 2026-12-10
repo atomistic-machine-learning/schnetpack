@@ -5,7 +5,7 @@ defaults:
 dataset:
   _target_: schnetpack.datasets.MaterialsProject
   datapath: ${run.data_dir}/materials_project.db # data_dir is specified in train.yaml
-  apikey: ???
+  apikey: null  # needed only to download
 
 batch_size: 32
 num_train: 60000
