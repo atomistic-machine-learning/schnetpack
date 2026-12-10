@@ -94,6 +94,18 @@ def test_elements_the_core_does_not_cover_are_refused():
         MaceModel(FakeMace())(batch)
 
 
+def test_a_cached_datamodule_is_refused_with_a_clear_message(tmp_path):
+    from ..distillation.conftest import make_datamodule
+
+    datamodule = make_datamodule(tmp_path, cache=True)
+    datamodule.setup()
+    batch = next(iter(datamodule.train_dataloader()))
+    with pytest.raises(ValueError, match="data.cache"):
+        MaceModel(FakeMace())(batch)
+    with pytest.raises(ValueError, match="data.cache"):
+        MaceModel(FakeMace(), fit_e0_correction=True).initialize_transforms(datamodule)
+
+
 def test_a_core_without_interaction_energy_is_refused():
     batch = with_neighbors(atoms_to_batch(rattled(["CH4"]), dtype=torch.float64))
 
