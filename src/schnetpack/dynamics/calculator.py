@@ -63,6 +63,8 @@ class Calculator:
     """
     Run a model on spk batches: ``calculator(batch) -> outputs``.
 
+    Design: :ref:`design-calculator`.
+
     The shared base of :class:`ForceCalculator` and
     :class:`FieldCalculator`. It never touches units: the batch reaches
     the model as the driver holds it.
@@ -100,7 +102,8 @@ class Calculator:
             enable_grad: run the model with autograd enabled, for models that
                 differentiate their outputs (forces from an energy)
             cache_last: remember the outputs of the last call and return them
-                again while the batch is unchanged.
+                again while the batch is unchanged. The optimizers and
+                molecular dynamics switch it on.
             compile: run an :class:`~schnetpack.model.AtomisticModel` as one
                 compiled graph including its derivatives (see
                 :class:`~schnetpack.model.CompiledPotential`)

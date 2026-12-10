@@ -44,6 +44,8 @@ class Guidance(nn.Module):
     """
     Base class of the guidance terms.
 
+    Design: :ref:`design-guidance`.
+
     Subclasses implement :meth:`forward`. Unlike hooks their
     order does not matter: every one is evaluated on the same batch, and the
     weighted terms of all of them add up.

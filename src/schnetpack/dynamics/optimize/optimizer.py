@@ -29,6 +29,8 @@ class Optimizer(Dynamics):
     """
     Base class of the time-free drivers: x <- step(x, F(x)).
 
+    Design: :ref:`design-driver`.
+
     Each step evaluates the force at the current structures and hands it to
     :meth:`step`, the subclass's rule. With an
     ``fmax`` the loop stops once the largest force on any free atom of every

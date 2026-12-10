@@ -79,10 +79,14 @@ class TrajectoryWriter(Hook):
     ):
         """
         Args:
-            path: the HDF5 file
-            every_n_steps: steps between entries
-            properties: what the ``properties`` dataset holds
-            velocities: store the velocities with the positions
+            path: the HDF5 file; its folder must exist
+            every_n_steps: steps between entries; the writer records after a
+                step, so the starting structures are not an entry
+            properties: what the ``properties`` dataset holds: batch keys or
+                model outputs. Energy, forces and stress are stored in eV and
+                Angstrom, any other output in the model's units.
+            velocities: store the velocities with the positions, in
+                Angstrom/fs, if the batch has momenta
             buffer_size: entries held in memory between writes to the file
             precision: float precision of the file, 16, 32 or 64
         """
@@ -302,7 +306,8 @@ class HDF5Loader:
         Args:
             path: the HDF5 file
             skip_initial: entries to skip at the start, e.g. the equilibration
-            load_properties: also read the ``properties`` dataset
+            load_properties: also read the ``properties`` dataset; a file
+                written with ``properties=[]`` has none and needs False
             property_units: the unit each listed property is stored in, converted
                 to ASE units on loading, e.g. ``{"energy": "kcal/mol"}`` for a
                 SchNetPack 2 file of a model in kcal/mol

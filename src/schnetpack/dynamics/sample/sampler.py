@@ -97,6 +97,8 @@ class Update:
     """
     Steps one variable on one field of it.
 
+    Design: :ref:`design-update`.
+
     An update has :attr:`n_stages` stages at :attr:`nodes` (fractions of the
     step). At each of them, :meth:`stage` reads the field and writes the
     variable's next stage point; at its last one it draws the variable's new
@@ -506,10 +508,14 @@ class AncestralUpdate(Update):
 
         With keep probabilities a_t = a(t), a_s = a(s), single-step a = a_t/a_s
         and base pi, the posterior given a clean type z0 is proportional over
-        the class k to
+        the class k to::
+
             A_k [ (1 - a_s) pi_k c + a_s p0_k / Z_k ],
-        A_k = (1 - a) pi_{z_t} + a [k = z_t],  Z_k = (1 - a_s) <A, pi> + a_s A_k,
-        c = sum_k p0_k / Z_k, with p0 = p(z0 | z_t) the ``probs`` field.
+            A_k = (1 - a) pi_{z_t} + a [k = z_t],
+            Z_k = (1 - a_s) <A, pi> + a_s A_k,
+            c = sum_k p0_k / Z_k,
+
+        with p0 = p(z0 | z_t) the ``probs`` field.
 
         Args:
             z: types at t, shape (n_atoms,)
@@ -604,7 +610,7 @@ class LangevinCorrector(Update):
 
     After a predictor step reaches t, the sampler may run a few corrector
     rounds that leave the time unchanged and only sharpen the sample towards
-    the score, as in score-based predictor-corrector sampling. One round,
+    the score, as in score-based predictor-corrector sampling. One round::
 
         x <- x + eps score + sqrt(2 eps) z,
         eps = 2 (snr |z| / |score|)^2,

@@ -1,0 +1,17 @@
+# @package _global_
+# configs/experiment/my_head.yaml: my_forcefield on the data option my_data, with a
+# head class of your own in place of Atomwise.
+#   PYTHONPATH=. spk train experiment=my_head
+
+defaults:
+  - my_forcefield
+  - override /data: my_data
+
+model:
+  output_modules:  # a list: both entries are stated, also the unchanged one
+    - _target_: mypkg.heads.SumHead
+      n_in: ${model.representation.n_atom_basis}
+      output_key: ${globals.energy_key}
+    - _target_: schnetpack.model.Forces
+      energy_key: ${globals.energy_key}
+      force_key: ${globals.forces_key}

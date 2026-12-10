@@ -20,7 +20,10 @@ __all__ = ["StructureProvider", "DatasetStructures", "StatisticsStructures"]
 
 
 class StructureProvider(abc.ABC):
-    """Source of starting structures: ``n_samples -> batch``."""
+    """Source of starting structures: ``n_samples -> batch``.
+
+    Design: :ref:`design-structureprovider`.
+    """
 
     @abc.abstractmethod
     def __call__(self, n_samples: int) -> dict[str, torch.Tensor]:

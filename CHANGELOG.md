@@ -53,7 +53,9 @@ for 2.x need updating. The steps are listed under
 | `schnetpack.data.load_dataset(...)`          | `schnetpack.data.ASEAtomsData(...)`       |
 
 The old import paths of `AtomisticTask`, `AtomsDataModule` and the callbacks
-still work but emit a `DeprecationWarning`. The old `atomistic` and
+still work but emit a `DeprecationWarning`. `schnetpack.task.ModelOutput` and
+`UnsupervisedModelOutput` still import, without a warning;
+`schnetpack.task.ConsiderOnlySelectedAtoms` is removed. The old `atomistic` and
 `representation` paths raise an `ImportError`.
 
 **Datasets and the data module.** Settings for splitting and loading move from
@@ -92,8 +94,8 @@ spk train experiment=qm9_atomwise data.dataset.datapath=/data/qm9.db
 ```
 
 **Commands.** One `spk` command replaces the console scripts: `spktrain` →
-`spk train`, `spk predict` → `spk predict`, `spk deploy` → `spk deploy`,
-`spk convert` → `spk convert`, `spkmd` → `spk md`. Arguments are `key=value`, paths
+`spk train`, `spkpredict` → `spk predict`, `spkdeploy` → `spk deploy`,
+`spkconvert` → `spk convert`, `spkmd` → `spk md`. Arguments are `key=value`, paths
 too: `spk deploy model_dir=best_model out=model.pt2`,
 `spk convert db=data.db distunit=Ang`, `spk predict model_dir=<run> db=<db> out=<folder>`
 (`modeldir=` and `cutoff=` are gone; the cutoff comes from the model).
@@ -103,17 +105,21 @@ refer to the old `_target_` paths. Update them using the table above,
 e.g. `schnetpack.representation.PaiNN` → `schnetpack.model.PaiNN`, and
 `schnetpack.data.AtomsDataModule` → `schnetpack.lightning.AtomsDataModule`.
 
-**Saved models.** Models pickled by 2.x store the old module paths. Load them
-with `schnetpack.load_model(path)` or `schnetpack.utils.load_model(path)`, which
-map those paths onto the new ones. A plain `torch.load` fails with
-`ModuleNotFoundError`. A pickled model cannot be saved in the new format of 3.0
-(see Added); build the same model in Python, load its `state_dict` and save
-that. Models deployed for LAMMPS with `spkdeploy` are unchanged.
+<!-- docs: the page Coming from 2.x includes the text above; marker from-2x-end -->
+
+**Saved models.** A model pickled by 2.x loads with `schnetpack.load_model(path)`,
+which maps the old module paths onto the new ones; a plain `torch.load` fails
+with `ModuleNotFoundError`. To save it as a model folder (see Added), build the
+same model in Python and load its `state_dict`. A model deployed for LAMMPS with
+`spkdeploy` has to be deployed again with `spk deploy`: the pair style of 3.0
+loads only the AOTInductor packages that `spk deploy` writes.
 
 **Molecular dynamics.** `schnetpack.md` is gone; its parts are in
 `schnetpack.dynamics`. The [molecular dynamics migration
-page](https://schnetpack.readthedocs.io/en/latest/migrating_md.html) shows each 2.x
+page](https://schnetpack.readthedocs.io/en/latest/migrating/md.html) shows each 2.x
 run next to its 3.0 form, in Python and on the command line.
+
+<!-- docs: the page Porting MD from 2.x includes the text below; marker md-port-start -->
 
 | 2.x (`schnetpack.md`)                         | 3.0 (`schnetpack.dynamics`)                    |
 | --------------------------------------------- | ---------------------------------------------- |
@@ -188,8 +194,8 @@ What else changes for an MD run:
   classes, runs no code from the files and needs no Hydra;
   `schnetpack.load_hyperparameters(path)` reads the JSON. `@schnetpack.register`
   makes a class of one's own savable. `spk train` stores `best_model/` this way,
-  with a generative model's `generative:` and `sample:` settings. See the guide
-  "Saving and loading models".
+  with a generative model's `generative:` and `sample:` settings. See the docs page
+  "Data, models and training".
 - `schnetpack.dynamics`:
   - Optimizers: `LBFGS` (one inverse-Hessian approximation per structure, so
     structures of different size relax in one batch), `GradientDescent` and
@@ -207,23 +213,31 @@ What else changes for an MD run:
     mixes the conditional and the unconditional head of a model trained with
     `schnetpack.nn.ConditionEmbedding` and `schnetpack.generative.DropCondition`.
     `spk sample` takes `sample.condition`, `sample.cfg_scale` and the guidance
-    terms of an update. See the guide "Guided sampling".
+    terms of an update. See the docs page "Conditional generation, atom types
+    and crystals".
   - Structure providers, and `BatchNeighborList`.
 - `schnetpack.generative`:
   - Noise schedules (VE, VP, flow matching).
   - Forward noising, including a periodic interpolant for positions in a cell.
-  - Couplings (OT, permutation, PC-variance).
+  - Couplings (permutation, PC-variance, and equivariant OT: `OTCoupling` and
+    `BatchOTCoupling` rotate the prior draw onto the data with
+    `schnetpack.utils.alignment.kabsch_align` and reassign its atoms, with
+    optional minibatch OT across molecules of equal size).
   - Parametrizations (eps, x0, score, velocity, pseudo-force) and `MatchingLoss`.
   - Priors, and the `Diffuse` transform, which noises inside the dataloader.
   - Metrics of generated structures (`schnetpack.generative.validation`).
     Molecules: validity, uniqueness, novelty and similarity from RDKit SMILES,
     and the PoseBusters checks. Crystals, after MatterGen: structural and
     compositional validity, uniqueness, novelty, the energy above the convex
-    hull and the RMSD of a relaxation.
+    hull and the RMSD of a relaxation; and the match of a predicted crystal
+    with its true one (`match_rms`, crystal structure prediction after DiffCSP).
   - `spk evaluate dbs=<db>` scores a db of samples with them: validity and
     uniqueness of molecules; validity, uniqueness and novelty (`known=`) of
     crystals. With `calculator=` the crystals are relaxed first, cell and
-    positions, with the batched `LBFGS`, and `hull=` adds their stability.
+    positions, with the batched `LBFGS`, which adds the energy gap, the mean
+    force before the relaxation and the share near a minimum; `hull=` adds
+    their stability, and `truth=` the match rate and RMSE of crystal structure
+    prediction.
 - `schnetpack.uncertainty`: ensemble disagreement per structure
   (`AbsoluteUncertainty`, `RelativeUncertainty`), shared by the ASE and dynamics
   ensembles. `schnetpack.model.NNEnsemble` evaluates several models together.
@@ -261,8 +275,6 @@ What else changes for an MD run:
     most 20 atoms per cell, with the published split, and the data config
     `data=mp20`.
 - Configs: a progress bar callback, and a wandb logger setup (#787).
-- How-tos for batch-wise relaxations, ensemble calculations and guidance.
-  The tutorials and how-tos are now stored as jupytext `py:percent` files.
 - `experiment=forcefield`: energies and forces on a database of one's own
   (`data=custom`).
 - `experiment=forcefield_stress`: the same with the stress of periodic structures
@@ -293,7 +305,7 @@ What else changes for an MD run:
   of writing TorchScript. The package holds energy, per-atom energies, forces
   and the virial, and runs only with the torch version and on the device it was
   built for, so it is built on the machine LAMMPS runs on. The LAMMPS pair
-  style is being rewritten to load it.
+  style in `interfaces/lammps` loads it.
 - `spk train` writes the best model as the folder `best_model/`, no longer as
   the pickled files `best_model` and `best_model.task`. Lightning checkpoints
   hold the weights and the training state, no pickled model, outputs or
@@ -320,11 +332,17 @@ What else changes for an MD run:
 - `schnetpack.datasets` passes on the data API again (e.g.
   `schnetpack.datasets.ASEAtomsData`), as in 2.x.
 - New documentation: a Markdown (MyST) site in the look of the Flax and JAX docs
-  (`sphinx_book_theme`, light and dark mode), with Getting started, Tutorials,
-  Guides, Concepts, Migrating, API reference and Project sections. The tutorials
-  and how-tos moved from `examples/` into `docs/tutorials` and `docs/guides` as
-  jupytext `.py` notebooks; Read the Docs executes them on every build, so the
-  pages show their outputs. No `.ipynb` is committed.
+  (`sphinx_book_theme`, light and dark mode), in five parts. The two example
+  parts, "Examples: the basic path" (from installation to a trained model, MD and
+  generated molecules) and "More examples", show one job per page with what ships,
+  the `spk` command first and then the same objects in Python. Design and theory explains how data, models, training,
+  dynamics and generative models are built and how to replace a class, next to the
+  theory of generative models. Reference holds the settings and command keys of
+  training, dynamics and generation, the benchmark datasets, the batch keys, a
+  glossary and the API. From 2.x and project holds the migration pages, this
+  changelog, citing and contributing. The tutorials moved from `examples/` into
+  `docs/` as jupytext `.py` notebooks; Read the Docs executes them on every build,
+  so the pages show their outputs. No `.ipynb` is committed.
 - Ensemble uncertainty calculations for ASE and dynamics are refactored onto
   `schnetpack.uncertainty`.
 - `ASEAtomsData.add_systems` writes all systems over one database connection

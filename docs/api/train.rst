@@ -1,20 +1,24 @@
 schnetpack.train
 ================
-.. currentmodule:: schnetpack.train
+.. module:: schnetpack.train
 
+Training pieces that work without Lightning: the training step as a CUDA graph, the
+parameter average, a learning-rate scheduler, and knowledge distillation.
+:doc:`/design/data_models_training` uses them in a plain loop,
+:doc:`/reference/training` describes the speed switches and
+:doc:`/examples/response_distillation` the teachers.
 
 Fast training steps
 -------------------
 
 The training step as one CUDA graph and the parameter average, for a training loop of
 your own; :class:`~schnetpack.lightning.AtomisticTask` (``cuda_graph``) and
-:class:`~schnetpack.lightning.ExponentialMovingAverage` use them (see
-:doc:`/guides/training_speed`).
+:class:`~schnetpack.lightning.ExponentialMovingAverage` use them.
 
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
 
     GraphStep
     EMA
@@ -25,37 +29,17 @@ Scheduler
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
 
     ReduceLROnPlateau
 
-Foundation models
------------------
-
-Fine tuning
-~~~~~~~~~~~
-
-A pretrained MACE model, wrapped in a :class:`~schnetpack.model.MaceModel`, trains like
-any SchNetPack model: ``spk train experiment=mace_finetune``. See
-:mod:`schnetpack.model.mace` for the reference energies (E0s) the data pipeline removes.
-
-Training from scratch
-~~~~~~~~~~~~~~~~~~~~~
-
-A MACE model with random weights, written by
-:func:`~schnetpack.interfaces.mace_interface.build_mace` (needs ``schnetpack[mace]``)
-with the elements, neighbor count and energy scale of the training data, trains the same
-way: ``spk train experiment=mace_scratch``. Its E0s are estimated on the training split
-(``MaceModel(e0s="estimated")``).
-
 Distillation
-~~~~~~~~~~~~
+------------
 
 A frozen teacher's energies, forces and curvatures (energy Hessian-vector products),
 distilled into a student. :class:`~schnetpack.lightning.AtomisticTask` takes the teacher as
 ``teacher``; a hand-written loop uses a :class:`Distillation` and
-:func:`~schnetpack.objectives.calculate_loss` (see
-:mod:`schnetpack.train.distillation`). The teacher's targets are
+:func:`~schnetpack.objectives.calculate_loss`. The teacher's targets are
 ``properties.teacher_energy``, ``teacher_forces`` and ``teacher_curvature``.
 
 .. rubric:: Teachers
@@ -63,7 +47,7 @@ distilled into a student. :class:`~schnetpack.lightning.AtomisticTask` takes the
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
 
     TeacherWrapper
     SchNetPackTeacher
@@ -74,6 +58,22 @@ distilled into a student. :class:`~schnetpack.lightning.AtomisticTask` takes the
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
 
     Distillation
+
+Metrics
+-------
+
+.. currentmodule:: schnetpack.train.metrics
+
+A metric of tensor outputs: the error on the diagonal or off the diagonal. ``experiment=response``
+uses it for the shielding tensors (see :doc:`/examples/response_distillation`). Import it from
+``schnetpack.train.metrics``.
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+    :template: classtemplate
+
+    TensorDiagonalMeanAbsoluteError

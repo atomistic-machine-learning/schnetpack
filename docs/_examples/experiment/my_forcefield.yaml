@@ -1,0 +1,13 @@
+# @package _global_
+# configs/experiment/my_forcefield.yaml: the shipped experiment forcefield with two
+# changed values.
+#   spk train experiment=my_forcefield data.dataset.datapath=my_data.db data.num_train=0.8 data.num_val=0.1
+
+defaults:
+  - forcefield
+
+globals:
+  cutoff: 4.0
+
+data:
+  batch_size: 32

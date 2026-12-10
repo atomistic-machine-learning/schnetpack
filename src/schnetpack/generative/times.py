@@ -5,7 +5,7 @@ The schedule fixes what sigma(t) is; the time sampler fixes where the model
 spends its capacity. :class:`~schnetpack.generative.transforms.Diffuse` takes
 the density as a plain ``(n, device) -> (n,)`` hook, so any callable works. The
 densities are stated in t; the noise levels they train on follow from the
-schedule's sigma(t). Use: :doc:`/generative/training_times`; theory:
+schedule's sigma(t). Use: :doc:`/reference/generation`; theory:
 :doc:`/generative/theory/time`.
 """
 
@@ -29,7 +29,10 @@ __all__ = [
 
 
 class TimeSampler(abc.ABC):
-    """Draws training times."""
+    """Draws training times.
+
+    Design: :ref:`design-timesampler`.
+    """
 
     @abc.abstractmethod
     def __call__(self, n: int, device: torch.device | None = None) -> torch.Tensor:

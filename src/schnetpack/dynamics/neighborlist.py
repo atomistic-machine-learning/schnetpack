@@ -29,7 +29,7 @@ class BatchNeighborList:
     """Keeps the neighbor lists of a batch valid while its structures move.
 
     The batch is a schnetpack input dictionary and stays on its device throughout, except
-    on the steps that have to rebuild, since the the neighbor list implementations run on
+    on the steps that have to rebuild, since the neighbor list implementations run on
     cpu only.
 
     Produces ``idx_i``, ``idx_j`` and ``offsets``.
@@ -40,7 +40,8 @@ class BatchNeighborList:
             then widened by ``cutoff_skin`` -- the transform is modified in place, the way
             :class:`~schnetpack.transform.SkinNeighborList` does it.
         cutoff_skin: an atom may drift half of this before its structure's list is
-            rebuilt. A wider skin means fewer rebuilds and more pairs to carry along.
+            rebuilt, in the unit of the cutoff. A wider skin means fewer rebuilds and
+            more pairs to carry along.
         transforms: transforms applied to each structure after its neighbor list is built,
             e.g. :class:`~schnetpack.transform.CollectAtomTriples`.
         device: device the returned entries live on. Defaults to following the batch,

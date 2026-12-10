@@ -70,6 +70,8 @@ class ForwardNoising(abc.ABC):
     """
     General noising: draws a noisy sample for each clean sample.
 
+    Design: :ref:`design-forwardnoising`.
+
     No prior, schedule or time label is required, so only fields that are
     independent of them (the denoiser and the pseudo force) can be trained.
     """

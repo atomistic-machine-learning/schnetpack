@@ -93,6 +93,8 @@ def random_split(dsize: int, *split_sizes: int | float) -> list[torch.tensor]:
 class SplittingStrategy:
     """
     Base class to implement various data splitting methods.
+
+    Design: :ref:`design-splittingstrategy`.
     """
 
     def __init__(self):

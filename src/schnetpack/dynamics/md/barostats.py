@@ -50,6 +50,8 @@ class Barostat:
     """
     Base class of the barostats: by default every slot leaves the step as the
     driver has it.
+
+    Design: :ref:`design-thermostat-and-barostat`.
     """
 
     #: batch keys of the barostat's state

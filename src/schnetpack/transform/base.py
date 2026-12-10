@@ -23,6 +23,8 @@ class Transform(nn.Module):
     They can also be used for other parts of a model, that need to be
     initialized based on data.
 
+    Design: :ref:`design-transform`.
+
     To implement a new transform, override the forward method. Preprocessors are applied
     to single examples, while postprocessors operate on batches. All transforms should
     return a modified `inputs` dictionary.

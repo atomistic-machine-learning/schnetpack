@@ -53,6 +53,8 @@ class Parametrization(abc.ABC):
     Contract between a raw model output and the score, noise, velocity, x0
     and pseudo-force fields.
 
+    Design: :ref:`design-parametrization`.
+
     Every conversion routes through the score by default; a parametrization
     that *is* one of the fields overrides that field to return the output
     untouched, since the generic route can be singular where the direct one

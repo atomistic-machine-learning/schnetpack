@@ -6,7 +6,7 @@ The structure is the batch dict used by datasets, transforms and models. A
 driver moves the keys of its state and carries everything else along;
 inference goes through a :class:`~schnetpack.dynamics.calculator.Calculator`,
 which works on a copy, so derived keys never land in the driver's batch. Details:
-:doc:`/dynamics/engine`.
+:doc:`/design/dynamics`.
 """
 
 import abc
@@ -24,6 +24,8 @@ __all__ = ["Dynamics"]
 class Dynamics(abc.ABC):
     """
     Base class of the loops that move structures with a model.
+
+    Design: :ref:`design-driver`.
 
     Every driver writes its loop as::
 
