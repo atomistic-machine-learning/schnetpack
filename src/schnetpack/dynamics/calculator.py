@@ -576,12 +576,17 @@ class EnsembleCalculator(ForceCalculator):
 
     @staticmethod
     def _resolve(models) -> list:
-        """A directory of trained models is expanded; anything else is a list."""
+        """A directory of trained models is expanded to the best_model of each
+        run folder in it (other entries are skipped); anything else is a list."""
         if isinstance(models, str):
-            return [
+            paths = [
                 os.path.join(models, run, "best_model")
                 for run in sorted(os.listdir(models))
+                if os.path.exists(os.path.join(models, run, "best_model"))
             ]
+            if not paths:
+                raise ValueError(f"{models} holds no <run>/best_model")
+            return paths
         return list(models)
 
     def _evaluate(self, batch: Mapping[str, Any]) -> dict[str, torch.Tensor]:

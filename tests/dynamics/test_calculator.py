@@ -543,3 +543,16 @@ def test_stress_key_makes_the_potential_compute_it_before_compiling():
     )
 
     torch.testing.assert_close(calculator.stress(batch), expected)
+
+
+def test_an_ensemble_folder_takes_the_runs_with_a_best_model(tmp_path):
+    for run in ("a", "b"):
+        (tmp_path / run / "best_model").mkdir(parents=True)
+    (tmp_path / "notes.txt").write_text("")
+    (tmp_path / "unfinished").mkdir()
+
+    paths = EnsembleCalculator._resolve(str(tmp_path))
+
+    assert paths == [str(tmp_path / run / "best_model") for run in ("a", "b")]
+    with pytest.raises(ValueError, match="best_model"):
+        EnsembleCalculator._resolve(str(tmp_path / "unfinished"))
