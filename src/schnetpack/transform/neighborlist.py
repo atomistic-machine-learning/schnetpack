@@ -863,9 +863,11 @@ class SkinNeighborList(NeighborListWrapper):
     def _build(self, inputs):
         inputs = self._build_neighbors(inputs)
         sample_idx = inputs[properties.idx].item()
+        # copies: a caller that moves the atoms in place (as integrators do) would
+        # move the reference too, and the list would never be rebuilt
         stored_inputs = {
-            properties.R: inputs[properties.R],
-            properties.cell: inputs[properties.cell],
+            properties.R: inputs[properties.R].detach().clone(),
+            properties.cell: inputs[properties.cell].detach().clone(),
             properties.pbc: inputs[properties.pbc],
             properties.idx_i: inputs[properties.idx_i],
             properties.idx_j: inputs[properties.idx_j],
