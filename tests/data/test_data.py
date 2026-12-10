@@ -213,3 +213,27 @@ def test_asedb_add(asedb, example_data):
         if k != "_idx":
             assert isinstance(v, torch.Tensor), k
             assert (p2[k] == v).all(), v
+
+
+def test_download_leaves_the_ase_lock_name_free(tmp_path):
+    """The download lock was <datapath>.lock, ASE's own lock file: every later
+    ASE write to the db (db.write, ase db --set) waited on it forever."""
+    from ase import Atoms
+
+    from schnetpack.data import DownloadableASEAtomsData
+
+    class Toy(DownloadableASEAtomsData):
+        def __init__(self, datapath):
+            self.distance_unit = "Ang"
+            self.property_units = {}
+            super().__init__(datapath)
+
+        def download(self):
+            self.add_systems([{}], [Atoms("H")])
+
+    path = str(tmp_path / "toy.db")
+    Toy(path)
+    assert not os.path.exists(path + ".lock")
+    assert os.path.exists(tmp_path / ".toy.db.lock")
+    connect(path).write(Atoms("H"))
+    assert connect(path).count() == 2

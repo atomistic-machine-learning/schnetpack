@@ -9,8 +9,8 @@ __all__ = ["SplittingStrategy", "RandomSplit", "SubsamplePartitions", "GroupSpli
 
 # Inter-process lock file serializing split creation and the persisted-stats
 # read-modify-write. One shared name: stats writes must take the *same* lock as
-# split creation.
-SPLITTING_LOCK = "splitting.lock"
+# split creation. Hidden, as the run folder's other files are what a user reads.
+SPLITTING_LOCK = ".splitting.lock"
 
 
 def splitting_lock(path: str) -> fasteners.InterProcessLock:

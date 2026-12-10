@@ -281,7 +281,8 @@ class AtomsDataModule(pl.LightningDataModule):
             return AtomsCache.from_dataset(ds, self.num_workers)
         # under a file lock: of several processes (DDP) one makes the cache
         cache_dir = os.fspath(self.cache_dir).rstrip("/")
-        with fasteners.InterProcessLock(cache_dir + ".lock"):
+        folder, name = os.path.split(cache_dir)
+        with fasteners.InterProcessLock(os.path.join(folder, f".{name}.lock")):
             if os.path.exists(os.path.join(cache_dir, "meta.json")):
                 cache = AtomsCache.load(cache_dir)
                 if len(cache) != len(ds):

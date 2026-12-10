@@ -128,8 +128,18 @@ def test_split_lock_is_written_next_to_split_file(stats_dbpath, tmp_path, monkey
     dm.setup()
     dm.get_stats(ENERGY, True, False)
 
-    assert os.path.exists(data_dir / "splitting.lock")
+    assert os.path.exists(data_dir / ".splitting.lock")
+    assert "splitting.lock" not in os.listdir(data_dir)
     assert os.listdir(workdir) == []
+
+
+def test_the_cache_lock_is_hidden(stats_dbpath, tmp_path):
+    dm = _make_dm(
+        stats_dbpath, tmp_path / "split.npz", cache=True, cache_dir=tmp_path / "cache"
+    )
+    dm.setup()
+    assert os.path.exists(tmp_path / ".cache.lock")
+    assert "cache.lock" not in os.listdir(tmp_path)
 
 
 def test_fingerprint_mismatch_triggers_recompute(stats_dbpath, tmp_path, monkeypatch):

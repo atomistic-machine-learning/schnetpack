@@ -553,8 +553,11 @@ class DownloadableASEAtomsData(ASEAtomsData, ABC):
             # Downloads happen in __init__, which every DDP rank executes.
             # Serialize concurrent creators with an inter-process lock; late
             # ranks find the finished DB and skip the download.
-            os.makedirs(os.path.dirname(self.datapath) or ".", exist_ok=True)
-            lock = fasteners.InterProcessLock(self.datapath + ".lock")
+            # The lock is hidden and not <datapath>.lock, which is the lock file
+            # of ASE's own writes: ASE would wait on it forever.
+            folder, name = os.path.split(self.datapath)
+            os.makedirs(folder or ".", exist_ok=True)
+            lock = fasteners.InterProcessLock(os.path.join(folder, f".{name}.lock"))
             with lock:
                 if not os.path.exists(self.datapath):
                     # Write the empty DB from the subclass's native units,
