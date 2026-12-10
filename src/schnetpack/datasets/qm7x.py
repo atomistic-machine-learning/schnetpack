@@ -238,7 +238,7 @@ class QM7X(DownloadableASEAtomsData):
             for line in f:
                 dup_mols.append(line.rstrip("\n")[:-4])
 
-        self.duplicates_ids = dup_mols
+        self.duplicates_ids = set(dup_mols)
 
     def _download_data(self, tar_dir: str, ignore_extracted: bool = True) -> list[str]:
         """

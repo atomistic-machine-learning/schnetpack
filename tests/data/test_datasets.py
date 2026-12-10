@@ -556,3 +556,30 @@ def test_qm9_download_reads_the_property_names_once(tmp_path, monkeypatch):
     data = QM9(str(tmp_path / "qm9.db"), remove_uncharacterized=True)
     assert len(reads) <= 1
     assert data[1][QM9.U0].item() == 11.0  # the 11th value: U0
+
+
+def test_qm7x_skips_the_listed_duplicates(tmp_path, monkeypatch):
+    """The duplicates are looked up once per conformer (4.2 M times): a set, not
+    a list of 1900 ids."""
+    import h5py
+
+    from schnetpack.datasets import qm7x as qm7x_module
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "DupMols.dat").write_text("Geom-m1-i1-c1-opt\n")
+    path = raw / "1000.hdf5"
+    with h5py.File(path, "w") as f:
+        for name in ("Geom-m1-i1-c1-opt", "Geom-m1-i1-c1-d1", "Geom-m2-i1-c1-opt"):
+            mol = name.split("-")[1]
+            conf = f.require_group(mol).create_group(name)
+            conf["atXYZ"] = np.zeros((1, 3))
+            conf["atNUM"] = np.array([1])
+            for key in QM7X.property_dataset_keys.values():
+                conf[key] = np.zeros(1)
+    monkeypatch.setattr(QM7X, "_download_data", lambda self, tar_dir: [str(path)])
+    monkeypatch.setattr(qm7x_module, "download_and_check", lambda *args: None)
+
+    data = QM7X(str(tmp_path / "qm7x.db"), raw_data_path=str(raw))
+    assert len(data) == 1
+    assert isinstance(data.duplicates_ids, set)
