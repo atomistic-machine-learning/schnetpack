@@ -237,10 +237,12 @@ def test_the_linear_baseline_of_a_bin():
         class strategy:
             reduce = staticmethod(lambda x, reduce_op: x)
 
-    # every structure at t = 0.05 or 0.5: one gain per bin
+    # every structure at t = 0.05 or 0.5: one gain per bin; Diffuse writes the
+    # shared time and the variable's own
     batch[properties.t] = torch.tensor([0.05, 0.5], dtype=torch.float64)[
         torch.arange(200) % 2
     ][idx_m]
+    batch[v.time_key] = batch[properties.t]
     batch[v.label_key] = 2.0 * centred + noise
     bins.start("cpu")
     bins.add({"y": torch.zeros_like(x)}, batch)
@@ -254,7 +256,7 @@ def test_the_linear_baseline_of_a_bin():
 
     # times spread over the bins, the gain linear in the place inside the bin
     t = torch.exp(torch.rand(200, dtype=torch.float64) * math.log(100.0)) / 100.0
-    batch[properties.t] = t[idx_m]
+    batch[properties.t] = batch[v.time_key] = t[idx_m]
     place = axis.position(batch[properties.t])
     place = place - place.floor() - 0.5
     batch[v.label_key] = (2.0 + 3.0 * place)[:, None] * centred

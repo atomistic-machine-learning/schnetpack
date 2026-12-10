@@ -441,7 +441,7 @@ def test_only_the_ancestral_update_steps_types_and_without_gaussian_options():
         SDEUpdate(z)
     with pytest.raises(TypeError, match="interpolant"):
         Sampler(calculator, [ODEUpdate(z)], [z])
-    with pytest.raises(ValueError, match="draws no noise"):
+    with pytest.raises(ValueError, match="draws no Gaussian noise"):
         Sampler(calculator, [AncestralUpdate(z, noise="reverse_diffusion")], [z])
     pos = positions()
     with pytest.raises(ValueError, match="excluded classes"):
