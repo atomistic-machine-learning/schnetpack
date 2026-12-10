@@ -11,6 +11,7 @@ import torch
 from ase import Atoms
 
 import schnetpack as spk
+import schnetpack.lightning.task as task_module
 import schnetpack.properties as properties
 import schnetpack.transform as trn
 from schnetpack.data import ArrayStats, ASEAtomsData, AtomsCache, AtomsLoader
@@ -191,6 +192,46 @@ def test_graph_step_trains(tmp_path):
         not torch.equal(a, b.detach()) for a, b in zip(before, model.parameters())
     ]
     assert all(changed)
+
+
+@cuda
+def test_graph_step_trains_after_validation_and_in_a_second_fit(tmp_path, monkeypatch):
+    # the eager model in the graph: the same capture without compiling
+    monkeypatch.setattr(task_module, "CompiledPotential", lambda model, **kw: model)
+    dm, model, v = gpff_setup(tmp_path, banded=False)
+    task = AtomisticTask(
+        model=model,
+        outputs=[VariableOutput(v)],
+        optimizer_cls=torch.optim.AdamW,
+        optimizer_args={"lr": 1e-3, "fused": True},
+        cuda_graph=True,
+    )
+    snapshots = []
+
+    class Snapshot(pl.Callback):
+        def on_train_epoch_end(self, trainer, pl_module):
+            snapshots.append([p.detach().clone() for p in model.parameters()])
+
+    def trainer(epochs):
+        return pl.Trainer(
+            max_epochs=epochs,
+            accelerator="gpu",
+            devices=1,
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            num_sanity_val_steps=0,
+            inference_mode=False,
+            callbacks=[Snapshot()],
+        )
+
+    trainer(2).fit(task, datamodule=dm)
+    # epoch 2 runs after the first validation, which must keep the graph's .grad
+    assert all(not torch.equal(a, b) for a, b in zip(*snapshots))
+    # a second fit records its own graph on the parameters' new memory
+    trainer(1).fit(task, datamodule=dm)
+    assert all(not torch.equal(a, b) for a, b in zip(*snapshots[1:]))
 
 
 @cuda

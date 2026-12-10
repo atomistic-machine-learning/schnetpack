@@ -466,6 +466,11 @@ class AtomisticTask(pl.LightningModule):
         if not self.cuda_graph:
             super().on_validation_model_zero_grad()
 
+    def on_fit_start(self):
+        # a graph of an earlier fit replays on the memory the parameters and the
+        # optimizer state had then: each fit records its own
+        self._graph_step, self._loss_sum, self._loss_steps = None, None, 0
+
     def on_train_start(self):
         if self.cuda_graph:
             # Python's garbage collector walks every tracked object in a full
