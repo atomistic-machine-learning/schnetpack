@@ -7,6 +7,7 @@ The saved model in tests/testdata/model_format_1 was written by
 loading."""
 
 import copy
+import glob
 import json
 import os
 import subprocess
@@ -25,9 +26,11 @@ import schnetpack as spk
 import schnetpack.transform as trn
 from schnetpack import properties
 from schnetpack.cli import _model_cutoff
+from schnetpack.cli.train import _task
 from schnetpack.data import ASEAtomsData
 from schnetpack.lightning import AtomisticTask, AtomsDataModule, ModelCheckpoint
 from schnetpack.model_format import FORMAT
+from schnetpack.utils import str2class
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_DIR = os.path.join(os.path.dirname(spk.__file__), "configs")
@@ -159,6 +162,67 @@ def test_the_model_of_an_experiment_config_round_trips(name, tmp_path):
     assert_same_model(model, loaded, float(config.globals.cutoff))
     # spk predict and spk md build their neighbor list at this cutoff
     assert _model_cutoff(loaded) == pytest.approx(float(config.globals.cutoff))
+
+
+LIBRARY_EXPERIMENTS = sorted(
+    glob.glob(os.path.join(CONFIG_DIR, "experiment", "*.yaml"))
+)
+BENCHMARK_EXPERIMENTS = sorted(
+    glob.glob(os.path.join(BENCHMARK_CONFIGS, "experiment", "*.yaml"))
+)
+# the ??? values these experiments leave to the user
+NEEDED = ["data.dataset.datapath=x.db", "data.num_train=1", "data.num_val=1"]
+OVERRIDES = {
+    "forcefield": NEEDED,
+    "response": NEEDED,
+    "distillation": [*NEEDED, f"task.teacher.model_path={FORMAT_1}"],
+}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        p
+        for p in LIBRARY_EXPERIMENTS + BENCHMARK_EXPERIMENTS
+        # built with a MACE archive in tests/mace and tests/interfaces
+        if not os.path.basename(p).startswith("mace_")
+    ],
+    ids=os.path.basename,
+)
+def test_every_experiment_config_builds(path):
+    """The task, the data module (without its dataset), the dataset's transforms
+    and the callbacks of every experiment config."""
+    name = os.path.basename(path)[: -len(".yaml")]
+    overrides = ["run.work_dir=.", "run.id=x", *OVERRIDES.get(name, [])]
+    if path in BENCHMARK_EXPERIMENTS:
+        overrides.append(f"hydra.searchpath=[file://{BENCHMARK_CONFIGS}]")
+    config = composed(name, overrides)
+
+    _task(config)
+    sampler = config.data.train_sampler_cls
+    hydra.utils.instantiate(
+        config.data,
+        dataset=None,
+        train_sampler_cls=str2class(sampler) if sampler else None,
+    )
+    if config.data.dataset.get("transforms"):
+        hydra.utils.instantiate(config.data.dataset.transforms)
+    for node in config.get("callbacks", {}).values():
+        hydra.utils.instantiate(node)
+
+
+@pytest.mark.parametrize(
+    "path",
+    sorted(glob.glob(os.path.join(CONFIG_DIR, "callbacks", "*.yaml"))),
+    ids=os.path.basename,
+)
+def test_every_callback_config_builds(path):
+    name = os.path.basename(path)[: -len(".yaml")]
+    with initialize_config_dir(CONFIG_DIR, version_base="1.2"):
+        config = compose("train", overrides=[f"callbacks=[{name}]"])
+
+    (node,) = config.callbacks.values()
+    assert isinstance(hydra.utils.instantiate(node), pl.Callback)
 
 
 def test_statistics_from_the_data_keep_their_shape_and_dtype(tmp_path, monkeypatch):
