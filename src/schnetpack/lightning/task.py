@@ -357,10 +357,20 @@ class AtomisticTask(pl.LightningModule):
             return int(batch[properties.structure_mask].sum())
         return len(batch[properties.idx])
 
+    def _enable_grad(self):
+        """Gradients in validation and testing, where the outputs need them."""
+        if self.grad_enabled and torch.is_inference_mode_enabled():
+            raise ValueError(
+                "the model's outputs are derivatives (e.g. forces), which "
+                "inference mode cannot compute: pass "
+                "pl.Trainer(inference_mode=False)"
+            )
+        torch.set_grad_enabled(self.grad_enabled)
+
     def validation_step(self, batch, batch_idx):
         """The batch's loss, and the predictions (``pred``) for callbacks that
         look at single rows, e.g. :class:`LossPerTime`."""
-        torch.set_grad_enabled(self.grad_enabled)
+        self._enable_grad()
         loss, pred = self._step(batch, "val")
         self.log(
             "val_loss",
@@ -374,7 +384,7 @@ class AtomisticTask(pl.LightningModule):
         return {"val_loss": loss, "pred": pred}
 
     def test_step(self, batch, batch_idx):
-        torch.set_grad_enabled(self.grad_enabled)
+        self._enable_grad()
         loss, _ = self._step(batch, "test")
         self.log(
             "test_loss",

@@ -425,3 +425,39 @@ def test_warmup_scales_the_optimizers_lr(args, lr):
     optimizer = task.configure_optimizers()
     task._warmup(optimizer)  # global_step is 0 without a trainer
     assert optimizer.param_groups[0]["lr"] == pytest.approx(lr / 4)
+
+
+class SlopeModel(LinearModel):
+    """Predicts y = d(w x^2 / 2)/dx, a derivative like the forces."""
+
+    def __init__(self):
+        super().__init__()
+        self.required_derivatives = ["x"]
+
+    def forward(self, inputs):
+        inputs = self.initialize_derivatives(inputs)
+        energy = self.linear(inputs["x"] ** 2 / 2).sum()
+        inputs["y"] = torch.autograd.grad(energy, inputs["x"], create_graph=True)[0]
+        return inputs
+
+
+def test_evaluating_a_derivative_names_the_trainers_inference_mode():
+    task = AtomisticTask(SlopeModel(), [make_output()], optimizer_args={"lr": 1e-3})
+    loader = DataLoader([make_batch()], batch_size=None)
+
+    def trainer(**kwargs):
+        return pl.Trainer(
+            max_epochs=1,
+            accelerator="cpu",
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            **kwargs,
+        )
+
+    for evaluate in (trainer().test, trainer().validate):
+        with pytest.raises(ValueError, match="inference_mode=False"):
+            evaluate(task, dataloaders=loader, verbose=False)
+    trainer(inference_mode=False).test(task, dataloaders=loader, verbose=False)
+    trainer().fit(task, train_dataloaders=loader, val_dataloaders=loader)
