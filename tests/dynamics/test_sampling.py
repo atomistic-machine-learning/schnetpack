@@ -713,7 +713,8 @@ def test_langevin_corrector_preserves_the_stationary_distribution():
     batch = sampler._with_times(batch, t)
     out = sampler.correct(batch, t)[properties.R]
     assert torch.isfinite(out).all()
-    assert 0.5 * sigma < out.std().item() < 2.0 * sigma
+    # a noise of sqrt(eps) instead of sqrt(2 eps) would give 0.73 sigma
+    assert abs(out.std().item() / sigma - 1.0) < 0.1
 
 
 def test_langevin_corrector_rejects_a_non_gaussian_variable():
@@ -729,6 +730,14 @@ def test_langevin_corrector_rejects_a_non_gaussian_variable():
             [v],
             correctors=[LangevinCorrector(v)],
         )
+
+
+def test_a_corrector_passed_as_an_update_is_refused():
+    from schnetpack.dynamics import LangevinCorrector
+
+    v = variable(GaussianInterpolant(VE(0.01, 3.0)), ScoreParametrization())
+    with pytest.raises(TypeError, match="correctors="):
+        Sampler(FieldCalculator(IDLE), [LangevinCorrector(v)], [v])
 
 
 def test_corrector_variable_must_be_a_start_variable():

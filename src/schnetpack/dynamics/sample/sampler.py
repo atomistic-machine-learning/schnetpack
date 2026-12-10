@@ -686,6 +686,11 @@ def check_updates(
     for u in updates:
         if not isinstance(u, Update):
             raise TypeError(f"{type(u).__name__} is not an Update")
+        if isinstance(u, LangevinCorrector):
+            raise TypeError(
+                f"the LangevinCorrector of {u.variable.name!r} is a corrector, "
+                "not an update: pass it as correctors=[...]"
+            )
     stepped = [u.variable for u in updates]
     names = [v.name for v in stepped]
     if len(set(map(id, stepped))) != len(stepped):
