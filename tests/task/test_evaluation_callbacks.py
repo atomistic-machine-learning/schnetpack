@@ -413,11 +413,7 @@ def test_sampled_validity_is_logged_and_training_is_unchanged(tmp_path):
     for (name, p), q in zip(task.state_dict().items(), plain.state_dict().values()):
         assert torch.equal(p, q), name
 
-
-def test_sampled_validity_needs_the_runs_blocks(tmp_path):
-    pytest.importorskip("rdkit")
-    validity = SampleValidity(every_n_epochs=1, n_samples=6)
-    task, trainer = fit(tmp_path / "run", [], max_epochs=1)
+    # it needs the run's blocks
     task.model_blocks = {}
     with pytest.raises(ValueError, match="generative"):
         validity.evaluate(trainer, task)

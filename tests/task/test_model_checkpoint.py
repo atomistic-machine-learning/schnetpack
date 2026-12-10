@@ -31,10 +31,15 @@ class ConstantValLossModule(pl.LightningModule):
         torch.save(self.layer, model_path)
 
 
-@pytest.mark.parametrize("save_on_train_epoch_end", [False, True])
-def test_last_checkpoint_holds_latest_epoch(tmp_path, save_on_train_epoch_end):
+@pytest.mark.parametrize(
+    "save_on_train_epoch_end, do_postprocessing", [(False, True), (True, False)]
+)
+def test_last_checkpoint_holds_latest_epoch(
+    tmp_path, save_on_train_epoch_end, do_postprocessing
+):
     """`last.ckpt` must hold the latest epoch even when the monitored metric
-    stops improving, so that resuming from it does not repeat epochs."""
+    stops improving, so that resuming from it does not repeat epochs; the best
+    model is saved with the given postprocessing."""
     data = TensorDataset(torch.randn(8, 2), torch.randn(8, 1))
     checkpoint = ModelCheckpoint(
         model_path=str(tmp_path / "best_model"),
@@ -43,43 +48,10 @@ def test_last_checkpoint_holds_latest_epoch(tmp_path, save_on_train_epoch_end):
         save_top_k=1,
         save_last=True,
         save_on_train_epoch_end=save_on_train_epoch_end,
-    )
-    trainer = pl.Trainer(
-        max_epochs=3,
-        callbacks=[checkpoint],
-        accelerator="cpu",
-        logger=False,
-        enable_progress_bar=False,
-        enable_model_summary=False,
-        num_sanity_val_steps=0,
-        default_root_dir=str(tmp_path),
-    )
-    trainer.fit(
-        ConstantValLossModule(),
-        train_dataloaders=DataLoader(data, batch_size=4),
-        val_dataloaders=DataLoader(data, batch_size=4),
-    )
-
-    last = torch.load(checkpoint.last_model_path, weights_only=False)
-    assert last["epoch"] == 2
-    assert last["global_step"] == trainer.global_step
-
-    # the best checkpoint stays at the only improving epoch
-    best = torch.load(checkpoint.best_model_path, weights_only=False)
-    assert best["epoch"] == 0
-
-
-@pytest.mark.parametrize("do_postprocessing", [True, False])
-def test_best_model_is_saved_with_the_given_postprocessing(tmp_path, do_postprocessing):
-    data = TensorDataset(torch.randn(8, 2), torch.randn(8, 1))
-    checkpoint = ModelCheckpoint(
-        model_path=str(tmp_path / "best_model"),
-        dirpath=str(tmp_path / "checkpoints"),
-        monitor="val_loss",
         do_postprocessing=do_postprocessing,
     )
     trainer = pl.Trainer(
-        max_epochs=1,
+        max_epochs=3,
         callbacks=[checkpoint],
         accelerator="cpu",
         logger=False,
@@ -95,7 +67,14 @@ def test_best_model_is_saved_with_the_given_postprocessing(tmp_path, do_postproc
         val_dataloaders=DataLoader(data, batch_size=4),
     )
 
-    assert module.saved_with == [do_postprocessing]
+    last = torch.load(checkpoint.last_model_path, weights_only=False)
+    assert last["epoch"] == 2
+    assert last["global_step"] == trainer.global_step
+
+    # the best checkpoint stays at the only improving epoch
+    best = torch.load(checkpoint.best_model_path, weights_only=False)
+    assert best["epoch"] == 0
+    assert module.saved_with == [do_postprocessing]  # once, at the best epoch
 
 
 class ScriptedValLossModule(ConstantValLossModule):

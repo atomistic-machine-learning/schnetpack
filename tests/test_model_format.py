@@ -573,31 +573,35 @@ def test_a_model_scripts_and_deep_copies(tmp_path):
     assert_same_model(model, spk.load_model(str(tmp_path / "model")))
 
 
-BLOCK_HYDRA = """
+BLOCK_HYDRA_AND_LIGHTNING = """
 import sys
 
 class Block:
     def find_spec(self, name, path=None, target=None):
-        if name.split(".")[0] == "hydra":
-            raise ImportError("hydra is blocked")
+        if name.split(".")[0] in ("hydra", "pytorch_lightning", "lightning"):
+            raise ImportError(f"{name} is blocked")
 
 sys.meta_path.insert(0, Block())
 import torch
 import schnetpack as spk
+# the fast route of a training loop of your own
+from schnetpack.data import ArrayStats, AtomsCache, AtomsLoader
+from schnetpack.model import CompiledPotential
+from schnetpack.train import EMA, GraphStep
 
 model = spk.load_model(sys.argv[1])
 torch.save(model(torch.load(sys.argv[2])), sys.argv[3])
-assert "hydra" not in sys.modules
+assert not {"hydra", "pytorch_lightning", "lightning"} & set(sys.modules)
 """
 
 
-def test_a_model_loads_without_hydra(tmp_path):
+def test_a_model_loads_without_hydra_and_lightning(tmp_path):
     model = trained(potential())
     spk.save_model(model, str(tmp_path / "model"))
     torch.save(batch(), tmp_path / "batch.pt")
 
     subprocess.run(
-        [sys.executable, "-c", BLOCK_HYDRA, str(tmp_path / "model")]
+        [sys.executable, "-c", BLOCK_HYDRA_AND_LIGHTNING, str(tmp_path / "model")]
         + [str(tmp_path / "batch.pt"), str(tmp_path / "outputs.pt")],
         check=True,
     )

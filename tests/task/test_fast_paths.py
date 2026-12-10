@@ -274,19 +274,6 @@ def test_import_schnetpack_loads_no_torchmetrics():
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
-def test_fast_training_imports_no_lightning():
-    """A training loop of your own needs no Lightning for the fast route."""
-    code = (
-        "import sys\n"
-        "from schnetpack.data import ArrayStats, AtomsCache, AtomsLoader\n"
-        "from schnetpack.model import CompiledPotential\n"
-        "from schnetpack.train import EMA, GraphStep\n"
-        "sys.exit(int('pytorch_lightning' in sys.modules or 'lightning' in "
-        "sys.modules))\n"
-    )
-    subprocess.run([sys.executable, "-c", code], check=True)
-
-
 def plain_loop_setup(tmp_path, device):
     """Energies of small molecules on the device, as a loop of your own sets them
     up: the cache, statistics, transforms, batches and the model."""

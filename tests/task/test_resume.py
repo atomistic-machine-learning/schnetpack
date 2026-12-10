@@ -93,8 +93,10 @@ def fit(
     return task, checkpoint
 
 
-@pytest.mark.parametrize("cached", [False, True], ids=["uncached", "cached"])
-@pytest.mark.parametrize("ema", [False, True], ids=["plain", "ema"])
+# EMA and the cache's shuffling resume apart: one case without either, one with both
+@pytest.mark.parametrize(
+    "ema, cached", [(False, False), (True, True)], ids=["plain", "ema-cached"]
+)
 def test_resumed_training_matches_uninterrupted(tmp_path, ema, cached):
     """Stopping after 2 epochs and resuming from last.ckpt (loaded weights-only)
     in a new, re-seeded process must give the same weights as training 4 epochs

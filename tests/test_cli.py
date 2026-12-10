@@ -2,6 +2,7 @@
 runs trained for two epochs on the test QM9 db."""
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -24,7 +25,7 @@ from omegaconf import OmegaConf
 
 import schnetpack
 from schnetpack import load_hyperparameters, properties
-from schnetpack.cli import _run_config
+from schnetpack.cli import _run_config, main
 from schnetpack.cli import train as spk_train  # its test_checkpoint is no test
 from schnetpack.data import ASEAtomsData, AtomsLoader
 from schnetpack.transform import CastTo32, MatScipyNeighborList, SubtractCenterOfMass
@@ -110,7 +111,7 @@ task:
 """
 
 
-def spk(*args, cwd, check=True, pythonpath=None):
+def spk(*args, cwd, pythonpath=None):
     """`spk <args>` in its own process; ``pythonpath`` is a folder it can import from."""
     env = dict(os.environ)
     if pythonpath is not None:
@@ -122,9 +123,24 @@ def spk(*args, cwd, check=True, pythonpath=None):
         text=True,
         env=env,
     )
-    if check:
-        assert result.returncode == 0, result.stderr[-3000:]
+    assert result.returncode == 0, result.stderr[-3000:]
     return result
+
+
+def spk_error(monkeypatch, capsys, *args):
+    """The error of `spk <args>`, run in this process: for a command that fails
+    before it starts work."""
+    monkeypatch.delenv("HYDRA_FULL_ERROR", raising=False)  # else Hydra raises
+    root = logging.getLogger()  # Hydra sets up logging for the command
+    monkeypatch.setattr(root, "handlers", list(root.handlers))
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(sys, "argv", ["spk", *args])
+    __main__ = sys.modules["__main__"]
+    monkeypatch.setattr(__main__, "__spec__", __main__.__spec__)  # main sets it
+    with pytest.raises(SystemExit) as exit:
+        main()
+    assert exit.value.code == 1
+    return capsys.readouterr().err
 
 
 def train(root, *overrides):
@@ -156,7 +172,10 @@ QM9 = (
 
 @pytest.fixture(scope="module")
 def qm9_run(tmp_path_factory):
-    return train(tmp_path_factory.mktemp("qm9"), *QM9, "trainer.max_epochs=2", "seed=0")
+    """One epoch, then resumed for a second."""
+    root = tmp_path_factory.mktemp("qm9")
+    train(root, *QM9, "trainer.max_epochs=1")
+    return train(root, *QM9, "trainer.max_epochs=2")
 
 
 @pytest.fixture(scope="module")
@@ -167,10 +186,14 @@ def generative_run(tmp_path_factory):
     return train(root, "experiment=gen", "trainer.max_epochs=2")
 
 
-def test_spk_lists_its_commands(tmp_path):
-    listing = spk(cwd=tmp_path).stdout
+def test_spk_lists_its_commands(monkeypatch, capsys):
+    for argv, code in ((["spk"], 0), (["spk", "fit"], 2)):
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exit:
+            main()
+        assert exit.value.code == code
+    listing = capsys.readouterr().out
     assert "train, test, predict, sample, md, evaluate, convert, deploy" in listing
-    assert spk("fit", cwd=tmp_path, check=False).returncode == 2
 
 
 @pytest.mark.parametrize("trainer", ["default_trainer", "debug_trainer"])
@@ -181,11 +204,10 @@ def test_trainer_config_builds_a_trainer(trainer):
     assert isinstance(hydra.utils.instantiate(config.trainer, logger=False), pl.Trainer)
 
 
-def test_spk_train_without_a_model_fails(tmp_path):
-    result = spk("train", "trainer.accelerator=cpu", cwd=tmp_path, check=False)
-
-    assert result.returncode == 1
-    assert "experiment=" in result.stderr
+def test_spk_train_without_a_model_fails(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(monkeypatch, capsys, "train", "trainer.accelerator=cpu")
+    assert "experiment=" in error
 
 
 def test_the_train_help_examples_compose():
@@ -203,12 +225,11 @@ def test_the_train_help_examples_compose():
     assert "db=mysql" not in help_text
 
 
-def test_spk_train_keeps_the_random_seed_on_resume(tmp_path):
-    run = train(tmp_path, *QM9, "trainer.max_epochs=1")
+def test_spk_train_keeps_the_random_seed_on_resume(qm9_run):
+    run = qm9_run
     seed = yaml.safe_load((run / "config.yaml").read_text())["seed"]
     assert isinstance(seed, int)
 
-    train(tmp_path, *QM9, "trainer.max_epochs=2")
     logs = "".join(p.read_text() for p in run.glob("*.log"))
     logged = re.findall(r"Seed (?:randomly )?with <(\d+)>", logs)
     assert [int(s) for s in logged] == [seed, seed]
@@ -290,16 +311,17 @@ def test_test_checkpoint_writes_only_on_global_rank_zero(
     assert synced["test_loss"] is True
 
 
-def test_spk_test_refuses_a_run_without_its_split_file(qm9_run, tmp_path):
+def test_spk_test_refuses_a_run_without_its_split_file(
+    qm9_run, tmp_path, monkeypatch, capsys
+):
     copy = tmp_path / "run"
     shutil.copytree(qm9_run, copy)
     (copy / "split.npz").unlink()
     before = (copy / "test_metrics.json").read_bytes()
 
-    result = spk("test", f"run_dir={copy}", "device=cpu", cwd=tmp_path, check=False)
-
-    assert result.returncode != 0
-    assert "split file is missing" in result.stderr
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(monkeypatch, capsys, "test", f"run_dir={copy}", "device=cpu")
+    assert "split file is missing" in error
     assert not (copy / "split.npz").exists()
     assert (copy / "test_metrics.json").read_bytes() == before
 
@@ -457,11 +479,13 @@ def test_spk_sample_samples_the_runs_variables_on_its_test_compositions(
 
 
 def test_spk_sample_takes_a_model_folder_and_the_compositions_of_a_db(
-    generative_run, tmp_path
+    generative_run, tmp_path, monkeypatch, capsys
 ):
     model = generative_run / "best_model"
-    failed = spk("sample", f"model_dir={model}", cwd=tmp_path, check=False)
-    assert failed.returncode != 0 and "db=<ASE db>" in failed.stderr
+    monkeypatch.chdir(tmp_path)
+    assert "db=<ASE db>" in spk_error(
+        monkeypatch, capsys, "sample", f"model_dir={model}"
+    )
 
     spk(
         "sample",
@@ -578,15 +602,18 @@ def test_spk_sample_conditions_a_model_and_applies_cfg(conditional_model, tmp_pa
     assert meta["sample"]["condition"] == {"gap": 9.0}
 
 
-def test_spk_sample_takes_cfg_only_for_a_conditional_model(generative_run, tmp_path):
-    failed = spk(
+def test_spk_sample_takes_cfg_only_for_a_conditional_model(
+    generative_run, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(
+        monkeypatch,
+        capsys,
         "sample",
         f"model_dir={generative_run}",
         "sample.cfg_scale=2.0",
-        cwd=tmp_path,
-        check=False,
     )
-    assert failed.returncode != 0 and "needs a conditional model" in failed.stderr
+    assert "needs a conditional model" in error
 
 
 def test_spk_sample_adds_the_guidance_of_an_update(conditional_model, tmp_path):
@@ -725,19 +752,12 @@ def test_spk_md_restarts_where_the_run_stopped(argon):
         torch.testing.assert_close(twice[key], once[key], rtol=0, atol=0)
 
 
-def test_spk_md_refuses_a_group_written_without_its_path(argon):
-    result = spk(
-        "md",
-        "out=run",
-        *MD,
-        *LJ,
-        "+dynamic/thermostat=langevin",
-        cwd=argon,
-        check=False,
+def test_spk_md_refuses_a_group_written_without_its_path(argon, monkeypatch, capsys):
+    monkeypatch.chdir(argon)
+    error = spk_error(
+        monkeypatch, capsys, "md", "out=run", *MD, *LJ, "+dynamic/thermostat=langevin"
     )
-
-    assert result.returncode != 0
-    assert "+dynamics/thermostat=langevin" in result.stderr
+    assert "+dynamics/thermostat=langevin" in error
 
 
 def test_spk_samples_grid_starts_at_the_t_max_of_the_variables():
@@ -794,7 +814,9 @@ def test_spk_evaluate_writes_one_entry_per_db_to_eval_json(tmp_path):
     assert result["uniqueness"] == pytest.approx(2 / 3)
 
 
-def test_spk_evaluate_relaxes_crystals_with_the_calculator_it_is_given(tmp_path):
+def test_spk_evaluate_relaxes_crystals_with_the_calculator_it_is_given(
+    tmp_path, monkeypatch, capsys
+):
     pytest.importorskip("pymatgen")
     pytest.importorskip("smact")
     from ase.build import bulk
@@ -874,9 +896,10 @@ def test_spk_evaluate_relaxes_crystals_with_the_calculator_it_is_given(tmp_path)
     # relaxed with EMT: its own lattice constant of copper, to the stop test
     assert rows[0].toatoms().cell.lengths() == pytest.approx([3.59] * 3, abs=0.01)
 
-    assert (
-        spk("evaluate", "dbs=samples.db", "hull=hull.db", cwd=tmp_path, check=False)
-    ).returncode != 0  # the energies of a hull come from a calculator
+    # the energies of a hull come from a calculator
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(monkeypatch, capsys, "evaluate", "dbs=samples.db", "hull=hull.db")
+    assert "hull= needs calculator=" in error
 
 
 def test_spk_evaluate_counts_as_converged_what_its_relaxer_stopped_on():
@@ -919,11 +942,11 @@ def test_spk_evaluates_known_crystals_by_the_split_of_the_known_db(tmp_path):
         assert len(_known(str(tmp_path / "plain.db"), None)) == 3
 
 
-def test_spk_evaluate_names_an_empty_db(tmp_path):
+def test_spk_evaluate_names_an_empty_db(tmp_path, monkeypatch, capsys):
     connect(tmp_path / "empty.db").count()  # an ASE db without rows
-    result = spk("evaluate", "dbs=empty.db", cwd=tmp_path, check=False)
-    assert result.returncode != 0
-    assert "empty.db holds no structures" in result.stderr
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(monkeypatch, capsys, "evaluate", "dbs=empty.db")
+    assert "empty.db holds no structures" in error
 
 
 def test_spk_evaluate_matches_predicted_crystals_with_their_truth(tmp_path):
@@ -981,9 +1004,8 @@ def test_spk_convert_updates_the_metadata_of_an_old_db(tmp_path):
     assert dipole.shape == (1, 3)
 
 
-def test_spk_convert_refuses_a_missing_db(tmp_path):
-    result = spk("convert", "db=missing.db", "distunit=Ang", cwd=tmp_path, check=False)
-
-    assert result.returncode == 1
-    assert "missing.db" in result.stderr
+def test_spk_convert_refuses_a_missing_db(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(monkeypatch, capsys, "convert", "db=missing.db", "distunit=Ang")
+    assert "missing.db" in error
     assert os.listdir(tmp_path) == []
