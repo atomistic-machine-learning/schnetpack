@@ -30,6 +30,7 @@ from schnetpack.generative import (
     UniformTimes,
     Variable,
     VelocityParametrization,
+    VPFlowMatching,
     X0Parametrization,
     expand_t,
 )
@@ -633,10 +634,10 @@ def train_toy(process, parametrization, model, mu, sd, weight=None, steps=1000):
 
 
 @pytest.mark.parametrize(
-    "process,param_cls,integrator,n_steps,eta2",
+    "process,param_cls,integrator,n_steps,eta2,grid",
     [
-        (GaussianInterpolant(VP()), EpsParametrization, Euler(), 200, 1.0),
-        (GaussianInterpolant(VP()), EpsParametrization, Heun(), 50, 0.0),
+        (GaussianInterpolant(VP()), EpsParametrization, Euler(), 200, 1.0, None),
+        (GaussianInterpolant(VP()), EpsParametrization, Heun(), 50, 0.0, None),
         # the classic (sigma_min=0.01, sigma_max=3) schedule, built in the
         # literature's vocabulary
         (
@@ -645,12 +646,24 @@ def train_toy(process, parametrization, model, mu, sd, weight=None, steps=1000):
             Euler(),
             500,
             1.0,
+            None,
+        ),
+        # flow matching: a velocity head stepped by the ODE (eta2 None)
+        (Interpolant(FlowMatching()), VelocityParametrization, None, 100, None, None),
+        # and by the SDE, from 0.999: the chart diverges at a(1) = 0
+        (
+            GaussianInterpolant(VPFlowMatching()),
+            VelocityParametrization,
+            Euler(),
+            500,
+            1.0,
+            UniformGrid(0.999, 1e-3),
         ),
     ],
-    ids=["vp-eps-sde", "vp-eps-ode", "ve-eps-sde"],
+    ids=["vp-eps-sde", "vp-eps-ode", "ve-eps-sde", "fm-vel-ode", "vpfm-vel-sde"],
 )
 def test_trained_model_recovers_data_stats(
-    process, param_cls, integrator, n_steps, eta2
+    process, param_cls, integrator, n_steps, eta2, grid
 ):
     # The analytic-score tests above check the machinery; this checks that each
     # advertised assembly is actually trainable, which an exact score hides.
@@ -662,17 +675,18 @@ def test_trained_model_recovers_data_stats(
 
     parametrization = param_cls()
     model = train_toy(process, parametrization, ToyNet(), mu, sd)
-    samples = draw(
-        sde_sampler(
+    if eta2 is None:
+        sampler = ode_sampler(batch_model(model), process, integrator=integrator)
+    else:
+        sampler = sde_sampler(
             batch_model(model),
             process,
             parametrization,
             eta2=eta2,
             integrator=integrator,
-        ),
-        (4096, 1),
-        n_steps,
-    )
+            grid=grid,
+        )
+    samples = draw(sampler, (4096, 1), n_steps)
 
     assert samples.mean().item() == pytest.approx(mu, abs=0.15)
     assert samples.std().item() == pytest.approx(sd, abs=0.15)

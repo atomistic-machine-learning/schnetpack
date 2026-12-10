@@ -29,6 +29,7 @@ from schnetpack.generative import (
     VELinear,
     VelocityParametrization,
     VPCosine,
+    VPFlowMatching,
     X0Parametrization,
     expand_t,
 )
@@ -52,7 +53,7 @@ def parametrization(request):
     return request.param()
 
 
-@pytest.fixture(params=[VP, VE, VELinear], ids=lambda c: c.__name__)
+@pytest.fixture(params=[VP, VE, VELinear, VPFlowMatching], ids=lambda c: c.__name__)
 def process_cls(request):
     return request.param
 
@@ -354,8 +355,8 @@ def test_scaled_endpoint_keeps_all_fields_consistent(process_cls):
     # same process, and its score must be the true conditional score
     # -(x_t - a x0) / sigma^2 with sigma = b * s.
     s = 7.5
-    if process_cls is VP:
-        pytest.skip("VP's endpoint is a fixed unit Gaussian")
+    if process_cls in (VP, VPFlowMatching):
+        pytest.skip(f"{process_cls.__name__}'s endpoint is a fixed unit Gaussian")
     if process_cls is VE:
         process = GaussianInterpolant(VE(2e-4 * s, s))
     else:
