@@ -33,6 +33,7 @@ __all__ = [
     "GaussianPrior",
     "MaskPrior",
     "CategoricalPrior",
+    "HarmonicPrior",
     "UniformCellPrior",
     "uniform_base",
     "noise_like",
@@ -311,6 +312,99 @@ class CategoricalPrior(Prior):
         probs = self.base.to(device=device).expand(n, -1)
         z = torch.multinomial(probs, 1).squeeze(-1).to(torch.long)
         return {**batch, properties.Z: z}
+
+
+class HarmonicPrior(Prior):
+    """
+    Positions drawn from the harmonic (graph-Laplacian) prior of ET-Flow:
+    each structure is a Gaussian that pulls connected atoms together,
+
+        p(x) proportional to exp(-1/2 x^T (alpha I + L) x),  L = D - A,
+
+    with A the adjacency of the structure's graph and D its degree. The graph
+    comes from the batch's neighbor list (``edge_keys``, default
+    ``idx_i``/``idx_j``), so a connectivity must be built before the prior
+    reads it -- for molecules without bonds, a cutoff neighbor list on the
+    clean structure, or an all-to-all list placed among the dataset
+    transforms. ``alpha`` regularizes the Laplacian (its zero translation mode)
+    so the covariance (alpha I + L)^{-1} is finite; a larger alpha loosens the
+    pull toward a plain Gaussian.
+
+    Draws are Gaussian but not isotropic, so :attr:`gaussian` is False: use it
+    with a plain :class:`~schnetpack.generative.noising.Interpolant`, a
+    velocity head and an ODE step, as ET-Flow does. The draw is centered per
+    structure, so x0 must be centered too.
+    """
+
+    keys = (properties.R,)
+    key = properties.R
+
+    def __init__(
+        self,
+        alpha: float = 1.0,
+        edge_keys: tuple[str, str] = (properties.idx_i, properties.idx_j),
+        dim: int = 3,
+    ):
+        """
+        Args:
+            alpha: ridge added to the Laplacian diagonal; sets the overall
+                scale and keeps the covariance finite
+            edge_keys: batch keys of the edge endpoints (center, neighbor)
+            dim: number of position components
+        """
+        if alpha <= 0.0:
+            raise ValueError(f"alpha must be positive, got {alpha}")
+        self.alpha = alpha
+        self.edge_keys = edge_keys
+        self.dim = dim
+
+    def __call__(self, batch):
+        key_i, key_j = self.edge_keys
+        if key_i not in batch or key_j not in batch:
+            raise KeyError(
+                f"HarmonicPrior reads the graph from {key_i!r}/{key_j!r}; build "
+                "a neighbor list before it (e.g. an all-to-all list among the "
+                "dataset transforms, or a cutoff list on the clean structure)"
+            )
+        idx_i, idx_j = batch[key_i].long(), batch[key_j].long()
+        n = (
+            int(batch[properties.n_atoms].sum())
+            if properties.n_atoms in batch
+            else (
+                batch[properties.Z].shape[0]
+                if properties.Z in batch
+                else int(idx_i.max()) + 1
+            )
+        )
+        idx_m = batch.get(properties.idx_m)
+        if idx_m is None:
+            idx_m = torch.zeros(n, dtype=torch.long, device=idx_i.device)
+        device = idx_i.device
+        x = torch.zeros(n, self.dim, dtype=torch.double, device=device)
+        for m in range(int(idx_m.max()) + 1 if n else 0):
+            rows = (idx_m == m).nonzero(as_tuple=True)[0]
+            k = rows.shape[0]
+            local = torch.full((n,), -1, dtype=torch.long, device=device)
+            local[rows] = torch.arange(k, device=device)
+            edge = idx_m[idx_i] == m
+            li, lj = local[idx_i[edge]], local[idx_j[edge]]
+            adj = torch.zeros(k, k, dtype=torch.double, device=device)
+            adj[li, lj] = 1.0
+            adj = ((adj + adj.T) > 0).to(adj)  # one undirected edge per pair
+            lap = torch.diag(adj.sum(1)) - adj  # L = D - A
+            prec = self.alpha * torch.eye(k, dtype=torch.double, device=device) + lap
+            # x ~ N(0, prec^{-1}): solve L_prec^T x = z with the Cholesky factor
+            chol = torch.linalg.cholesky(prec)
+            z = torch.randn(k, self.dim, dtype=torch.double, device=device)
+            x[rows] = torch.linalg.solve_triangular(chol.T, z, upper=True)
+        x = GaussianPrior.center(x, idx_m)
+        like = batch.get(self.key)
+        return {
+            **batch,
+            self.key: x.to(
+                like.dtype if like is not None else torch.get_default_dtype()
+            ),
+        }
 
 
 class UniformCellPrior(Prior):
