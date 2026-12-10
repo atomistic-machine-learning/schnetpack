@@ -130,12 +130,13 @@ def estimate_atomrefs(
     indices: list[int] | None = None,
 ) -> dict[str, torch.Tensor]:
     """
-    Uses linear regression to estimate the elementwise biases (atomrefs).
+    Atom references of each property by least squares over the atom-type counts,
+    as :func:`fit_atomrefs` fits them (float64, the minimum-norm solution).
 
     Args:
         dataset: Dataset used to estimate atom reference values.
-        is_extensive: Mapping from property name to bool indicating whether the property is
-            extensive. If False, atom type counts are divided by the number of atoms before fitting.
+        is_extensive: the properties to fit; the value has no effect, as in
+            :func:`fit_atomrefs`
         z_max: Maximum atomic number used to size the atomref tensors.
         batch_size: Batch size used for the temporary data loader.
         num_workers: Number of workers used by the data loader.
@@ -160,51 +161,28 @@ def estimate_atomrefs(
     )
 
     property_names = list(is_extensive.keys())
-    n_data = len(dataset)
-
-    all_properties = {pname: torch.zeros(n_data) for pname in property_names}
-    all_atom_types = torch.zeros((n_data, z_max))
-    data_counter = 0
-
+    flat = {key: [] for key in property_names + [properties.n_atoms, properties.Z]}
+    owner = []
+    n_structures = 0
     for batch in tqdm(dataloader, "estimating atomrefs"):
-        idx_m = batch[properties.idx_m]
-        atomic_numbers = batch[properties.Z]
+        for key in flat:
+            flat[key].append(batch[key])
+        owner.append(batch[properties.idx_m] + n_structures)
+        n_structures += len(batch[properties.n_atoms])
+    flat = {key: torch.cat(v) for key, v in flat.items()}
+    owner = torch.cat(owner)
 
-        for i in torch.unique(idx_m):
-            atomic_numbers_i = atomic_numbers[idx_m == i]
-            atom_types, atom_counts = torch.unique(atomic_numbers_i, return_counts=True)
-
-            for atom_type, atom_count in zip(atom_types, atom_counts):
-                all_atom_types[data_counter, atom_type] = atom_count
-
-            for pname in property_names:
-                property_value = batch[pname][i]
-                if not is_extensive[pname]:
-                    property_value *= batch[properties.n_atoms][i]
-                all_properties[pname][data_counter] = property_value
-
-            data_counter += 1
-
-    existing_atom_types = torch.where(all_atom_types.sum(axis=0) != 0)[0]
-    X = torch.squeeze(all_atom_types[:, existing_atom_types])
-
-    weights = {}
-    for pname in property_names:
-        if is_extensive[pname]:
-            weights[pname] = torch.linalg.inv(X.T @ X) @ X.T @ all_properties[pname]
-        else:
-            weights[pname] = (
-                torch.linalg.inv(X.T @ X)
-                @ X.T
-                @ (all_properties[pname] / X.sum(axis=1))
-            )
-
-    out = {pname: torch.zeros((z_max,)) for pname in property_names}
-    for pname in property_names:
-        for atom_type, weight in zip(existing_atom_types, weights[pname]):
-            out[pname][atom_type] = weight
-
-    return out
+    return {
+        p: fit_atomrefs(
+            flat[p],
+            flat[properties.n_atoms],
+            owner,
+            flat[properties.Z],
+            is_extensive[p],
+            z_max,
+        )
+        for p in property_names
+    }
 
 
 def _structure_values(y, n_atoms, owner, Z, divide_by_atoms, atomref) -> torch.Tensor:
@@ -233,10 +211,14 @@ def _type_counts(
 
 
 def _solve_atomrefs(XtX: torch.Tensor, Xty: torch.Tensor) -> torch.Tensor:
-    """The least-squares references from the normal equations; 0 for absent elements."""
+    """The least-squares references from the normal equations; 0 for absent elements.
+    Of several solutions (e.g. a single composition) the one of minimum norm, as
+    numpy's lstsq gives it."""
     present = XtX.diagonal() != 0
     out = torch.zeros_like(Xty)
-    out[present] = torch.linalg.solve(XtX[present][:, present], Xty[present])
+    # rtol: eigenvalues of X^T X below 1e-12 of the largest are rounding noise
+    inv = torch.linalg.pinv(XtX[present][:, present], rtol=1e-12, hermitian=True)
+    out[present] = inv @ Xty[present]
     return out.cpu()
 
 
@@ -275,14 +257,17 @@ def fit_atomrefs(
 ) -> torch.Tensor:
     """
     Atom references of a per-structure property by least squares over the
-    atom-type counts (float64), on the tensors' device. :func:`estimate_atomrefs`
-    fits them for a dataset. The normal equations are summed over chunks of
-    structures, so the memory does not grow with the dataset.
+    atom-type counts (float64), on the tensors' device: the solution of minimum
+    norm where the counts do not determine it, e.g. for a single composition.
+    :func:`estimate_atomrefs` fits them for a dataset. The normal equations are
+    summed over chunks of structures, so the memory does not grow with the
+    dataset.
 
     Args:
         y, n_atoms, owner, Z: as in :func:`structure_stats`; the atoms of a
             structure lie back to back (owner ascending)
-        is_extensive: without effect, as in :func:`estimate_atomrefs`
+        is_extensive: without effect: intensive properties are fitted on the
+            counts as well
         z_max: size of the result
         chunk: structures per chunk
 

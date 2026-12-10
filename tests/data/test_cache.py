@@ -271,7 +271,7 @@ def test_cache_statistics_match_the_db_pass(dataset, molecules_db, divide_by_ato
     cache = cache_of(molecules_db, load_properties=["energy", "forces"])
     idx = [int(i) for i in np.random.RandomState(1).permutation(len(dataset))[:20]]
     atomref = torch.linspace(-1.0, 1.0, 100, dtype=torch.float64)
-    for ref in (None, atomref):
+    for ref in (None, atomref, atomref.float()):
         mean, std = structure_stats(*flat(cache, "energy", idx), divide_by_atoms, ref)
         expected = calculate_stats(
             dataset,
@@ -283,9 +283,7 @@ def test_cache_statistics_match_the_db_pass(dataset, molecules_db, divide_by_ato
         torch.testing.assert_close(std, expected[1].double())
     got = fit_atomrefs(*flat(cache, "energy", idx), is_extensive=not divide_by_atoms)
     expected = estimate_atomrefs(dataset, {"energy": not divide_by_atoms}, indices=idx)
-    torch.testing.assert_close(
-        got.float(), expected["energy"].float(), rtol=1e-4, atol=1e-4
-    )
+    torch.testing.assert_close(got, expected["energy"])
 
 
 def test_array_stats_equal_the_db_provider(dataset, molecules_db):
