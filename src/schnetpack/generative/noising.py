@@ -176,16 +176,17 @@ class Interpolant(ForwardNoising):
 
         Raises:
             ValueError: if the coupling changes x1's marginal, in which case
-                there is no data-free start and the sampler needs an
-                explicit :class:`~schnetpack.generative.priors.Prior`.
+                there is no data-free start: draw the start yourself and
+                call :meth:`~schnetpack.dynamics.Sampler.run`.
         """
         if self.coupling.preserves_marginal:
             return self.prior
         raise ValueError(
             f"{type(self.coupling).__name__} reshapes x1's marginal from the "
             "data, so there is no data-free distribution to start sampling "
-            "from. Pass an explicit Prior to the sampler — one matching the "
-            "statistics this coupling trained under."
+            "from. Draw the start yourself, from a distribution matching the "
+            "statistics this coupling trained under, write it into the batch "
+            "and call Sampler.run."
         )
 
 

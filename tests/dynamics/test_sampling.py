@@ -24,6 +24,7 @@ from schnetpack.generative import (
     GaussianInterpolant,
     GaussianPrior,
     Interpolant,
+    PCVarianceCoupling,
     PermutationCoupling,
     ReverseSDE,
     ScoreParametrization,
@@ -578,6 +579,16 @@ def test_sampler_samples_n_structures_from_statistics(vp):
     assert torch.equal(
         out[properties.idx_m], torch.repeat_interleave(torch.arange(5), n_atoms)
     )
+
+
+def test_sample_on_a_marginal_changing_coupling_points_to_run():
+    process = Interpolant(FlowMatching(), coupling=PCVarianceCoupling())
+    structures = StatisticsStructures(
+        n_atoms=torch.tensor([0, 0, 1]), atom_types=torch.tensor([0, 1])
+    )
+    sampler = ode_sampler(IDLE, process, structures=structures)
+    with pytest.raises(ValueError, match="Sampler.run"):
+        sampler.sample(2, n_steps=2)
 
 
 def test_sample_without_structures_raises(vp):
