@@ -261,8 +261,8 @@ def uniform_base(n_classes: int = 101, exclude: Sequence[int] = (MASK,)) -> list
     The plain-numbers base of a uniform :class:`CategoricalPrior` or
     :class:`~schnetpack.generative.noising.CategoricalNoising`: every class
     equally likely except the masked/absent ones (:data:`MASK` by default, as
-    no element has Z = 0). A data-matched (marginal) base comes instead from
-    :func:`schnetpack.utils.type_frequencies` on the training types.
+    no element has Z = 0). A data-matched (marginal) base is instead the
+    training types' frequencies, as plain numbers.
     """
     keep = [c for c in range(n_classes) if c not in set(exclude)]
     p = 1.0 / len(keep)
@@ -279,7 +279,7 @@ class CategoricalPrior(Prior):
     Unlike :class:`MaskPrior`, every atom gets a real type, so the whole
     structure is noised and counts in the loss. Pass ``base`` as plain numbers
     (one probability per class, summing to one): :func:`uniform_base` for a
-    uniform start, or :func:`schnetpack.utils.type_frequencies` for the data's
+    uniform start, or the training types' frequencies for the data's
     marginal.
     """
 

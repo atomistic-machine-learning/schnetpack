@@ -512,8 +512,8 @@ class CategoricalNoising(ForwardNoising):
                 1 at t = 0 to 0 at t = 1
             base: probability per class the noise draws from (default: uniform
                 over the classes, :data:`~schnetpack.generative.priors.MASK`
-                excluded); see :func:`~schnetpack.generative.priors.uniform_base`
-                and :func:`schnetpack.utils.type_frequencies`
+                excluded); see :func:`~schnetpack.generative.priors.uniform_base`,
+                or the training types' frequencies for the data's marginal
 
         Raises:
             ValueError: if a(t_max) exceeds 0.01.
