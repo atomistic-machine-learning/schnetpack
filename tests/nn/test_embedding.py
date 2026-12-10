@@ -107,3 +107,13 @@ def test_uranium_has_one_6d_and_three_5f_valence_electrons():
     pa, u, np_ = electron_config[91], electron_config[92], electron_config[93]
     assert pa[-2] == u[-2] == np_[-2]
     assert pa[-1] < u[-1] < np_[-1]
+
+
+def test_painn_takes_the_embedding_at_its_2x_position():
+    # the 2.x positional order: ..., shared_filters, epsilon, nuclear_embedding
+    embedding = NuclearEmbedding(max_z=10, num_features=16)
+    radial, cutoff = spk.nn.GaussianRBF(8, 5.0), spk.nn.CosineCutoff(5.0)
+    args = (16, 1, radial, cutoff, torch.nn.functional.silu, False, False, 1e-8)
+    painn = spk.model.PaiNN(*args, embedding)
+    assert painn.embedding is embedding
+    assert painn.norm_epsilon == 0.0
