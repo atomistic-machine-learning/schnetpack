@@ -13,7 +13,6 @@ References
 
 import logging
 from collections.abc import Callable, Mapping
-from copy import deepcopy
 
 import numpy as np
 import torch
@@ -433,8 +432,6 @@ class SpkCalculator(Calculator):
         # (see https://wiki.fysik.dtu.dk/ase/_modules/ase/calculators/calculator.html#Calculator)
 
         # make a list of all properties available in the model
-        if properties is None:
-            properties = ["energy"]
         properties = [
             p_key for p_key, p_value in self.property_map.items() if p_value is not None
         ]
@@ -538,7 +535,6 @@ class SpkEnsembleCalculator(SpkCalculator):
         # Initialize the parent class without loading a model
         Calculator.__init__(self, **kwargs)
 
-        self.neighbor_list = deepcopy(neighbor_list)
         self.device = device
         self.dtype = dtype
         self.converter = converter(

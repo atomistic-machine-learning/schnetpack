@@ -41,26 +41,6 @@ def as_dtype(dtype: str | torch.dtype) -> torch.dtype:
     return TORCH_DTYPES[dtype]
 
 
-def int2precision(precision: int | torch.dtype):
-    """
-    Get torch floating point precision from integer.
-    If an instance of torch.dtype is passed, it is returned automatically.
-
-    Args:
-        precision (int, torch.dtype): Target precision.
-
-    Returns:
-        torch.dtype: Floating point precision.
-    """
-    if isinstance(precision, torch.dtype):
-        return precision
-    else:
-        try:
-            return getattr(torch, f"float{precision}")
-        except AttributeError:
-            raise AttributeError(f"Unknown float precision {precision}") from None
-
-
 def str2class(class_path: str) -> type:
     """
     Obtain a class type from a string
