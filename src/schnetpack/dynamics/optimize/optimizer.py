@@ -97,7 +97,8 @@ class Optimizer(Dynamics):
             fmax: stop criterion on the largest force, in the force's unit;
                 None runs all ``n_steps``
             relax_cell: relax the cell together with the positions; the
-                calculator needs a ``stress_key``
+                calculator needs a ``stress_key``, and every structure a cell
+                of nonzero volume
         """
         if not isinstance(calculator, Calculator):
             calculator = ForceCalculator(calculator)
@@ -226,6 +227,12 @@ class Optimizer(Dynamics):
             # float64, like the L-BFGS history: the rows are taken from the
             # batch and written back to it on every step
             cell0 = batch[properties.cell].view(-1, 3, 3).double()
+            flat = torch.linalg.det(cell0) == 0
+            if flat.any():
+                raise ValueError(
+                    "relax_cell needs a cell of nonzero volume in every structure; "
+                    f"structures {flat.nonzero().flatten().tolist()} have none"
+                )
             cell_rows = cell0.new_zeros(3 * len(n_atoms), 3)
             structures = torch.arange(len(n_atoms), device=idx_m.device)
             idx_m = torch.cat([idx_m, structures.repeat_interleave(3)])

@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import torch
 from ase import Atoms
-from ase.build import bulk
+from ase.build import bulk, molecule
 from ase.calculators.emt import EMT
 from ase.constraints import FixAtoms
 from ase.filters import FrechetCellFilter
@@ -186,3 +186,9 @@ def test_gradient_descent_relaxes_the_cell_too():
 def test_cell_steps_need_a_stress():
     with pytest.raises(ValueError, match="stress_key"):
         dynamics.LBFGS(HarmonicModel(), relax_cell=True)
+
+
+def test_cell_steps_refuse_a_structure_without_a_cell():
+    start = to_batch([make_crystals()[0], molecule("H2O")])
+    with pytest.raises(ValueError, match=r"structures \[1\]"):
+        relaxer().run(start, MAX_STEPS)
