@@ -351,6 +351,24 @@ def test_spk_test_writes_the_test_metrics_spk_train_wrote(qm9_run, tmp_path):
         )
 
 
+def test_a_run_without_a_best_checkpoint_is_tested_on_its_last(tmp_path):
+    # shorter than every_n_epochs: Lightning writes no top-k checkpoint
+    short = ("trainer.max_epochs=2", "+callbacks.model_checkpoint.every_n_epochs=50")
+    run = train(tmp_path, *QM9, *short)
+    assert os.listdir(run / "checkpoints") == ["last.ckpt"]
+    assert (run / "best_model" / "model.safetensors").exists()
+    trained = json.loads((run / "test_metrics.json").read_text())
+    assert trained["checkpoint"] == os.path.join("checkpoints", "last.ckpt")
+
+    spk("test", f"run_dir={run}", "device=cpu", cwd=tmp_path)
+    tested = json.loads((run / "test_metrics.json").read_text())
+    assert tested["checkpoint"] == trained["checkpoint"]
+
+    shutil.rmtree(run)
+    with pytest.raises(AssertionError, match="every_n_epochs"):
+        train(tmp_path, *QM9, *short, "callbacks.model_checkpoint.save_last=False")
+
+
 def test_spk_predict_runs_the_runs_best_model_on_every_structure(qm9_run, tmp_path):
     spk(
         "predict",

@@ -175,8 +175,20 @@ def main(config: DictConfig):
                 "Skipping testing and model export."
             )
 
-    # test the best checkpoint in a task built again from the config
-    best_path = trainer.checkpoint_callback.best_model_path
+    # test the best checkpoint in a task built again from the config; a run
+    # shorter than every_n_epochs has none, only the last
+    checkpoint = trainer.checkpoint_callback
+    best_path = checkpoint.best_model_path or checkpoint.last_model_path
+    if not best_path:
+        raise RuntimeError(
+            "no checkpoint was written: the run was shorter than "
+            "model_checkpoint.every_n_epochs and save_last is off"
+        )
+    if not checkpoint.best_model_path:
+        log.warning(
+            "no best checkpoint (the run was shorter than "
+            "model_checkpoint.every_n_epochs): testing and storing the last one"
+        )
     log.info(f"Best checkpoint path:\n{best_path}")
     log.info("Starting testing.")
     best_task = test_checkpoint(trainer, datamodule, _task(config), best_path)
