@@ -11,6 +11,7 @@ import torch
 from ase import Atoms
 
 import schnetpack.data.provider
+import schnetpack.units
 from schnetpack.data import (
     ASEAtomsData,
     GroupSplit,
@@ -307,3 +308,48 @@ def test_a_random_split_fraction_counts_structures(stats_dbpath, tmp_path):
     dm = _make_dm(stats_dbpath, tmp_path / "split.npz", num_train=0.6)
     dm.setup()
     assert len(dm.train_idx) == 12
+
+
+def test_persisted_stats_follow_the_units_and_the_db(stats_dbpath, tmp_path):
+    """A run that reuses a split file reads the db in other units, or another db
+    of the same length: the persisted statistics are not reused."""
+    split = tmp_path / "split.npz"
+    dm1 = _make_dm(stats_dbpath, split)
+    dm1.setup()
+    m1 = dm1.get_stats(ENERGY, True, False)[0]
+
+    dm2 = AtomsDataModule(
+        ASEAtomsData(stats_dbpath, property_units={ENERGY: "kcal/mol"}),
+        batch_size=5,
+        num_train=10,
+        num_val=5,
+        split_file=str(split),
+        num_workers=0,
+    )
+    dm2.setup()
+    assert dm2.train_fingerprint != dm1.train_fingerprint
+    torch.testing.assert_close(
+        dm2.get_stats(ENERGY, True, False)[0],
+        m1 * schnetpack.units.convert_units("eV", "kcal/mol"),
+    )
+
+    other = str(tmp_path / "other.db")
+    db = ASEAtomsData.create(
+        other, distance_unit="Ang", property_unit_dict={ENERGY: "eV"}
+    )
+    rows = [ASEAtomsData(stats_dbpath)[i] for i in range(20)]
+    db.add_systems(
+        [{ENERGY: (r[ENERGY] + 1.0).numpy()} for r in rows],
+        [
+            Atoms(
+                numbers=r["_atomic_numbers"].numpy(), positions=r["_positions"].numpy()
+            )
+            for r in rows
+        ],
+    )
+    dm3 = _make_dm(other, split)
+    dm3.setup()
+    expected = calculate_stats(
+        ASEAtomsData(other), {ENERGY: True}, indices=dm3.train_idx
+    )[ENERGY][0]
+    torch.testing.assert_close(dm3.get_stats(ENERGY, True, False)[0], expected.double())

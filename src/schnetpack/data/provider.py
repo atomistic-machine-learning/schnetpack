@@ -16,17 +16,30 @@ from schnetpack.data.stats import calculate_stats, estimate_atomrefs
 __all__ = ["StatsAtomrefProvider", "train_partition_fingerprint"]
 
 
-def train_partition_fingerprint(dataset_length: int, train_idx: list[int]) -> str:
+def train_partition_fingerprint(dataset: ASEAtomsData, train_idx: list[int]) -> str:
     """
     Short deterministic fingerprint of a train partition.
 
-    Statistics are a pure function of the dataset and the train partition;
-    the fingerprint keys persisted statistics to that partition. The index
-    list is sorted first — permutations of the same partition yield the same
-    statistics.
+    Statistics are a pure function of the database, the units it is read in and
+    the train partition; the fingerprint keys persisted statistics to them. The
+    database counts by its absolute path, so a db rewritten in place at the same
+    path keeps the old entries. The rows are sorted first — permutations of the
+    same partition yield the same statistics.
+
+    Args:
+        dataset: the dataset the indices point into
+        train_idx: positions in ``dataset`` of the training structures
     """
+    rows = [int(i) for i in train_idx]
+    if dataset.subset_idx is not None:
+        rows = [int(dataset.subset_idx[i]) for i in rows]
     payload = json.dumps(
-        [int(dataset_length), sorted(int(i) for i in train_idx)]
+        [
+            os.path.abspath(os.fspath(dataset.datapath)),
+            dataset.units,
+            len(dataset),
+            sorted(rows),
+        ]
     ).encode()
     return hashlib.sha256(payload).hexdigest()[:16]
 
@@ -42,8 +55,8 @@ class StatsAtomrefProvider:
     on transformed data.
 
     With a stats file set, computed values are persisted to disk, keyed by
-    the train-partition fingerprint: reruns and additional DDP ranks read
-    instead of recompute. A None stats file disables persistence.
+    the train-partition fingerprint (the db's path, its units and the training
+    rows): reruns and additional DDP ranks read instead of recompute. A None stats file disables persistence.
     """
 
     def __init__(
@@ -63,7 +76,7 @@ class StatsAtomrefProvider:
             stats_file += ".npz"
         self.stats_file = stats_file
         self.fingerprint = fingerprint or train_partition_fingerprint(
-            len(dataset), self.train_idx
+            dataset, self.train_idx
         )
 
         self._stats_cache: dict[

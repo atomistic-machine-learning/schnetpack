@@ -231,7 +231,7 @@ class AtomsDataModule(pl.LightningDataModule):
         # Statistics are a pure function of (dataset, train partition); the
         # fingerprint identifies that partition, e.g. for persisted stats.
         self.train_fingerprint = train_partition_fingerprint(
-            len(self.dataset), self.train_idx
+            self.dataset, self.train_idx
         )
 
         # The split label activates the per-split transform selection of
