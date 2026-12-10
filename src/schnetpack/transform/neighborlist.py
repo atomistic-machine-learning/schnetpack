@@ -47,9 +47,6 @@ class NeighborListTransform(Transform):
     Base class for neighbor lists.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def __init__(
         self,
         cutoff: float,
@@ -340,9 +337,6 @@ class AllToAllNeighborList(Transform):
     batch (``properties.structure_mask``) gets no pairs.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def forward(
         self,
         inputs: dict[str, torch.Tensor],
@@ -415,9 +409,6 @@ class BatchCutoffNeighborList(Transform):
     such batch, in steps of 256, grown (and logged) when a batch has more. The
     padding pairs join the first padding atom with itself beyond the cutoff.
     """
-
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
 
     def __init__(
         self,
@@ -566,9 +557,6 @@ class NeighborListWrapper(Transform):
     Base class for transforms that wrap a neighbor list and decide when to (re)build
     it, e.g. by caching it on disk or reusing it while atoms move.
     """
-
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
 
     def __init__(
         self,
@@ -970,9 +958,6 @@ class CollectAtomTriples(Transform):
     Generate the index tensors for all triples between atoms within the cutoff shell.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def forward(
         self,
         inputs: dict[str, torch.Tensor],
@@ -1015,9 +1000,6 @@ class CountNeighbors(Transform):
     """
     Store the number of neighbors for each atom
     """
-
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
 
     def forward(
         self,

@@ -60,9 +60,6 @@ class SubtractCenterOfMass(Transform):
     ``cache``), structure by structure on the batch's device.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def __init__(self):
         super().__init__()
         self._masses: dict[tuple, torch.Tensor] = {}
@@ -97,9 +94,6 @@ class SubtractCenterOfGeometry(Transform):
     by structure.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def forward(
         self,
         inputs: dict[str, torch.Tensor],
@@ -125,9 +119,6 @@ class NiggliReduce(Transform):
     with :class:`WrapPositions` to move them into the new cell.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def forward(
         self,
         inputs: dict[str, torch.Tensor],
@@ -145,9 +136,6 @@ class WrapPositions(Transform):
 
     Works on one structure and on a collated batch.
     """
-
-    is_preprocessor: bool = True
-    is_postprocessor: bool = True
 
     def __init__(self, eps: float = 1e-6):
         """
@@ -178,9 +166,6 @@ class RemoveOffsets(Transform):
 
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = True
-
     def __init__(
         self,
         property,
@@ -194,7 +179,7 @@ class RemoveOffsets(Transform):
     ):
         """
         Args:
-            property: The property to add the offsets to.
+            property: The property to remove the offsets from.
             remove_mean: If true, remove mean of the dataset from property.
             remove_atomrefs: If true, remove single-atom references.
             is_extensive: Set true if the property is extensive.
@@ -203,8 +188,9 @@ class RemoveOffsets(Transform):
                 entries beyond it are an error, as is a structure with an atomic
                 number from zmax on.
             atomrefs: Provide single-atom references directly.
-            property_mean: Provide mean property value / n_atoms.
-            estimate_atomref: If true, add estimated atomrefs.
+            property_mean: Mean of the property, per atom if is_extensive.
+            estimate_atomref: If true, fit atomrefs to the training data when the
+                data provides none.
         """
         super().__init__()
         self._property = property
@@ -294,9 +280,6 @@ class ScaleProperty(Transform):
 
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = True
-
     def __init__(
         self,
         input_key: str,
@@ -359,8 +342,6 @@ class AddOffsets(Transform):
     atom reference calculations.
     """
 
-    is_preprocessor: bool = False
-    is_postprocessor: bool = True
     atomref: torch.Tensor
 
     def __init__(
@@ -385,15 +366,15 @@ class AddOffsets(Transform):
                 entries beyond it are an error, as is a structure with an atomic
                 number from zmax on.
             atomrefs: Provide single-atom references directly.
-            property_mean: Provide mean property value / n_atoms.
-            estimate_atomref: If true, add estimated atomrefs.
+            property_mean: Mean of the property, per atom if is_extensive.
+            estimate_atomref: If true, fit atomrefs to the training data when the
+                data provides none.
         """
         super().__init__()
         self._property = property
         self.add_mean = add_mean
         self.add_atomrefs = add_atomrefs
         self.is_extensive = is_extensive
-        self._aggregation = "sum" if self.is_extensive else "mean"
         self.estimate_atomref = estimate_atomref
 
         assert not (estimate_atomref and atomrefs is not None), (

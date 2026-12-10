@@ -345,10 +345,8 @@ def test_time_matches_the_property_dtype(vp):
     assert out[properties.R].dtype == torch.float64
 
 
-def test_is_a_preprocessor(vp):
+def test_diffuse_holds_the_variables_noising(vp):
     d = Diffuse([positions(vp)])
-    assert d.is_preprocessor
-    assert not d.is_postprocessor
     assert d.variables[0].noising is vp
 
 

@@ -1,10 +1,8 @@
 """
-Transforms are applied before and/or after the model. They can be used, e.g., for calculating
-neighbor lists, casting, unit conversion or data augmentation. Some can applied before batching,
-i.e. to single systems, when loading the data. This is necessary for pre-processing and includes
-neighbor lists, for example. On the other hand, transforms need to be able to handle batches
-for post-processing. The flags `is_postprocessor` and `is_preprocessor` indicate how the tranforms
-may be used. The attribute `mode` of a transform is set automatically to either "pre" or "post".q
+Transforms compute neighbor lists, cast, convert units, add or remove offsets and
+augment data. They act on one structure or on a collated batch: as dataset
+transforms (per structure, when it is loaded), as batch transforms (in the loader)
+or as postprocessors of a model.
 """
 
 from .atomistic import *

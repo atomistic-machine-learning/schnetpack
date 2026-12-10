@@ -59,9 +59,6 @@ class Diffuse(Transform):
     positions and may stand among the dataset's transforms.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def __init__(
         self,
         variables: Sequence[Variable],
@@ -241,9 +238,6 @@ class DropCondition(Transform):
     Runs per structure before collation or on a collated batch: the condition
     holds one value per structure, and each is drawn on its own.
     """
-
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
 
     def __init__(self, key: str, p: float):
         """

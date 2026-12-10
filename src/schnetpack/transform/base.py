@@ -3,16 +3,9 @@ import torch.nn as nn
 
 from schnetpack.model_format import register
 
-# import schnetpack as spk
-
 __all__ = [
     "Transform",
-    "TransformException",
 ]
-
-
-class TransformException(Exception):
-    pass
 
 
 @register
@@ -23,15 +16,14 @@ class Transform(nn.Module):
     They can also be used for other parts of a model, that need to be
     initialized based on data.
 
-    To implement a new transform, override the forward method. Preprocessors are applied
-    to single examples, while postprocessors operate on batches. All transforms should
-    return a modified `inputs` dictionary.
+    To implement a new transform, override the forward method: it gets one structure
+    or a collated batch and returns the modified `inputs` dictionary.
 
     Transforms that require training statistics override ``initialize``, the
     single initialization hook. It is called with a stats source both for
     data-pipeline transforms (during datamodule setup) and for model
     postprocessors (via AtomisticModel.initialize_transforms). Do not store
-    the stats source, as this does not work with torchscript conversion!
+    the stats source: the transform is saved and copied with the model.
     """
 
     #: Whether the transform changes positions or cells (noise, augmentation). A
