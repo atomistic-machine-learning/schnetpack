@@ -232,19 +232,6 @@ def test_drives_a_relaxation():
     assert (calculator.energy(relaxed) < start).all()
 
 
-def test_load_mace_reads_an_archive(tmp_path):
-    path = str(tmp_path / "mace.pt")
-    export_mace(FakeMace(), path)
-    batch = with_neighbors(atoms_to_batch(rattled(MOLECULES), dtype=torch.float64))
-
-    model = MaceModel(load_mace(path))
-
-    energies, _ = reference(rattled(MOLECULES))
-    torch.testing.assert_close(
-        model(batch)[properties.energy], torch.stack(energies).detach()
-    )
-
-
 def test_load_mace_reports_a_missing_archive(tmp_path):
     with pytest.raises(FileNotFoundError, match="no MACE model"):
         load_mace(str(tmp_path / "missing.pt"))

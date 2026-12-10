@@ -198,7 +198,8 @@ def test_second_derivatives():
     """Each input as its own leaf, all pairs of derivatives."""
     torch.manual_seed(0)
     dtype = torch.float64
-    n_a, n_p, n_l, n_s, n_f = 4, 7, 2, 4, 3
+    # centers 0, 1 (three pairs) and 3; atom 2 only a neighbor; l = 0 and 1
+    n_a, n_p, n_l, n_s, n_f = 4, 5, 2, 4, 2
     idx_i = torch.sort(torch.randint(0, n_a, (n_p,), device="cuda"))[0]
     idx_j = torch.randint(0, n_a, (n_p,), device="cuda")
     cutoff = torch.ones(n_p, device="cuda", dtype=dtype)

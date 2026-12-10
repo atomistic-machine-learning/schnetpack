@@ -45,11 +45,6 @@ def property_units():
     )
 
 
-@pytest.fixture(params=[1, 10], ids=["small_batch", "big_batch"])
-def batch_size(request):
-    return request.param
-
-
 @pytest.fixture(scope="session")
 def example_data(min_atoms, max_atoms, num_data, property_shapes):
     """

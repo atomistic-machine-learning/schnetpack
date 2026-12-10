@@ -18,24 +18,16 @@ def dummy_inputs():
 
 
 @pytest.mark.parametrize("n_out", [1, 4])
-def test_atomwise_avg_shape(dummy_inputs, n_out):
-    """`avg` must work for vector-valued outputs, not just n_out == 1."""
-    model = Atomwise(n_in=8, n_out=n_out, aggregation_mode="avg")
-    y = model(dummy_inputs)["y"]
-
-    expected = (2,) if n_out == 1 else (2, n_out)
-    assert y.shape == torch.Size(expected)
-
-
-@pytest.mark.parametrize("n_out", [1, 4])
 def test_atomwise_avg_equals_sum_over_n_atoms(dummy_inputs, n_out):
-    """`avg` is the `sum` aggregation divided by the number of atoms."""
+    """`avg` is the `sum` aggregation divided by the number of atoms, also for
+    vector-valued outputs."""
     model = Atomwise(n_in=8, n_out=n_out, aggregation_mode="sum")
     y_sum = model(dict(dummy_inputs))["y"]
 
     model.aggregation_mode = "avg"
     y_avg = model(dict(dummy_inputs))["y"]
 
+    assert y_avg.shape == ((2,) if n_out == 1 else (2, n_out))
     n_atoms = dummy_inputs[structure.n_atoms]
     if n_out > 1:
         n_atoms = n_atoms.unsqueeze(-1)

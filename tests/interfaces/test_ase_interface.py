@@ -4,6 +4,7 @@ calculators of schnetpack models."""
 import numpy as np
 import pytest
 import torch
+from ase import Atoms
 from ase.build import bulk
 from ase.calculators.emt import EMT
 
@@ -22,6 +23,7 @@ from schnetpack.interfaces.ase_interface import (
     batch_to_atoms,
 )
 from schnetpack.transform import ASENeighborList
+from schnetpack.uncertainty import AbsoluteUncertainty, RelativeUncertainty
 from schnetpack.units import convert_units
 
 
@@ -120,3 +122,92 @@ def test_spk_calculators_hand_a_model_its_own_length_unit():
     atoms.calc = ensemble
     assert atoms.get_potential_energy() == pytest.approx(energy, rel=1e-12)
     np.testing.assert_allclose(atoms.get_forces(), forces, rtol=1e-12)
+
+
+# SpkEnsembleCalculator on constant models, in kcal/mol and Angstrom
+
+
+class Constant(torch.nn.Module):
+    """Energy, the forces on two atoms and the stress, every entry ``value``."""
+
+    def __init__(self, value):
+        super().__init__()
+        self.value = value
+
+    def forward(self, inputs):
+        return {
+            "energy": torch.tensor([self.value]),
+            "forces": torch.full((2, 3), self.value),
+            "stress": torch.full((3, 3), self.value),
+        }
+
+
+def constant_ensemble(values, uncertainty=None):
+    return SpkEnsembleCalculator(
+        models=[Constant(value) for value in values],
+        neighbor_list=None,
+        converter=lambda **kwargs: lambda atoms: {},
+        stress_key="stress",
+        uncertainty=uncertainty,
+    )
+
+
+KCAL = convert_units("kcal/mol", "eV")
+
+
+def test_the_ensemble_reports_the_mean_in_ev():
+    calc = constant_ensemble([1.0, 2.0])
+    calc.calculate(Atoms("H2"))
+
+    assert calc.results["energy"] == pytest.approx(1.5 * KCAL)
+    np.testing.assert_allclose(calc.results["forces"], np.full((2, 3), 1.5 * KCAL))
+    np.testing.assert_allclose(calc.results["stress"], np.full((3, 3), 1.5 * KCAL))
+
+
+@pytest.mark.parametrize(
+    "cls, expected",
+    [
+        # a spread of 0.5; per force and stress row over three components
+        (AbsoluteUncertainty, (0.5 * KCAL, 0.5 * 3**0.5 * KCAL, 0.5 * 3**0.5 * KCAL)),
+        (RelativeUncertainty, (1 / 3, 1 / 3, 1 / 3)),
+    ],
+)
+def test_the_uncertainty_of_each_property(cls, expected):
+    for weights, value in zip(np.eye(3), expected):
+        calc = constant_ensemble([1.0, 2.0], cls(*weights))
+        calc.calculate(Atoms("H2"))
+        assert calc.results["uncertainty"] == pytest.approx(value, rel=1e-2)
+    # the default weighs the forces alone
+    calc = constant_ensemble([1.0, 2.0], cls())
+    calc.calculate(Atoms("H2"))
+    assert isinstance(calc.results["uncertainty"], float)
+    assert calc.results["uncertainty"] == pytest.approx(expected[1], rel=1e-2)
+    calc = constant_ensemble([1.0, 1.0], cls())
+    calc.calculate(Atoms("H2"))
+    assert calc.results["uncertainty"] == pytest.approx(0.0)
+
+
+def test_several_uncertainties_are_reported_under_their_keys():
+    atoms = Atoms("H2")
+    uncertainty = {"absolute": AbsoluteUncertainty(), "relative": RelativeUncertainty()}
+    calc = constant_ensemble([1.0, 2.0], uncertainty)
+    calc.calculate(atoms)
+    assert "uncertainty" not in calc.results
+    for key in ("absolute", "relative"):
+        assert isinstance(calc.results[key], float)
+        assert calc.get_uncertainty(atoms, key) == calc.results[key]
+
+
+def test_an_uncertainty_must_be_an_uncertainty():
+    with pytest.raises(TypeError, match="not an Uncertainty"):
+        constant_ensemble([1.0, 2.0], lambda results: 0.5)
+
+
+def test_a_model_without_the_energy_is_reported():
+    calc = SpkEnsembleCalculator(
+        models=[torch.nn.Identity()],
+        neighbor_list=None,
+        converter=lambda **kwargs: lambda atoms: {"not_energy": torch.zeros(1)},
+    )
+    with pytest.raises(Exception, match="energy"):
+        calc.calculate(Atoms("H2"))
