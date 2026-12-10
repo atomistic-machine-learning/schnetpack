@@ -347,3 +347,18 @@ def test_split_batch_of_single_atom_structures_round_trips():
 
     assert torch.equal(recollated[properties.Z], inputs[properties.Z])
     assert torch.allclose(recollated[properties.cell], inputs[properties.cell])
+
+
+def test_wrappers_widen_a_copy_of_the_list_they_are_given():
+    # one list wrapped twice, or shared with a distillation list, keeps its cutoff
+    nl = spk.transform.MatScipyNeighborList(CUTOFF)
+    first = spk.dynamics.BatchNeighborList(nl, cutoff_skin=1.0)
+    second = spk.dynamics.BatchNeighborList(nl, cutoff_skin=1.0)
+    spk.transform.DistillationNeighborList(nl, CUTOFF + 2.0, "Ang", "Ang")
+    assert nl._cutoff == CUTOFF
+    assert first.cutoff == second.cutoff == CUTOFF
+
+    rng = np.random.default_rng(0)
+    cluster = Atoms("C40", positions=rng.uniform(0, 8.0, size=(40, 3)))
+    d = second.update(atoms_to_batch([cluster]))[properties.Rij].norm(dim=1)
+    assert len(d) > 0 and (d <= CUTOFF).all()

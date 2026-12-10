@@ -1,3 +1,4 @@
+import copy
 import logging
 import os
 import shutil
@@ -770,6 +771,8 @@ class SkinNeighborList(NeighborListWrapper):
                 This will save some expensive rebuilds of the list.
         """
 
+        # widen a copy: the list given may serve elsewhere at its own cutoff
+        neighbor_list = copy.deepcopy(neighbor_list)
         super().__init__(neighbor_list, nbh_transforms)
 
         self.cutoff = neighbor_list._cutoff
@@ -879,8 +882,8 @@ class DistillationNeighborList(NeighborListWrapper):
     Wraps the student's neighbor list and raises its cutoff to the teacher's if
     that is larger, so one list covers both models; each model then prunes it to
     its own cutoff. The teacher's cutoff is converted from the teacher's distance
-    unit to the student's before the comparison. The wrapped neighbor list is
-    modified in place, as :class:`SkinNeighborList` does it.
+    unit to the student's before the comparison. The list given is copied, not
+    widened in place.
     """
 
     def __init__(
@@ -902,6 +905,7 @@ class DistillationNeighborList(NeighborListWrapper):
             nbh_transforms: transforms for manipulating the neighbor lists
                 provided by neighbor_list
         """
+        neighbor_list = copy.deepcopy(neighbor_list)
         super().__init__(neighbor_list, nbh_transforms)
         self.student_cutoff = neighbor_list._cutoff
         self.teacher_cutoff = teacher_cutoff * convert_units(

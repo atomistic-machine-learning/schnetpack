@@ -14,6 +14,7 @@ time while a batch is being assembled. Unlike the transforms it is not a
 rather than on a single sample.
 """
 
+import copy
 from collections.abc import Sequence
 
 import torch
@@ -36,9 +37,8 @@ class BatchNeighborList:
 
     Args:
         neighbor_list: the neighbor list transform to build with, e.g.
-            :class:`~schnetpack.transform.MatScipyNeighborList`. Its cutoff is read off and
-            then widened by ``cutoff_skin`` -- the transform is modified in place, the way
-            :class:`~schnetpack.transform.SkinNeighborList` does it.
+            :class:`~schnetpack.transform.MatScipyNeighborList`. Its cutoff is read off,
+            and a copy of it builds out to that cutoff plus ``cutoff_skin``.
         cutoff_skin: an atom may drift half of this before its structure's list is
             rebuilt. A wider skin means fewer rebuilds and more pairs to carry along.
         transforms: transforms applied to each structure after its neighbor list is built,
@@ -63,9 +63,11 @@ class BatchNeighborList:
         self._dtype = dtype
         self.additional_inputs = additional_inputs or {}
 
+        # build out to cutoff + skin, so a list stays usable while the atoms move;
+        # a copy, since the list given may serve elsewhere at its own cutoff
+        neighbor_list = copy.deepcopy(neighbor_list)
         self.cutoff = neighbor_list._cutoff
         self.cutoff_skin = cutoff_skin
-        # build out to cutoff + skin, so a list stays usable while the atoms move
         neighbor_list._cutoff = self.cutoff + cutoff_skin
 
         if transforms is None:
