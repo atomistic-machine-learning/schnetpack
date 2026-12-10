@@ -80,7 +80,8 @@ def endpoints(process, n=64):
 
 def test_priors_declare_their_endpoint_law():
     # The prior owns "what x1 is": whether it is isotropic Gaussian, and its
-    # scale. This is what gates the score/noise targets.
+    # scale. GaussianInterpolant checks both, and only it takes a score or
+    # noise head.
     assert GaussianPrior().gaussian
     assert GaussianPrior(std=50.0).std == pytest.approx(50.0)
 

@@ -11,8 +11,9 @@ themselves (atom counts, types) come from a
 are generated: then :class:`MaskPrior` draws them. Periodic positions
 start from :class:`UniformCellPrior`. A prior declares
 whether its draws are isotropic Gaussian (:attr:`Prior.gaussian`) and their
-scale (:attr:`Prior.std`), which gate the score/noise targets and the SDE
-chart. A draw may read the batch's layout and atom types, never the data
+scale (:attr:`Prior.std`);
+:class:`~schnetpack.generative.noising.GaussianInterpolant` checks both, and
+only it takes a score or noise head. A draw may read the batch's layout and atom types, never the data
 values of the keys it draws.
 """
 
@@ -54,15 +55,18 @@ class Prior(abc.ABC):
     gaussian: bool = False
     """Whether draws are independent isotropic Gaussian of scale :attr:`std`.
 
-    Gates the score/noise parametrizations. Defaults to False: a wrong True
-    trains to garbage silently, a wrong False merely raises.
+    :class:`~schnetpack.generative.noising.GaussianInterpolant` requires it,
+    and only a Gaussian interpolant takes a score or noise head. Defaults to
+    False: a wrong True trains to garbage silently, a wrong False merely
+    raises.
     """
 
     std: float | None = None
     """Scale of the endpoint, or None when it is not a single number.
 
-    The process's noise level is sigma(t) = b(t) * std; None means every
-    consumer that needs sigma raises.
+    A :class:`~schnetpack.generative.noising.GaussianInterpolant` requires
+    std equal to its schedule's sigma_max, so that the noising's noise level
+    sigma(t) is b(t) * std.
     """
 
     @abc.abstractmethod
