@@ -803,3 +803,10 @@ def test_spk_convert_updates_the_metadata_of_an_old_db(tmp_path):
     assert meta["_property_unit_dict"] == {"energy": "kcal/mol", "dipole": "Debye"}
     assert dipole.shape == (1, 3)
 
+
+def test_spk_convert_refuses_a_missing_db(tmp_path):
+    result = spk("convert", "db=missing.db", "distunit=Ang", cwd=tmp_path, check=False)
+
+    assert result.returncode == 1
+    assert "missing.db" in result.stderr
+    assert os.listdir(tmp_path) == []
