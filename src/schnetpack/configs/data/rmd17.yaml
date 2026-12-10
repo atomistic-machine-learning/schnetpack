@@ -6,7 +6,7 @@ molecule: aspirin
 
 dataset:
   _target_: schnetpack.datasets.rMD17
-  datapath: ${run.data_dir}/rmd17_${data.molecule}.db  # data_dir is specified in train.yaml
+  datapath: ${run.data_dir}/rmd17_${data.molecule}.db  # run.data_dir: configs/run/default_run.yaml
   molecule: ${data.molecule}
 
 # rMD17-specific strategy for the published benchmark splits. split_id 0-4

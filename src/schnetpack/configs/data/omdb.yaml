@@ -4,7 +4,7 @@ defaults:
 
 dataset:
   _target_: schnetpack.datasets.OrganicMaterialsDatabase
-  datapath: ${run.data_dir}/omdb.db # data_dir is specified in train.yaml
+  datapath: ${run.data_dir}/omdb.db # run.data_dir: configs/run/default_run.yaml
   raw_path: null
 
 batch_size: 32

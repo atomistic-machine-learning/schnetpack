@@ -4,7 +4,7 @@ defaults:
 
 dataset:
   _target_: schnetpack.datasets.MP20
-  datapath: ${run.data_dir}/mp20.db  # data_dir is specified in train.yaml
+  datapath: ${run.data_dir}/mp20.db  # run.data_dir: configs/run/default_run.yaml
 
 # the published split of CDVAE and DiffCSP, stored in the db's metadata
 splitting:

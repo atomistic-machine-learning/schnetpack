@@ -185,6 +185,21 @@ def test_spk_train_without_a_model_fails(tmp_path):
     assert "experiment=" in result.stderr
 
 
+def test_the_train_help_examples_compose():
+    with initialize_config_dir(CONFIG_DIR, version_base="1.2"):
+        help_text = compose("train", return_hydra_config=True).hydra.help.template
+        examples = [
+            line.split()[3:]
+            for line in help_text.splitlines()
+            if line.strip().startswith("> spk train ") and "--config-dir" not in line
+        ]
+        for overrides in examples:
+            compose("train", overrides=overrides)
+
+    assert len(examples) == 2
+    assert "db=mysql" not in help_text
+
+
 def test_spk_train_keeps_the_random_seed_on_resume(tmp_path):
     run = train(tmp_path, *QM9, "trainer.max_epochs=1")
     seed = yaml.safe_load((run / "config.yaml").read_text())["seed"]

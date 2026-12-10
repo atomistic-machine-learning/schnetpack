@@ -47,7 +47,7 @@ hydra:
         SchNetPack
 
         == Configuration groups ==
-        Compose your configuration from those groups (db=mysql)
+        Compose your configuration from those groups, e.g. model/representation=schnet
 
         $APP_CONFIG_GROUPS
 
@@ -58,8 +58,8 @@ hydra:
         $CONFIG
         -------
 
-        You can overide the config file with a pre-defined experiment config
-        > spk train experiment=qm9
+        You can override the config file with a pre-defined experiment config
+        > spk train experiment=qm9_atomwise
 
         or your own experiment config, which needs to be located in a directory called `experiment` in the config search
         path, e.g.,
@@ -71,6 +71,6 @@ hydra:
         or `./configs/experiment`.
 
         You can also override everything with the command line, for example:
-        > spk train experiment=qm9 data_dir=/path/to/datadir data.batch_size=50
+        > spk train experiment=qm9_atomwise run.data_dir=/path/to/datadir data.batch_size=50
 
         ${hydra.help.footer}
