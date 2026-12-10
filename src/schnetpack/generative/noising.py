@@ -3,12 +3,13 @@ Noising: how every noisy sample is paired with a clean structure.
 
 Three levels, each a special case of the previous one:
 
-- :class:`ForwardNoising`: any pairs (x0, x_noisy). Allows the denoiser
-  and the pseudo force.
+- :class:`ForwardNoising`: any pairs (x0, x_noisy). Trains the denoiser
+  (an x0 head).
 - :class:`Interpolant`: x_t = a(t) x0 + b(t) x1 with x1 drawn from a
   :class:`~schnetpack.generative.priors.Prior`, (x0, x1) paired by a
   :class:`~schnetpack.generative.couplings.Coupling` and (a, b) given by a
-  :class:`~schnetpack.generative.schedules.Schedule`. Adds the velocity.
+  :class:`~schnetpack.generative.schedules.Schedule`. Adds the velocity and
+  the pseudo force, whose targets read x1.
 - :class:`GaussianInterpolant`: x_t = a(t) x0 + sigma(t) eps with a Gaussian
   prior and independent coupling. Adds the noise and the score.
 
@@ -70,8 +71,10 @@ class ForwardNoising(abc.ABC):
     """
     General noising: draws a noisy sample for each clean sample.
 
-    No prior, schedule or time label is required, so only fields that are
-    independent of them (the denoiser and the pseudo force) can be trained.
+    It returns no endpoint x1, so only an x0 head (the denoiser) trains on
+    it. :class:`~schnetpack.generative.transforms.Diffuse` reads the time
+    range from its ``schedule`` attribute and passes the times to
+    :meth:`perturb`.
     """
 
     @abc.abstractmethod

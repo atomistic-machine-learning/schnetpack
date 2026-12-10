@@ -403,3 +403,22 @@ def test_diffuse_without_a_context_mask_noises_every_atom():
     out = Diffuse([v], context_key="context")(inp)  # key absent from the batch
     assert not torch.allclose(out[properties.R], clean)
     assert (out[v.weight_key] > 0).all()
+
+
+def test_a_forward_noising_with_a_schedule_trains_an_x0_head():
+    # The general level: a noising that returns no endpoint x1 trains an x0
+    # head; Diffuse takes the time range from its schedule.
+    from schnetpack.generative.noising import ForwardNoising
+
+    class Jitter(ForwardNoising):
+        schedule = FlowMatching()
+
+        def perturb(self, x0, t, batch=None, groups=None):
+            return x0 + 0.2 * torch.randn_like(x0), x0, None, t
+
+    torch.manual_seed(0)
+    inputs = structure()
+    x0 = inputs[properties.R].clone()
+    out = Diffuse([positions(Jitter(), X0Parametrization())])(inputs)
+    assert torch.equal(out["label_positions"], x0)
+    assert not torch.equal(out[properties.R], x0)
