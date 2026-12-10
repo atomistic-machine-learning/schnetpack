@@ -29,7 +29,6 @@ class MaterialsProject(DownloadableASEAtomsData):
     BandGap = "band_gap"
     TotalMagnetization = "total_magnetization"
     MaterialId = "material_id"
-    CreatedAt = "created_at"
 
     def __init__(
         self,
@@ -139,7 +138,6 @@ class MaterialsProject(DownloadableASEAtomsData):
                     "total_magnetization",
                     "band_gap",
                     "material_id",
-                    "warnings",
                 ],
             )
 
