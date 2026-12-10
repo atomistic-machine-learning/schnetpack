@@ -12,6 +12,7 @@ from schnetpack.generative import (
     Interpolant,
     PCVarianceCoupling,
     PermutationCoupling,
+    UniformTimes,
     VELinear,
 )
 
@@ -34,7 +35,7 @@ def test_perturb_routes_prior_then_coupling_then_schedule():
         VE(6e-3, 30.0), prior=GaussianPrior(std=30.0), coupling=RecordingCoupling()
     )
     x0 = torch.randn(64, 3)
-    x_t, out0, x1, t = process.perturb(x0)
+    x_t, out0, x1, t = process.perturb(x0, UniformTimes(process)(64))
 
     assert torch.equal(out0, x0)
     assert seen["x1"].std().item() == pytest.approx(30.0, rel=0.1)  # the prior's scale
@@ -49,13 +50,10 @@ def test_perturb_accepts_given_times():
     assert torch.equal(t_out, t)
 
 
-def test_sample_t_stays_inside_the_usable_range():
-    process = GaussianInterpolant(VP())
-    t = process.sample_t(8192)
-    assert t.min().item() >= process.schedule.t_min
-    assert t.max().item() <= process.schedule.t_max
-    assert t.min().item() < process.schedule.t_min + 0.05
-    assert t.max().item() > process.schedule.t_max - 0.05
+def test_perturb_needs_times():
+    # the times come from Diffuse's time sampler; a noising draws none
+    with pytest.raises(TypeError):
+        GaussianInterpolant(VP()).perturb(torch.randn(8, 3))
 
 
 # --- scale lives on the prior, exposed by the interpolant ----------------- #

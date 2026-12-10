@@ -27,6 +27,7 @@ from schnetpack.generative import (
     PermutationCoupling,
     ReverseSDE,
     ScoreParametrization,
+    UniformTimes,
     Variable,
     VelocityParametrization,
     X0Parametrization,
@@ -620,7 +621,8 @@ def train_toy(process, parametrization, model, mu, sd, weight=None, steps=1000):
     """Regress ``parametrization``'s target along ``process`` on N(mu, sd^2) data."""
     opt = torch.optim.Adam(model.parameters(), lr=3e-3)
     for _ in range(steps):
-        x_t, x0, x1, t = process.perturb(mu + sd * torch.randn(256, 1))
+        x0 = mu + sd * torch.randn(256, 1)
+        x_t, x0, x1, t = process.perturb(x0, UniformTimes(process)(256))
         target = parametrization.target(process.schedule, x0, x1, t)
         w = 1.0 if weight is None else expand_t(weight(t), x_t)
         loss = (w * (model(x_t, t) - target) ** 2).mean()

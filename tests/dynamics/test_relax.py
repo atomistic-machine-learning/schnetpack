@@ -152,6 +152,9 @@ def test_direct_denoising_trained_gpff_assembly():
         mu,
         sd,
         weight=lambda t: (1.0 / process.schedule.b(t) ** 2).clamp(max=1.0),
+        # with 1000 steps the sampled mean ranged 0.79-1.22 over seeds 0-7;
+        # with 3000, 0.85-1.14
+        steps=3000,
     )
 
     sampler = gpff(batch_model(model), process)

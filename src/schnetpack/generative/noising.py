@@ -81,7 +81,7 @@ class ForwardNoising(abc.ABC):
     def perturb(
         self,
         x0: torch.Tensor,
-        t: torch.Tensor | None = None,
+        t: torch.Tensor,
         batch=None,
         groups: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
@@ -90,15 +90,15 @@ class ForwardNoising(abc.ABC):
 
         Args:
             x0: data batch, shape (n_samples, ...)
-            t: noise times, per-sample or scalar, for noisings that use them
+            t: noise times, per-sample or scalar
             batch: the batch x0 was taken from, for noisings that need the
                 layout
             groups: per-row labels restricting which rows may be paired
 
         Returns:
             (x_noisy, x0, x1, t): the noisy batch, the (possibly re-paired)
-            clean batch, the prior endpoint and the times; x1 and t are
-            None for noisings that have none.
+            clean batch, the prior endpoint and the times; x1 is None for
+            noisings that have none.
         """
         raise NotImplementedError
 
@@ -145,14 +145,13 @@ class Interpolant(ForwardNoising):
             + expand_t(self.schedule.b(t), x1) * x1
         )
 
-    def perturb(self, x0, t=None, batch=None, groups=None):
+    def perturb(self, x0, t, batch=None, groups=None):
         """
         Draw endpoints, pair them and place them on the path.
 
         Args:
             x0: data batch, shape (n_samples, ...)
-            t: path times, per-sample or scalar; drawn from
-                :meth:`sample_t` if not given
+            t: path times, per-sample or scalar
             batch: the batch x0 was taken from, handed to the prior's
                 :meth:`~schnetpack.generative.priors.Prior.draw` (with x0
                 as the template) so it can read the layout
@@ -167,19 +166,7 @@ class Interpolant(ForwardNoising):
         batch = {} if batch is None else batch
         x1 = self.prior.draw(batch, like=x0)
         x0, x1 = self.coupling.pair(x0, x1, groups)
-        if t is None:
-            t = self.sample_t(x0.shape[0], x0.device).to(x0.dtype)
         return self.interpolate(x0, x1, t), x0, x1, t
-
-    def sample_t(self, n: int, device: torch.device | None = None) -> torch.Tensor:
-        """
-        Default training-time density: uniform on [t_min, t_max].
-
-        Other densities enter through the ``t_sampler`` hook of
-        :class:`~schnetpack.generative.transforms.Diffuse`.
-        """
-        t_min, t_max = self.schedule.t_min, self.schedule.t_max
-        return t_min + (t_max - t_min) * torch.rand(n, device=device)
 
     # -- sampling ----------------------------------------------------------#
 
@@ -306,13 +293,13 @@ class PeriodicGaussianInterpolant(GaussianInterpolant):
         self.images = torch.cartesian_prod(r, r, r)  # (K, 3) cell shifts
         self.center_target = center_target
 
-    def perturb(self, x0, t=None, batch=None, groups=None):
+    def perturb(self, x0, t, batch=None, groups=None):
         """
         Noise the positions in their cell and wrap them into it.
 
         Args:
             x0: positions, shape (n_atoms, 3)
-            t: times, per atom or scalar; drawn if not given
+            t: times, per atom or scalar
             batch: the batch x0 was taken from; its cell is read
             groups: unused, the coupling is independent
 
@@ -399,13 +386,13 @@ class PeriodicInterpolant(Interpolant):
         super().__init__(schedule, prior=UniformCellPrior())
         self.center_target = center_target
 
-    def perturb(self, x0, t=None, batch=None, groups=None):
+    def perturb(self, x0, t, batch=None, groups=None):
         """
         Move the positions towards a uniform draw in their cell and wrap them.
 
         Args:
             x0: positions, shape (n_atoms, 3)
-            t: times, per atom or scalar; drawn if not given
+            t: times, per atom or scalar
             batch: the batch x0 was taken from; its cell is read
             groups: unused, the coupling is independent
 
@@ -415,8 +402,6 @@ class PeriodicInterpolant(Interpolant):
         """
         if batch is None or properties.cell not in batch:
             raise KeyError("periodic positions are noised in the batch's cell")
-        if t is None:
-            t = self.sample_t(x0.shape[0], x0.device).to(x0.dtype)
         cells = atom_cells(batch)
         d = minimum_image(self.prior.draw(batch, like=x0) - x0, cells)
         x_t = wrap(x0 + expand_t(self.schedule.b(t), x0) * d, cells)
@@ -463,23 +448,19 @@ class MaskNoising(ForwardNoising):
         self.schedule = schedule
         self.prior = MaskPrior()
 
-    def perturb(self, x0, t=None, batch=None, groups=None):
+    def perturb(self, x0, t, batch=None, groups=None):
         """
         Mask each type with probability 1 - a(t).
 
         Args:
             x0: clean types, shape (n_atoms,)
-            t: times, per atom or scalar; drawn uniformly on the schedule's
-                range if not given
+            t: times, per atom or scalar
             batch: unused
             groups: unused
 
         Returns:
             (z_t, x0, None, t)
         """
-        if t is None:
-            t_min, t_max = self.schedule.t_min, self.schedule.t_max
-            t = t_min + (t_max - t_min) * torch.rand(x0.shape[0], device=x0.device)
         keep = torch.rand(x0.shape, device=x0.device) < expand_t(self.schedule.a(t), x0)
         return torch.where(keep, x0, torch.full_like(x0, MASK)), x0, None, t
 
@@ -523,23 +504,19 @@ class CategoricalNoising(ForwardNoising):
         self.prior = CategoricalPrior(base if base is not None else uniform_base())
         self.base = self.prior.base
 
-    def perturb(self, x0, t=None, batch=None, groups=None):
+    def perturb(self, x0, t, batch=None, groups=None):
         """
         Keep each type with probability a(t), else redraw it from the base.
 
         Args:
             x0: clean types, shape (n_atoms,)
-            t: times, per atom or scalar; drawn uniformly on the schedule's
-                range if not given
+            t: times, per atom or scalar
             batch: unused
             groups: unused
 
         Returns:
             (z_t, x0, None, t)
         """
-        if t is None:
-            t_min, t_max = self.schedule.t_min, self.schedule.t_max
-            t = t_min + (t_max - t_min) * torch.rand(x0.shape[0], device=x0.device)
         probs = self.base.to(device=x0.device).expand(x0.shape[0], -1)
         drawn = torch.multinomial(probs, 1).squeeze(-1).to(x0.dtype)
         keep = torch.rand(x0.shape, device=x0.device) < expand_t(self.schedule.a(t), x0)

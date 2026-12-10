@@ -31,15 +31,6 @@ def ve():
 # --- UniformTimes -------------------------------------------------------- #
 
 
-def test_uniform_times_matches_the_process_default(ve):
-    sampler = UniformTimes(ve)
-    torch.manual_seed(0)
-    ours = sampler(10_000)
-    torch.manual_seed(0)
-    theirs = ve.sample_t(10_000)
-    assert torch.allclose(ours, theirs)
-
-
 def test_uniform_times_can_widen_the_range(ve):
     t = UniformTimes(ve, t_min=0.0, t_max=0.5)(5000)
     assert t.min() >= 0.0 and t.max() <= 0.5
