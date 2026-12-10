@@ -335,7 +335,8 @@ class AllToAllNeighborList(Transform):
 
     On a collated batch (with ``idx_m``) it builds the pairs within every
     structure at once, on the batch's device, in the order and with the keys
-    that collating per-structure lists gives.
+    that collating per-structure lists gives. The padding structure of a padded
+    batch (``properties.structure_mask``) gets no pairs.
     """
 
     is_preprocessor: bool = True
@@ -361,7 +362,10 @@ class AllToAllNeighborList(Transform):
 
     @staticmethod
     def _batch(inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        n = inputs[properties.n_atoms]
+        n_atoms = inputs[properties.n_atoms]
+        n = n_atoms
+        if properties.structure_mask in inputs:  # no pairs in the padding structure
+            n = n * (inputs[properties.structure_mask] > 0).to(n.dtype)
         pairs = n * (n - 1)
         # the structure of every pair, and its place among the structure's pairs
         s = torch.repeat_interleave(torch.arange(n.shape[0], device=n.device), pairs)
@@ -371,7 +375,7 @@ class AllToAllNeighborList(Transform):
         i = torch.div(k, n[s] - 1, rounding_mode="floor")
         j = k - i * (n[s] - 1)
         j = j + (j >= i).to(j.dtype)
-        first = (n.cumsum(0) - n)[s]
+        first = (n_atoms.cumsum(0) - n_atoms)[s]
         inputs[properties.idx_i] = first + i
         inputs[properties.idx_j] = first + j
         inputs[properties.lidx_i] = i

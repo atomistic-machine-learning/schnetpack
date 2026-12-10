@@ -436,6 +436,22 @@ def test_the_two_routes_give_equal_real_rows(molecules_db, neighbors):
     assert pairs > 0
 
 
+def test_all_to_all_on_padded_batches_gives_the_padding_no_pairs(molecules_db):
+    data = ASEAtomsData(molecules_db, load_properties=[])
+    loader = AtomsLoader(
+        data,
+        batch_size=4,
+        cache=AtomsCache.from_dataset(data),
+        batch_transforms=[trn.AllToAllNeighborList()],
+    )
+    for batch in loader:
+        real = batch[properties.n_atoms][batch[properties.structure_mask] > 0]
+        n_real = int(batch[properties.atom_mask].sum())
+        assert len(batch[properties.idx_i]) == int((real * (real - 1)).sum())
+        assert (batch[properties.idx_i] < n_real).all()
+        assert (batch[properties.idx_j] < n_real).all()
+
+
 def test_a_cache_refuses_transforms_that_move_atoms_or_need_statistics(molecules_db):
     noise = Diffuse([noised_positions()])
     assert noise.moves_atoms
