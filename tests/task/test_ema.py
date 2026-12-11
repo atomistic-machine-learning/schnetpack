@@ -103,7 +103,7 @@ def test_training_continues_on_the_raw_weights(trainer_kwargs):
         torch.testing.assert_close(weights, average, rtol=0, atol=0)
 
 
-def test_validate_without_a_fit_uses_the_average(tmp_path):
+def test_validate_without_a_fit(tmp_path):
     torch.manual_seed(0)
     x = torch.randn(8, 1)
     loader = DataLoader(TensorDataset(x, 3 * x + 5), batch_size=2)
@@ -113,25 +113,22 @@ def test_validate_without_a_fit_uses_the_average(tmp_path):
         enable_progress_bar=False,
         enable_model_summary=False,
     )
-    every_step = pl.callbacks.ModelCheckpoint(
-        dirpath=tmp_path, every_n_train_steps=1, save_top_k=-1
+    best = pl.callbacks.ModelCheckpoint(dirpath=tmp_path, monitor="val_loss")
+    ema = ExponentialMovingAverage(0.9)
+    trainer = pl.Trainer(
+        max_epochs=2, callbacks=[ema, best], num_sanity_val_steps=0, **quiet
     )
-    pl.Trainer(
-        max_epochs=2,
-        callbacks=[ExponentialMovingAverage(0.9), every_step],
-        num_sanity_val_steps=0,
-        **quiet,
-    ).fit(LinearFit(), loader, loader)
-    # saved after a training step: the raw weights, the average beside them
-    path = max(tmp_path.glob("*.ckpt"), key=lambda p: int(p.stem.split("step=")[1]))
-    state = torch.load(path, weights_only=False)
-    weight, bias = state["callbacks"]["ExponentialMovingAverage"]["ema"][
-        "shadow_params"
-    ]
-    expected = ((x * weight.flatten() + bias - (3 * x + 5)) ** 2).mean()
+    trainer.fit(LinearFit(), loader, loader)
+    # saved at validation: the state_dict holds the average
+    state = torch.load(best.best_model_path, weights_only=False)
+    shadow = state["callbacks"]["ExponentialMovingAverage"]["ema"]["shadow_params"]
+    assert all(torch.equal(s, w) for s, w in zip(shadow, state["state_dict"].values()))
 
+    # a validation without a fit scores the checkpoint's weights and keeps them
+    module = LinearFit()
     validate = pl.Trainer(callbacks=[ExponentialMovingAverage(0.9)], **quiet).validate
-    result = validate(LinearFit(), loader, ckpt_path=str(path))
-
-    assert result[0]["val_loss"] == pytest.approx(float(expected))
+    result = validate(module, loader, ckpt_path=best.best_model_path)
+    assert result[0]["val_loss"] == pytest.approx(float(best.best_model_score))
+    for name, value in module.state_dict().items():
+        assert torch.equal(value, state["state_dict"][name])
     validate(LinearFit(), loader)  # and without a checkpoint

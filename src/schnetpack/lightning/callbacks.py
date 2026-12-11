@@ -190,6 +190,8 @@ class ExponentialMovingAverage(Callback):
 
     Validation, and thereby checkpoints and the best model, use the EMA average,
     while training continues on the raw weights.
+    Outside a fit (trainer.validate, trainer.test) the callback does nothing:
+    checkpoints written at validation hold the average in their state_dict.
     """
 
     def __init__(self, decay, *args, **kwargs):
@@ -226,11 +228,10 @@ class ExponentialMovingAverage(Callback):
     def on_validation_epoch_start(
         self, trainer: "pl.Trainer", pl_module: AtomisticTask, *args, **kwargs
     ):
-        # trainer.validate without a fit: build the average here, from the
-        # checkpoint's state if one was loaded. Not in setup(), which runs before
-        # Lightning moves the model to its device.
+        # trainer.validate without a fit: validate the weights as loaded;
+        # checkpoints saved at validation already hold the average
         if self.ema is None:
-            self.on_fit_start(trainer, pl_module)
+            return
         # The average is already loaded during the sanity check and when no
         # training step ran since the last validation. Storing again would
         # overwrite the raw weights with the average.
