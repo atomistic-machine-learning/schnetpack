@@ -1,10 +1,9 @@
-# @package data
 defaults:
   - custom
 
 dataset:
   _target_: schnetpack.datasets.GEOMDrugs
-  datapath: ${run.data_dir}/geom_drugs.db  # data_dir is specified in train.yaml
+  datapath: ${run.data_dir}/geom_drugs.db
   # the lowest-energy conformers kept per molecule; null keeps all (about 100
   # per molecule)
   num_conformers: 30

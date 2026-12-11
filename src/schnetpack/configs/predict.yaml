@@ -1,9 +1,9 @@
 # spk predict model_dir=<model folder or run folder> db=<ASE db> out=<folder>: runs the
 # model on every structure of the db and writes the predictions to out.
 defaults:
+  - no_hydra_output
   - trainer: default_trainer
   - _self_
-  - override hydra/job_logging: stdout
 
 model_dir: ???  # a model folder, or a run folder of spk train
 db: ???  # the ASE db of structures
@@ -14,8 +14,3 @@ write_interval: epoch
 enable_grad: null  # null: on when the model differentiates (forces, stress)
 compile: false
 write_idx_m: false
-
-hydra:
-  output_subdir: null
-  run:
-    dir: .

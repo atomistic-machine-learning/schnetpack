@@ -1,4 +1,3 @@
-# @package data
 defaults:
   - custom
 
@@ -6,9 +5,8 @@ molecule: aspirin
 
 dataset:
   _target_: schnetpack.datasets.MD17
-  datapath: ${run.data_dir}/${data.molecule}.db  # run.data_dir: configs/run/default_run.yaml
+  datapath: ${run.data_dir}/${data.molecule}.db
   molecule: ${data.molecule}
 
-batch_size: 10
 num_train: 950
 num_val: 50

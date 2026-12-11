@@ -35,7 +35,6 @@
 defaults:
   - /task/teacher: schnetpack
   - override /model: nnp
-  - override /data: custom
 
 run:
   experiment: distillation

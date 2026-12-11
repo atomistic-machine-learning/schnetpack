@@ -12,12 +12,10 @@ import numpy as np
 import torch
 from ase import Atoms
 from ase.db import connect
-from hydra.core.hydra_config import HydraConfig
-from hydra.core.override_parser.overrides_parser import OverridesParser
 from omegaconf import DictConfig, OmegaConf
 
 from schnetpack import properties
-from schnetpack.cli import _run_config
+from schnetpack.cli import _command_line_over, _run_config
 from schnetpack.data import ASEAtomsData
 from schnetpack.model_format import load_hyperparameters, load_model
 
@@ -46,7 +44,10 @@ def main(config: DictConfig):
         raise ValueError(
             f"{config.model_dir} has no generative: block: not a generative model"
         )
-    sample = _settings(config.sample, blocks.get("sample", {}))
+    saved = OmegaConf.merge(
+        OmegaConf.to_container(config.sample), blocks.get("sample", {})
+    )
+    sample = _command_line_over(saved, config.sample, "sample.")
 
     if config.db is not None:
         dataset = ASEAtomsData(config.db, load_properties=[], transforms=[])
@@ -234,17 +235,3 @@ def sample_settings(saved: dict) -> DictConfig:
     path = os.path.join(os.path.dirname(__file__), "..", "configs", "sample.yaml")
     defaults = OmegaConf.load(path).sample
     return OmegaConf.merge(OmegaConf.to_container(defaults), saved)
-
-
-def _settings(defaults: DictConfig, saved: dict) -> DictConfig:
-    """The model's saved ``sample:`` block over ``defaults`` (the command's
-    ``sample:`` block), and the ``sample.*`` keys given on the command line over
-    both."""
-    settings = OmegaConf.merge(OmegaConf.to_container(defaults), saved)
-    task = HydraConfig.get().overrides.task
-    for override in OverridesParser.create().parse_overrides(task):
-        key = override.key_or_group.removeprefix("sample.")
-        if key != override.key_or_group:
-            value = OmegaConf.select(defaults, key)
-            OmegaConf.update(settings, key, value, merge=False)
-    return settings

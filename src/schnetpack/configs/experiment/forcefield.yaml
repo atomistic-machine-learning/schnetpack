@@ -5,7 +5,6 @@
 
 defaults:
   - override /model: nnp
-  - override /data: custom
 
 run:
   experiment: forcefield

@@ -1,0 +1,9 @@
+# for the commands that write only their own results: log to stdout, no Hydra output
+# folder, run in the current folder
+defaults:
+  - override hydra/job_logging: stdout
+
+hydra:
+  output_subdir: null
+  run:
+    dir: .
