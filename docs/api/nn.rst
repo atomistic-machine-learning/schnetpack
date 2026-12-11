@@ -124,7 +124,9 @@ Activations
 Ops
 ---
 
-Sums over atoms and pairs, and derivatives.
+Sums over atoms and pairs, and derivatives. :func:`message_sum` and
+:func:`pair_product` are custom ops with Triton kernels on the GPU, which are off by
+default; the environment variable ``SCHNETPACK_KERNELS=1`` switches them on.
 
 .. autosummary::
     :toctree: generated
