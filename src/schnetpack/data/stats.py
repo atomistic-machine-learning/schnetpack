@@ -133,7 +133,7 @@ def estimate_atomrefs(
 ) -> dict[str, torch.Tensor]:
     """
     Atom references of each property by least squares over the atom-type counts,
-    as :func:`fit_atomrefs` fits them (float64, the minimum-norm solution).
+    as :func:`fit_atomrefs` fits them (float64).
 
     Args:
         dataset: Dataset used to estimate atom reference values.
@@ -215,14 +215,18 @@ def _type_counts(
 
 
 def _solve_atomrefs(XtX: torch.Tensor, Xty: torch.Tensor) -> torch.Tensor:
-    """The least-squares references from the normal equations; 0 for absent elements.
-    Of several solutions (e.g. a single composition) the one of minimum norm, as
-    numpy's lstsq gives it."""
+    """The least-squares references from the normal equations; 0 for absent elements."""
     present = XtX.diagonal() != 0
-    out = torch.zeros_like(Xty)
+    A = XtX[present][:, present]
     # rtol: eigenvalues of X^T X below 1e-12 of the largest are rounding noise
-    inv = torch.linalg.pinv(XtX[present][:, present], rtol=1e-12, hermitian=True)
-    out[present] = inv @ Xty[present]
+    if torch.linalg.matrix_rank(A, rtol=1e-12, hermitian=True) < len(A):
+        raise ValueError(
+            "The atom-type counts do not determine one reference per element: the "
+            "data holds fewer compositions than elements (e.g. one molecule's "
+            "frames). Subtract the mean instead (RemoveOffsets(remove_mean=True))."
+        )
+    out = torch.zeros_like(Xty)
+    out[present] = torch.linalg.solve(A, Xty[present])
     return out.cpu()
 
 
@@ -261,8 +265,8 @@ def fit_atomrefs(
 ) -> torch.Tensor:
     """
     Atom references of a per-structure property by least squares over the
-    atom-type counts (float64), on the tensors' device: the solution of minimum
-    norm where the counts do not determine it, e.g. for a single composition.
+    atom-type counts (float64), on the tensors' device. Raises where the counts
+    do not determine one value per element, e.g. for a single composition.
     :func:`estimate_atomrefs` fits them for a dataset. The normal equations are
     summed over chunks of structures, so the memory does not grow with the
     dataset.
