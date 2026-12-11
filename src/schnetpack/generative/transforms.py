@@ -217,8 +217,6 @@ class Diffuse(Transform):
         t = t.to(floating or t.dtype)
         for v, t_v in zip(self.variables, times):
             t_v = t_v.to(t.dtype)
-            # an integer variable's weight came in the time sampler's dtype
-            inputs[v.weight_key] = inputs[v.weight_key].to(t.dtype)
             if n_atoms is not None:
                 inputs[v.atom_time_key] = per_atom(t_v)
             if v.per == "structure":
