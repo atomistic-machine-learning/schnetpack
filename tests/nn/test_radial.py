@@ -1,28 +1,19 @@
+import pytest
 import torch
 
 from schnetpack.nn.radial import GaussianRBF
 
 
-def test_smear_gaussian_one_distance():
-    # case of one distance
-    dist = torch.tensor([[[1.0]]])
-
-    smear = GaussianRBF(n_rbf=6, cutoff=5.0, trainable=False)
-    expt = torch.exp(-0.5 * torch.tensor([[[1.0, 0.0, 1.0, 4.0, 9.0, 16.0]]]))
-    assert torch.allclose(expt, smear(dist), atol=0.0, rtol=1.0e-7)
-    assert list(smear.parameters()) == []
-
-
-def test_smear_gaussian_one_distance_trainable():
+@pytest.mark.parametrize("trainable", [False, True])
+def test_smear_gaussian_one_distance(trainable):
     dist = torch.tensor([[[1.0]]])
     expt = torch.exp(-0.5 * torch.tensor([[[1.0, 0.0, 1.0, 4.0, 9.0, 16.0]]]))
 
-    smear = GaussianRBF(n_rbf=6, cutoff=5.0, trainable=True)
+    smear = GaussianRBF(n_rbf=6, cutoff=5.0, trainable=trainable)
     assert torch.allclose(expt, smear(dist), atol=0.0, rtol=1.0e-7)
-    params = list(smear.parameters())
-    assert len(params) == 2
-    assert len(params[0]) == 6
-    assert len(params[1]) == 6
+    # the offsets and the widths
+    shapes = [p.shape for p in smear.parameters()]
+    assert shapes == ([(6,), (6,)] if trainable else [])
 
 
 def test_smear_gaussian():
@@ -72,3 +63,13 @@ def test_smear_gaussian_trainable():
     assert len(params) == 2
     assert len(params[0]) == 5
     assert len(params[1]) == 5
+
+
+def test_gaussian_rbf_follows_the_default_dtype():
+    default = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        smear = GaussianRBF(n_rbf=6, cutoff=5.0)
+    finally:
+        torch.set_default_dtype(default)
+    assert smear.widths.dtype == smear.offsets.dtype == torch.float64

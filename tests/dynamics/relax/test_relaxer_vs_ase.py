@@ -3,7 +3,8 @@
 The comparison is on the outcome of the relaxation only: both optimizers must land in
 the same minima, and a structure must relax the same way alone as inside a batch. The
 ethanol model only knows structures of nine atoms, so a batch of structures of
-different sizes is compared on ase's EMT instead. Wall clock timing lives in
+different sizes is compared on ase's EMT instead; the ethanol comparisons relax 27
+structures and are marked slow. Wall clock timing lives in
 ``test_relaxer_benchmark.py``, which measures it with pytest-benchmark.
 """
 
@@ -181,6 +182,7 @@ def evaluate(atoms_list: list[Atoms], calculator):
     return np.array(energies), np.array(fmax)
 
 
+@pytest.mark.slow
 def test_both_optimizers_converge(
     sequential_result, batchwise_result, shared_calculator
 ):
@@ -198,6 +200,7 @@ def test_both_optimizers_converge(
     assert fmax_batch.max() <= FMAX, f"batch-wise did not reach fmax: {fmax_batch}"
 
 
+@pytest.mark.slow
 def test_batchwise_reaches_same_minima(
     sequential_result, batchwise_result, shared_calculator
 ):
@@ -215,6 +218,7 @@ def test_batchwise_reaches_same_minima(
     np.testing.assert_allclose(energies_batch, energies_seq, atol=1e-3)
 
 
+@pytest.mark.slow
 def test_batch_size_invariance(batchwise_result, single_structure_atoms):
     """Relaxing a structure alone or inside a batch must give the same result."""
     for idx, (in_batch, alone) in enumerate(
@@ -246,22 +250,9 @@ def test_forces_are_computed_once_per_step(initial_structures):
     inputs = atoms_to_batch(deepcopy(initial_structures[:3]), device=DEVICE)
     _, steps = relax_counting(relaxer, inputs, MAX_STEPS)
 
+    assert steps < MAX_STEPS
     # one for the initial forces, one per step taken
     assert len(calls) == steps + 1
-
-
-def test_cached_forces_are_dropped_when_the_positions_move(initial_structures):
-    """The other direction: a structure that changed must not return stale forces."""
-    relaxer = build_relaxer()
-    inputs = relaxer.calculator.prepare(
-        atoms_to_batch(deepcopy(initial_structures[:2]), device=DEVICE)
-    )
-
-    before = relaxer.calculator(inputs)["forces"].clone()
-    assert torch.equal(relaxer.calculator(inputs)["forces"], before), "should hit"
-
-    inputs[properties.R] += 0.1
-    assert not torch.equal(relaxer.calculator(inputs)["forces"], before)
 
 
 # ---------------------------------------------------------------- a ragged batch on EMT

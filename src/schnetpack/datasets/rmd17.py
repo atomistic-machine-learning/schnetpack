@@ -69,19 +69,9 @@ class rMD17(DownloadableASEAtomsData):
     energy = "energy"
     forces = "forces"
 
-    _atomrefs = {
-        energy: [
-            0.0,
-            -313.5150902000774,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            -23622.587180094913,
-            -34219.46811826416,
-            -47069.30768969713,
-        ]
-    }
+    # rMD17 was recomputed at PBE/def2-SVP, so MD17's free-atom energies do not
+    # apply: no atom references until the free atoms are computed at that level
+    _atomrefs = {}
 
     datasets_dict = {
         "aspirin": "rmd17_aspirin.npz",
@@ -97,7 +87,8 @@ class rMD17(DownloadableASEAtomsData):
     }
 
     download_urls = [
-        "https://figshare.com/ndownloader/files/23950376",
+        # figshare.com/ndownloader answers scripts with a bot-check page
+        "https://ndownloader.figshare.com/files/23950376",
         "https://archive.materialscloud.org/records/pfffs-fff86/files/rmd17.tar.bz2?download=1",
     ]
 
@@ -121,9 +112,9 @@ class rMD17(DownloadableASEAtomsData):
             molecule: name of the molecule
             load_properties: subset of properties to load
             transforms: transform applied to each system separately before batching
-            train_transforms: overrides transform_fn for training
-            val_transforms: overrides transform_fn for validation
-            test_transforms: overrides transform_fn for testing
+            train_transforms: overrides transforms for training
+            val_transforms: overrides transforms for validation
+            test_transforms: overrides transforms for testing
             subset_idx: indices of the subset to load
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...)
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...)

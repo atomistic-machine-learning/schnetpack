@@ -2,8 +2,8 @@
 GPFF's direct denoising: a relaxation on a pseudo-force, not a time-stepped
 sampler.
 
-The loop repeats "jump to the model's x0-estimate"; there is no time grid and no reverse SDE. The jump x <- x + F/2 is the Newton step on the
-pseudo-energy ||x - x0||^2. Theory: :doc:`/generative/theory/generation`, "Optimization".
+The loop repeats "jump to the model's x0-estimate"; there is no time grid and no reverse SDE. The jump x <- x + F is the Newton step on the
+pseudo-energy ||x - x0||^2 / 2. Theory: :doc:`/generative/theory/generation`, "Optimization".
 """
 
 from collections.abc import Callable, Sequence
@@ -20,16 +20,16 @@ class DirectDenoising(Optimizer):
     """
     GPFF's direct denoising: repeat "jump to the x0-estimate".
 
-    Each of the ``n_steps`` iterations does x <- x + F/2, F the pseudo-force
-    2 (x0 - x). The calculator must be a pseudo-force
+    Each of the ``n_steps`` iterations does x <- x + F, F the pseudo-force
+    x0 - x. The calculator must be a pseudo-force
     :class:`~schnetpack.dynamics.calculator.ForceCalculator`: it shows the
     model the path time 0 and returns F in Angstrom. The model must therefore ignore its time input.
     Time-conditioned models belong in
     :class:`~schnetpack.dynamics.sample.Sampler`.
 
-    There is no process to derive a prior from: :meth:`sample` relaxes the
+    There is no noising to derive a prior from: :meth:`sample` relaxes the
     provided structures as they are, unless an explicit ``prior``, e.g. the
-    training process's ``sampling_prior()``, redraws them. Guidance on the
+    training noising's ``sampling_prior()``, redraws them. Guidance on the
     calculator enters the pseudo-force, and with it the jump, as w F with w
     in Angstrom^2/eV (see
     :class:`~schnetpack.dynamics.calculator.ForceCalculator`).
@@ -75,4 +75,4 @@ class DirectDenoising(Optimizer):
         )
 
     def step(self, batch, x, forces, state):
-        return x + 0.5 * forces, state
+        return x + forces, state

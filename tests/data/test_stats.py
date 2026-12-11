@@ -6,10 +6,18 @@ index list and must compute on the raw data — regardless of any transforms or
 split label attached to the dataset they are handed.
 """
 
+import numpy as np
+import pytest
 import torch
+from ase import Atoms
 
 import schnetpack.properties as structure
-from schnetpack.data import ASEAtomsData, calculate_stats, estimate_atomrefs
+from schnetpack.data import (
+    ASEAtomsData,
+    calculate_stats,
+    estimate_atomrefs,
+    fit_atomrefs,
+)
 from schnetpack.transform import RemoveOffsets
 
 from .conftest import ENERGY
@@ -68,3 +76,55 @@ def test_estimate_atomrefs_with_indices_yields_raw_estimates(stats_dbpath):
 
     assert torch.count_nonzero(expected) > 0
     assert torch.allclose(atomrefs, expected)
+
+
+ETHANOL = [1] * 6 + [6] * 2 + [8]
+ASPIRIN = [1] * 8 + [6] * 9 + [8] * 4
+
+
+def _flat(molecules, y):
+    """y, n_atoms, owner, Z of structures given by their atomic numbers."""
+    n_atoms = torch.tensor([len(m) for m in molecules])
+    owner = torch.repeat_interleave(torch.arange(len(molecules)), n_atoms)
+    Z = torch.tensor([z for m in molecules for z in m])
+    return y, n_atoms, owner, Z
+
+
+def test_atomrefs_of_few_compositions_are_refused():
+    """One molecule's frames (or fewer molecules than elements) do not determine
+    one value per element: the fit says so instead of a singular-matrix error."""
+    for molecules in ([ETHANOL] * 20, [ETHANOL] * 10 + [ASPIRIN] * 10):
+        y = -1000.0 * torch.tensor([len(m) for m in molecules], dtype=torch.float64)
+        with pytest.raises(ValueError, match="fewer compositions than elements"):
+            fit_atomrefs(*_flat(molecules, y), is_extensive=True)
+
+
+def test_estimate_atomrefs_of_one_element(tmp_path):
+    """The db route fits one element as the cache route does (it raised in
+    linalg.inv on a squeezed count matrix)."""
+    path = str(tmp_path / "si.db")
+    db = ASEAtomsData.create(
+        path, distance_unit="Ang", property_unit_dict={ENERGY: "eV"}
+    )
+    sizes = [2, 8, 16]
+    atoms = [Atoms(numbers=[14] * n, positions=np.random.rand(n, 3)) for n in sizes]
+    energies = [-5.4 * n + 0.01 * k for k, n in enumerate(sizes)]
+    db.add_systems([{ENERGY: np.array([e])} for e in energies], atoms)
+
+    ref = estimate_atomrefs(ASEAtomsData(path), {ENERGY: True})[ENERGY]
+    expected = fit_atomrefs(
+        *_flat([[14] * n for n in sizes], torch.tensor(energies, dtype=torch.float64)),
+        is_extensive=True,
+    )
+    assert ref.dtype == torch.float64
+    torch.testing.assert_close(ref, expected)
+
+
+def test_the_statistics_passes_leave_the_global_generator_untouched(stats_dbpath):
+    # a run that computes the statistics and one that reads them from a file
+    # draw the same seeds after
+    data = ASEAtomsData(stats_dbpath)
+    state = torch.random.get_rng_state()
+    calculate_stats(data, divide_by_atoms={ENERGY: True}, indices=list(range(10)))
+    estimate_atomrefs(data, is_extensive={ENERGY: True}, indices=list(range(10)))
+    assert torch.equal(state, torch.random.get_rng_state())

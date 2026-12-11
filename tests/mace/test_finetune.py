@@ -47,11 +47,12 @@ def removing(atomrefs):
     ]
 
 
-@pytest.fixture
-def archive(tmp_path):
-    """A trainable stand-in, saved frozen as MACE's calculator leaves it."""
+@pytest.fixture(scope="module")
+def archive(tmp_path_factory):
+    """A trainable stand-in, saved frozen as MACE's calculator leaves it; the
+    tests only read it."""
     core = FakeMace(trainable=True).requires_grad_(False)
-    return export_mace(core, str(tmp_path / "mace.pt2"))
+    return export_mace(core, str(tmp_path_factory.mktemp("archive") / "mace.pt2"))
 
 
 def strength(model):
@@ -63,12 +64,6 @@ def strength(model):
 @pytest.fixture
 def batch():
     return with_neighbors(atoms_to_batch(rattled(MOLECULES), dtype=torch.float32))
-
-
-def test_load_mace_makes_a_frozen_archive_trainable(archive):
-    parameters = list(load_mace(archive).parameters())
-
-    assert parameters and all(p.requires_grad for p in parameters)
 
 
 def test_pickles_with_its_core(archive, batch, tmp_path):

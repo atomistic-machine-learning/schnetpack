@@ -21,56 +21,14 @@ from schnetpack.dynamics import (
     Update,
 )
 from schnetpack.generative import (
-    VP,
-    EpsParametrization,
     FlowMatching,
-    GaussianInterpolant,
-    GaussianPrior,
     LogitsParametrization,
     MaskNoising,
     Variable,
 )
+from tests.dynamics.test_sample import N_ATOMS, positions, structures, y_variable
 
-N_ATOMS = (3, 4)
 SHARED_KEYS = (properties.t, "t_structure")
-
-
-def structures(seed=1):
-    """Two structures with positions and a per-structure y."""
-    generator = torch.Generator().manual_seed(seed)
-    n_atoms = torch.tensor(N_ATOMS)
-    return {
-        properties.n_atoms: n_atoms,
-        properties.idx_m: torch.repeat_interleave(torch.arange(len(N_ATOMS)), n_atoms),
-        properties.Z: torch.ones(sum(N_ATOMS), dtype=torch.long),
-        properties.R: torch.randn(
-            sum(N_ATOMS), 3, generator=generator, dtype=torch.float64
-        ),
-        "y": torch.randn(len(N_ATOMS), 2, generator=generator, dtype=torch.float64),
-    }
-
-
-def variables():
-    """Positions per atom and y per structure, both on VP with an eps head."""
-    pos = Variable(
-        name="positions",
-        view=properties.R,
-        per="atom",
-        noising=GaussianInterpolant(VP(), prior=GaussianPrior(centered=False)),
-        parametrization=EpsParametrization(),
-        output_key="eps_R",
-    )
-    y = Variable(
-        name="y",
-        view="y",
-        per="structure",
-        noising=GaussianInterpolant(
-            VP(), prior=GaussianPrior(centered=False, key="y", per="structure", dim=2)
-        ),
-        parametrization=EpsParametrization(),
-        output_key="eps_y",
-    )
-    return pos, y
 
 
 def network(batch):
@@ -92,12 +50,12 @@ def shared_time_network(batch):
 
 
 def sample(grid, model=network, seed=3, n_steps=5):
-    pos, y = variables()
+    pos, y = positions(), y_variable()
     sampler = Sampler(
         FieldCalculator(model), [SDEUpdate(pos), AncestralUpdate(y)], [pos, y], grid
     )
     torch.manual_seed(seed)
-    return sampler.run(structures(), n_steps)
+    return sampler.run(structures(y=True), n_steps)
 
 
 class Noted(Update):
@@ -121,7 +79,7 @@ def close(times, expected):
 
 
 def noted_sampler(grid, calls):
-    pos, y = variables()
+    pos, y = positions(), y_variable()
 
     def model(batch):
         calls.append(batch)
@@ -152,7 +110,7 @@ def test_the_same_grid_for_every_variable_samples_as_the_shared_grid(model):
 def test_a_shared_grid_writes_the_shared_keys_and_those_of_every_variable():
     calls = []
     sampler, _ = noted_sampler(UniformGrid(1.0, 0.0), calls)
-    out = sampler.run(structures(), 2)
+    out = sampler.run(structures(y=True), 2)
     n_atoms, n_structures = sum(N_ATOMS), len(N_ATOMS)
     # two stages per step; the second step runs from 0.5 to 0
     for batch, t in zip([*calls, out], [1.0, 0.75, 0.5, 0.25, 0.0]):
@@ -171,7 +129,7 @@ def test_each_update_steps_on_the_times_of_its_own_grid():
     calls = []
     grids = {"positions": UniformGrid(1.0, 0.0), "y": ListGrid([0.8, 0.2, 0.1])}
     sampler, (pos_update, y_update) = noted_sampler(grids, calls)
-    out = sampler.run(structures(), 2)
+    out = sampler.run(structures(y=True), 2)
 
     # (t_stage, t, t_next) of the two stages of the two steps
     assert close(
@@ -217,7 +175,7 @@ def test_hooks_see_the_times_of_every_variable():
             return batch
 
     hook = Times()
-    pos, y = variables()
+    pos, y = positions(), y_variable()
     sampler = Sampler(
         FieldCalculator(network),
         [SDEUpdate(pos), AncestralUpdate(y)],
@@ -225,7 +183,7 @@ def test_hooks_see_the_times_of_every_variable():
         grid={"positions": UniformGrid(1.0, 0.0), "y": UniformGrid(0.5, 0.0)},
         hooks=[hook],
     )
-    sampler.run(structures(), 2)
+    sampler.run(structures(y=True), 2)
     assert hook.seen == [(0.5, 0.25), (0.0, 0.0)]
 
 
@@ -241,20 +199,20 @@ def test_grids_that_differ_change_the_sample_and_a_shared_time_network_fails():
 
 
 def test_step_takes_one_time_or_one_per_variable():
-    pos, y = variables()
+    pos, y = positions(), y_variable()
     updates = [Noted(pos), Noted(y)]
     seen = []
     sampler = Sampler(
         FieldCalculator(lambda batch: seen.append(batch) or {}), updates, [pos, y]
     )
     t, t_next = torch.tensor(0.6), torch.tensor(0.2)
-    sampler.step(structures(), t, t_next)
+    sampler.step(structures(y=True), t, t_next)
     assert all(key in seen[0] for key in SHARED_KEYS)
     assert updates[0].times == updates[1].times
     assert close(updates[0].times, [(0.6, 0.6, 0.2), (0.4, 0.6, 0.2)])
 
     # the time at the start shared, the one at the end per variable
-    stale = sampler.calculator.with_time(structures(), t)
+    stale = sampler.calculator.with_time(structures(y=True), t)
     sampler.step(stale, t, {"positions": t_next, "y": torch.tensor(0.4)})
     assert not any(key in seen[2] for key in SHARED_KEYS)
     assert close(updates[0].times[2:], [(0.6, 0.6, 0.2), (0.4, 0.6, 0.2)])
@@ -265,7 +223,7 @@ def test_step_takes_one_time_or_one_per_variable():
 
 
 def test_a_mapping_of_grids_needs_exactly_one_grid_per_variable():
-    pos, y = variables()
+    pos, y = positions(), y_variable()
     calculator, grid = FieldCalculator(network), UniformGrid()
     updates = [SDEUpdate(pos), AncestralUpdate(y)]
     with pytest.raises(ValueError, match=r"without one: \['y'\]"):
@@ -293,7 +251,7 @@ def test_grids_need_the_same_number_of_times():
 
 
 def test_a_masked_variable_is_checked_against_its_own_grid():
-    pos, _ = variables()
+    pos = positions()
     z = Variable(
         name="types",
         view=properties.Z,

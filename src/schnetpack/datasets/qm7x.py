@@ -1,79 +1,19 @@
-import hashlib
 import logging
 import lzma
 import os
 import re
 import shutil
 import tempfile
-from urllib import request as request
 
 import h5py
 import numpy as np
 from ase import Atoms
-from tqdm import tqdm
 
 from schnetpack.data.atoms import AtomsDataError, DownloadableASEAtomsData
+from schnetpack.datasets.download import download_and_check
 from schnetpack.transform.base import Transform
 
 __all__ = ["QM7X"]
-
-pbar = None
-
-
-def show_progress(block_num: int, block_size: int, total_size: int):
-    """
-    progress callback for files downloads
-    """
-    global pbar
-    if pbar is None:
-        pbar = tqdm(total=total_size, unit="B", unit_scale=True, unit_divisor=1024)
-
-    downloaded = block_num * block_size
-    if downloaded < total_size:
-        # tqdm tracks a cumulative total, urlretrieve reports absolute progress
-        pbar.update(downloaded - pbar.n)
-    else:
-        pbar.close()
-        pbar = None
-
-
-def md5sum(path: str) -> str:
-    """
-    md5 checksum of a file, read in chunks so that large files do not have to fit
-    into memory.
-    """
-    md5 = hashlib.md5()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(2**24), b""):
-            md5.update(chunk)
-    return md5.hexdigest()
-
-
-def download_and_check(url: str, target_path: str, checksum: str):
-    """
-    Download file from url to tar_path and check md5 checksum.
-    """
-    file_name = url.split("/")[-1]
-
-    if os.path.exists(target_path):
-        if md5sum(target_path) == checksum:
-            logging.info(
-                f"File {file_name} already exists and has correct checksum. Skipping download."
-            )
-            return
-        logging.info(
-            f"File {file_name} already exists but has wrong checksum. Redownloading."
-        )
-        os.remove(target_path)
-
-    logging.info(f"Downloading {url} ...")
-    request.urlretrieve(url, target_path, show_progress)
-
-    if md5sum(target_path) != checksum:
-        raise RuntimeError(
-            f"Checksum of downloaded file {file_name} does not match. Please try again."
-        )
-    logging.info("Done.")
 
 
 def extract_xz(source: str, target: str):
@@ -181,9 +121,9 @@ class QM7X(DownloadableASEAtomsData):
             only_non_equilibrium: only include non-equilibrium molecules
             load_properties: subset of properties to load
             transforms: transform applied to each system separately before batching
-            train_transforms: overrides transform_fn for training
-            val_transforms: overrides transform_fn for validation
-            test_transforms: overrides transform_fn for testing
+            train_transforms: overrides transforms for training
+            val_transforms: overrides transforms for validation
+            test_transforms: overrides transforms for testing
             subset_idx: indices of the subset to load
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...)
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...)
@@ -298,7 +238,7 @@ class QM7X(DownloadableASEAtomsData):
             for line in f:
                 dup_mols.append(line.rstrip("\n")[:-4])
 
-        self.duplicates_ids = dup_mols
+        self.duplicates_ids = set(dup_mols)
 
     def _download_data(self, tar_dir: str, ignore_extracted: bool = True) -> list[str]:
         """
@@ -396,13 +336,6 @@ class QM7X(DownloadableASEAtomsData):
             if "groups_ids" in md:
                 for key, ids in groups_ids.items():
                     groups_ids[key] = md["groups_ids"][key] + ids
-
-                # add the ids as in the database of the new added systems
-                last_id = md["groups_ids"]["id"][-1]
-                sys_ids = list(range(last_id + 1, last_id + len(atoms_list) + 1))
-                groups_ids["id"] = md["groups_ids"]["id"] + sys_ids
-            else:
-                groups_ids["id"] = list(range(1, len(atoms_list) + 1))
 
             self.update_metadata(groups_ids=groups_ids)
             logging.info("Done.")

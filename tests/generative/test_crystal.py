@@ -46,17 +46,13 @@ from schnetpack.utils.cell import (
     to_frac,
     wrap,
 )
+from tests.transform.test_cell import skewed_si
+from tests.utils.test_cell import random_cells
 
 T = 1000
 
 # MP-20 statistics of GEODE (Lou et al. 2026, App. D.1)
 CELL = CellParameters(length=2.94, angle=99.7, var_length=2.52, var_angle=297.0)
-
-
-def random_cells(n, seed=0):
-    generator = torch.Generator().manual_seed(seed)
-    noise = torch.randn(n, 3, 3, generator=generator, dtype=torch.float64)
-    return 4.0 * torch.eye(3, dtype=torch.float64) + noise
 
 
 def rotated(cells, seed=0):
@@ -92,14 +88,6 @@ def batch_of(cells, n_atoms, seed=0):
     frac = torch.rand(n, 3, generator=generator, dtype=torch.float64)
     batch[properties.R] = to_cart(frac, atom_cells(batch))
     return batch, frac
-
-
-def skewed_si():
-    """Diamond Si in a skewed, unreduced basis of its lattice."""
-    atoms = bulk("Si", "diamond", a=5.43)
-    atoms.set_cell([[1, 0, 0], [1, 1, 0], [-1, 1, 1]] @ atoms.cell.array)
-    atoms.wrap()
-    return atoms
 
 
 def periodic_distances(atoms_or_sample):
@@ -319,19 +307,6 @@ def test_vp_cosine_keeps_its_digits_at_small_t():
     )
 
 
-def test_vp_cosine_derivatives_match_autograd():
-    schedule = VPCosine()
-    t = torch.tensor([0.01, 0.3, 0.7, 0.95], dtype=torch.float64)
-    for analytic, fn in [
-        (schedule.a_dot, schedule.a),
-        (schedule.sigma_dot, schedule.sigma),
-        (schedule.log_a_dot, lambda s: torch.log(schedule.a(s))),
-    ]:
-        t_ = t.clone().requires_grad_(True)
-        (grad,) = torch.autograd.grad(fn(t_).sum(), t_)
-        torch.testing.assert_close(analytic(t), grad)
-
-
 def test_snr_weighted_x0_loss_is_the_loss_of_the_implied_noise():
     schedule = VPCosine()
     torch.manual_seed(0)
@@ -366,19 +341,12 @@ def test_periodic_positions_are_noised_in_the_cell_and_wrapped():
 
 
 def brute_force_eps(x_t, x0, cell, sigma, n=8):
-    """The wrapped-normal eps target, summed over (2n + 1)^3 images in a loop."""
-    targets = []
-    for xt, xo in zip(x_t, x0):
-        numerator, denominator = torch.zeros(3, dtype=torch.float64), 0.0
-        for i in range(-n, n + 1):
-            for j in range(-n, n + 1):
-                for k in range(-n, n + 1):
-                    d = xt - xo + torch.tensor([i, j, k], dtype=torch.float64) @ cell
-                    w = math.exp(-float(d @ d) / (2 * sigma**2))
-                    numerator += w * d
-                    denominator += w
-        targets.append(numerator / denominator / sigma)
-    return torch.stack(targets)
+    """The wrapped-normal eps target, summed over all (2n + 1)^3 images."""
+    k = torch.arange(-n, n + 1, dtype=torch.float64)
+    images = torch.cartesian_prod(k, k, k) @ cell
+    d = (x_t - x0)[:, None] + images  # (atoms, images, 3)
+    w = torch.softmax(-(d**2).sum(-1) / (2 * sigma**2), dim=1)
+    return (w[..., None] * d).sum(1) / sigma
 
 
 def ve_time(schedule, sigma):
@@ -557,7 +525,8 @@ def test_diffuse_noises_the_cell_first_and_the_positions_in_it():
 def test_position_noise_is_sigma_in_angstrom_whatever_the_cell(cellpar):
     torch.manual_seed(0)
     schedule = VE(sigma_min=0.01, sigma_max=10.0)
-    noising = PeriodicGaussianInterpolant(schedule)
+    # x_t does not depend on the images, which only shape the target
+    noising = PeriodicGaussianInterpolant(schedule, n_images=1)
     cell = torch.tensor(Cell.fromcellpar(cellpar).array)
     n = 20000
     batch = {
@@ -574,14 +543,13 @@ def test_position_noise_is_sigma_in_angstrom_whatever_the_cell(cellpar):
 
 def test_at_t_one_the_crystal_is_the_sampling_start():
     torch.manual_seed(0)
-    sample = crystal(bulk("Si", "diamond", a=5.43, cubic=True))
-    ys, fracs = [], []
-    for _ in range(400):
-        out = diffuse(1.0, n_images=1)({k: v.clone() for k, v in sample.items()})
-        assert (out[properties.Z] == MASK).all()
-        ys.append(CELL.read(out))
-        fracs.append(to_frac(out[properties.R], out[properties.cell][0]))
-    ys, fracs = torch.cat(ys), torch.cat(fracs)
+    si = crystal(bulk("Si", "diamond", a=5.43, cubic=True))
+    batch = {k: torch.cat([v] * 400) for k, v in si.items()}
+    batch[properties.idx_m] = torch.arange(400).repeat_interleave(8)
+    out = diffuse(1.0, n_images=1)(batch)
+    assert (out[properties.Z] == MASK).all()
+    ys = CELL.read(out)
+    fracs = to_frac(out[properties.R], atom_cells(out))
     # the cell from its unit prior, the positions uniform in it
     assert ys.mean().abs() < 0.1 and (ys.std() - 1.0).abs() < 0.05
     torch.testing.assert_close(

@@ -5,9 +5,12 @@ A parametrization is stateless field math; every method takes the
 :class:`~schnetpack.generative.schedules.Schedule` it applies to. It owns the
 training target (:meth:`Parametrization.target`) and the conversions of a raw
 output into the canonical fields (``to_score``, ``to_velocity``, ``to_x0``).
-Consumers that pair it with a schedule call :meth:`Parametrization.validate`
-at construction. The model stays a bare callable that returns the raw head;
-the sampler's updates convert it with the parametrization of its
+A :class:`~schnetpack.generative.variables.Variable` calls
+:meth:`Parametrization.validate` with its noising when it is built: score and
+eps heads need a Gaussian interpolant, velocity and pseudo-force heads an
+interpolant, the logits heads their discrete noising, and an x0 head takes
+any noising. The model stays a bare callable that returns the raw head; the
+sampler's updates convert it with the parametrization of its
 :class:`~schnetpack.generative.variables.Variable`.
 Theory and the catalog: :doc:`/generative/theory/parametrizations`.
 """
@@ -17,9 +20,16 @@ import abc
 import torch
 import torch.nn.functional as F
 
-from schnetpack.generative.noising import expand_t
+from schnetpack.generative.noising import (
+    CategoricalNoising,
+    ForwardNoising,
+    GaussianInterpolant,
+    Interpolant,
+    MaskNoising,
+    expand_t,
+)
 from schnetpack.generative.priors import MASK
-from schnetpack.generative.schedules import GaussianSchedule, Schedule
+from schnetpack.generative.schedules import Schedule
 from schnetpack.generative.sde import SDE
 
 __all__ = [
@@ -36,16 +46,41 @@ __all__ = [
 ]
 
 
-def _require_gaussian(schedule: Schedule, cls: type) -> None:
-    """Raise unless ``schedule`` is a Gaussian schedule."""
-    if not isinstance(schedule, GaussianSchedule):
+def _require(noising: ForwardNoising, kind: type, message: str) -> None:
+    """Raise a TypeError ending in ``message`` unless ``noising`` is a ``kind``."""
+    if not isinstance(noising, kind):
+        parts = [
+            type(getattr(noising, key)).__name__
+            for key in ("schedule", "prior", "coupling")
+            if hasattr(noising, key)
+        ]
         raise TypeError(
-            f"{cls.__name__} regresses a target that is a statement about a "
-            f"Gaussian kernel, which needs a GaussianSchedule; got "
-            f"{type(schedule).__name__}. Switch to a velocity, x0 or "
-            "pseudo-force parametrization — those targets are plain "
-            "conditional expectations, valid for any schedule."
+            f"{message}, which needs a {kind.__name__}; got "
+            f"{type(noising).__name__}({', '.join(parts)})"
         )
+
+
+def _require_gaussian(noising: ForwardNoising, cls: type) -> None:
+    """Raise unless ``noising`` is a Gaussian interpolant: a Gaussian schedule, an
+    isotropic Gaussian prior of std sigma_max and independent pairs."""
+    _require(
+        noising,
+        GaussianInterpolant,
+        f"{cls.__name__} regresses a target that is a statement about a Gaussian "
+        "kernel p(x_t | x0). Switch to an x0 or pseudo-force head, valid for any "
+        "noising, or a velocity head, valid for any Interpolant",
+    )
+
+
+def _require_endpoint(noising: ForwardNoising, cls: type) -> None:
+    """Raise unless ``noising`` is an interpolant, which returns the endpoint x1."""
+    _require(
+        noising,
+        Interpolant,
+        f"{cls.__name__} regresses a target built from the endpoint x1 and the "
+        "schedule's a(t), b(t). Switch to an x0 or pseudo-force head, valid for "
+        "any noising",
+    )
 
 
 class Parametrization(abc.ABC):
@@ -69,8 +104,8 @@ class Parametrization(abc.ABC):
     then steps it on any interpolant.
     """
 
-    def validate(self, schedule: Schedule) -> None:  # noqa: B027 - optional hook
-        """Raise unless this parametrization's target is meaningful for ``schedule``."""
+    def validate(self, noising: ForwardNoising) -> None:  # noqa: B027 - optional hook
+        """Raise unless this parametrization's target is meaningful for ``noising``."""
 
     # -- training --------------------------------------------------------- #
 
@@ -79,8 +114,9 @@ class Parametrization(abc.ABC):
         self,
         schedule: Schedule,
         x0: torch.Tensor,
-        x1: torch.Tensor,
+        x1: torch.Tensor | None,
         t: torch.Tensor,
+        x_t: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """
         Training target the head regresses, from the endpoint pair.
@@ -88,8 +124,9 @@ class Parametrization(abc.ABC):
         Args:
             schedule: schedule the pair was placed on
             x0: data endpoint
-            x1: prior endpoint
+            x1: prior endpoint; None for a noising that returns none
             t: path time, per-sample or scalar
+            x_t: the noisy sample, for targets that read it
         """
         raise NotImplementedError
 
@@ -151,22 +188,24 @@ class Parametrization(abc.ABC):
         x_t: torch.Tensor,
         t: torch.Tensor,
     ) -> torch.Tensor:
-        """Pseudo force F = 2 (x0 - x_t), from the raw output."""
-        return 2.0 * (self.to_x0(schedule, output, x_t, t) - x_t)
+        """Pseudo force F = x0 - x_t, from the raw output."""
+        return self.to_x0(schedule, output, x_t, t) - x_t
 
 
 class ScoreParametrization(Parametrization):
     """
-    The head predicts the score directly. Requires the Gaussian kernel.
+    The head predicts the score directly. Requires the Gaussian kernel of a
+    :class:`~schnetpack.generative.noising.GaussianInterpolant`.
 
     The target -x1 / (b std^2) spans whatever range b does; on a VE schedule
-    pass ``weight=lambda t: schedule.b(t)**2`` to the loss.
+    give the :class:`~schnetpack.generative.variables.Variable`
+    ``weight=lambda schedule, t, x_t: schedule.b(t)**2``.
     """
 
-    def validate(self, schedule):
-        _require_gaussian(schedule, type(self))
+    def validate(self, noising):
+        _require_gaussian(noising, type(self))
 
-    def target(self, schedule, x0, x1, t):
+    def target(self, schedule, x0, x1, t, x_t=None):
         # score of p(x_t | x0): -(x_t - a x0) / sigma^2 = -x1 / (b std^2)
         return -x1 / expand_t(schedule.b(t) * schedule.sigma_max**2, x1)
 
@@ -177,13 +216,15 @@ class ScoreParametrization(Parametrization):
 class EpsParametrization(Parametrization):
     """
     The head predicts the unit noise eps = x1 / std (DDPM convention).
-    Requires the Gaussian kernel; the target has unit variance at every t.
+    Requires the Gaussian kernel of a
+    :class:`~schnetpack.generative.noising.GaussianInterpolant`; the target has
+    unit variance at every t.
     """
 
-    def validate(self, schedule):
-        _require_gaussian(schedule, type(self))
+    def validate(self, noising):
+        _require_gaussian(noising, type(self))
 
-    def target(self, schedule, x0, x1, t):
+    def target(self, schedule, x0, x1, t, x_t=None):
         return x1 / schedule.sigma_max
 
     def to_score(self, schedule, output, x_t, t):
@@ -195,11 +236,11 @@ class EpsParametrization(Parametrization):
 
 
 class X0Parametrization(Parametrization):
-    """The head predicts the clean sample x0 (denoiser convention). Any schedule."""
+    """The head predicts the clean sample x0 (denoiser convention). Any noising."""
 
     velocity_needs_chart = False  # x1_hat = (x_t - a x0_hat) / b on any interpolant
 
-    def target(self, schedule, x0, x1, t):
+    def target(self, schedule, x0, x1, t, x_t=None):
         return x0
 
     def to_velocity(self, schedule, output, x_t, t):
@@ -225,7 +266,7 @@ class X0Parametrization(Parametrization):
 class VelocityParametrization(Parametrization):
     """
     The head predicts the velocity d/dt x_t = a' x0 + b' x1 (flow matching).
-    Any schedule.
+    Any :class:`~schnetpack.generative.noising.Interpolant`.
 
     :meth:`to_score` divides by g^2, which vanishes as t -> 0 on VE and flow
     matching paths; it only runs at eta2 > 0, and the grids stop at t_min.
@@ -233,7 +274,10 @@ class VelocityParametrization(Parametrization):
 
     velocity_needs_chart = False  # the head *is* the velocity
 
-    def target(self, schedule, x0, x1, t):
+    def validate(self, noising):
+        _require_endpoint(noising, type(self))
+
+    def target(self, schedule, x0, x1, t, x_t=None):
         a_dot = expand_t(schedule.a_dot(t), x0)
         b_dot = expand_t(schedule.b_dot(t), x1)
         return a_dot * x0 + b_dot * x1
@@ -260,62 +304,88 @@ class VelocityParametrization(Parametrization):
 
 class PseudoForceParametrization(Parametrization):
     """
-    The head predicts the pseudo force F = 2 (x0 - x_t) (GPFF convention).
-    Any schedule.
+    The head predicts the pseudo force F = x0 - x_t, half of GPFF's
+    2 (x0 - x_t). Any :class:`~schnetpack.generative.noising.ForwardNoising`:
+    on an :class:`~schnetpack.generative.noising.Interpolant` the target is
+    built from the endpoints, (1 - a) x0 - b x1, which stays the unwrapped
+    difference on a periodic path; on a noising without an endpoint it is
+    x0 - x_t.
 
-    Recovering x0 = x_t + F/2 needs neither division nor sigma, which is what
+    Recovering x0 = x_t + F needs neither division nor sigma, which is what
     :class:`~schnetpack.dynamics.optimize.DirectDenoising` relies on. On a VE
-    path the target is -2 b x1, so the norm of F carries the noise level and
-    the head needs no time input; the target's scale then runs with b, so pass
-    ``weight=lambda t: (1 / schedule.b(t)**2).clamp(max=1.0)`` to the loss.
+    path the target is -b x1, so the norm of F carries the noise level and
+    the head needs no time input; the target's scale then runs with sigma, so
+    give the :class:`~schnetpack.generative.variables.Variable`
+    ``weight=SNRWeight(max_weight=1.0)``, GPFF's min(1, 1 / sigma^2) on VE.
     """
 
-    def target(self, schedule, x0, x1, t):
+    def validate(self, noising):
+        if isinstance(noising, (MaskNoising, CategoricalNoising)):
+            raise TypeError(
+                f"{type(self).__name__} regresses the coordinate difference "
+                f"x0 - x_t, which the discrete {type(noising).__name__} does not "
+                "have. Switch to an x0 head or the noising's own logits head"
+            )
+
+    def target(self, schedule, x0, x1, t, x_t=None):
+        if x1 is None:
+            if x_t is None:
+                raise ValueError(
+                    "PseudoForceParametrization needs x1 or x_t for its target"
+                )
+            return x0 - x_t
         a = expand_t(schedule.a(t), x0)
         b = expand_t(schedule.b(t), x1)
-        return 2.0 * ((1.0 - a) * x0 - b * x1)
+        return (1.0 - a) * x0 - b * x1
 
     def to_x0(self, schedule, output, x_t, t):
         # Direct, and exact at b = 0 — the definition of F rearranged.
-        return x_t + 0.5 * output
+        return x_t + output
 
     def to_pseudo_force(self, schedule, output, x_t, t):
         return output
 
     def to_score(self, schedule, output, x_t, t):
-        # Tweedie on the recovered x0; for VE this reduces to F / (2 sigma^2).
+        # Tweedie on the recovered x0; for VE this reduces to F / sigma^2.
         a = expand_t(schedule.a(t), x_t)
         sigma = expand_t(schedule.sigma(t), x_t)
         return (a * self.to_x0(schedule, output, x_t, t) - x_t) / sigma**2
 
 
-class LogitsParametrization(Parametrization):
+class CategoricalParametrization(Parametrization):
     """
-    The head predicts logits over the classes of a masked type, class index =
-    Z and :data:`~schnetpack.generative.priors.MASK` = 0.
+    The head predicts logits over the classes of a non-absorbing categorical
+    type (:class:`~schnetpack.generative.noising.CategoricalNoising`), class
+    index = Z.
 
-    Read as the denoiser p(z0 | z_t): a softmax with MASK's logit at -inf for
-    a masked atom, since no clean type is masked, and one-hot at z_t for a
-    revealed one. The loss is the cross-entropy of the same softmax. A masked
-    variable has no score, velocity or noise; it is stepped by unmasking.
-    Theory: :doc:`/generative/theory/variables`, "Denoiser" and "Loss".
+    Read as the denoiser p(z0 | z_t) = softmax(logits): there is no MASK token
+    and no revealed atom, so every atom is predicted over all classes and
+    counts in the loss. The loss is the weighted cross-entropy; the step is
+    the categorical posterior of
+    :class:`~schnetpack.dynamics.sample.sampler.AncestralUpdate`. A discrete
+    type has no score, velocity or noise.
     """
 
     def __init__(self, n_classes: int = 101):
         """
         Args:
-            n_classes: number of classes, MASK included; Z < n_classes
+            n_classes: number of classes; Z < n_classes
         """
         self.n_classes = n_classes
 
-    def target(self, schedule, x0, x1, t):
+    def validate(self, noising):
+        _require(
+            noising,
+            CategoricalNoising,
+            f"{type(self).__name__} reads a type noised without a mask",
+        )
+
+    def target(self, schedule, x0, x1, t, x_t=None):
         # the clean types; the loss weight decides which atoms count
         return x0
 
     def log_probs(self, logits: torch.Tensor) -> torch.Tensor:
-        """log p(z0 | z_t) of a masked atom: log-softmax with MASK at -inf."""
-        logits = logits.clone()
-        logits[..., MASK] = float("-inf")
+        """log p(z0 | z_t): the log-softmax of the logits."""
         return logits.log_softmax(-1)
 
     def loss(
@@ -336,14 +406,12 @@ class LogitsParametrization(Parametrization):
         return weighted.sum() / counted.sum().clamp(min=1)
 
     def to_x0(self, schedule, output, x_t, t):
-        """p(z0 | z_t), shape (n_atoms, n_classes)."""
-        probs = self.log_probs(output).exp()
-        known = F.one_hot(x_t, self.n_classes).to(probs)
-        return torch.where((x_t == MASK)[:, None], probs, known)
+        """p(z0 | z_t) = softmax(logits), shape (n_atoms, n_classes)."""
+        return output.softmax(-1)
 
     def to_score(self, schedule, output, x_t, t):
         raise TypeError(
-            "a masked type has no score, velocity or noise; read it as x0 and "
+            "a discrete type has no score, velocity or noise; read it as x0 and "
             "step it with AncestralUpdate"
         )
 
@@ -351,55 +419,33 @@ class LogitsParametrization(Parametrization):
         return self.to_score(schedule, output, x_t, t)
 
 
-class CategoricalParametrization(Parametrization):
+class LogitsParametrization(CategoricalParametrization):
     """
-    The head predicts logits over the classes of a non-absorbing categorical
-    type (:class:`~schnetpack.generative.noising.CategoricalNoising`), class
-    index = Z.
+    The head predicts logits over the classes of a masked type, class index =
+    Z and :data:`~schnetpack.generative.priors.MASK` = 0, on a
+    :class:`~schnetpack.generative.noising.MaskNoising`.
 
-    Read as the denoiser p(z0 | z_t) = softmax(logits): unlike
-    :class:`LogitsParametrization` there is no MASK token and no revealed atom,
-    so every atom is predicted over all classes and counts in the loss. The
-    loss is the weighted cross-entropy; the step is the categorical posterior
-    of :class:`~schnetpack.dynamics.sample.sampler.AncestralUpdate`. A
-    categorical type has no score, velocity or noise.
+    Read as the denoiser p(z0 | z_t): a softmax with MASK's logit at -inf for
+    a masked atom, since no clean type is masked, and one-hot at z_t for a
+    revealed one. The loss is the cross-entropy of the same softmax. A masked
+    variable has no score, velocity or noise; it is stepped by unmasking.
+    Theory: :doc:`/generative/theory/variables`, "Denoiser" and "Loss".
     """
 
-    def __init__(self, n_classes: int = 101):
-        """
-        Args:
-            n_classes: number of classes; Z < n_classes
-        """
-        self.n_classes = n_classes
+    def validate(self, noising):
+        _require(noising, MaskNoising, f"{type(self).__name__} reads a masked type")
 
-    def target(self, schedule, x0, x1, t):
-        # the clean types; the loss weight decides which atoms count
-        return x0
-
-    def loss(
-        self, logits: torch.Tensor, label: torch.Tensor, weight: torch.Tensor
-    ) -> torch.Tensor:
-        """
-        Cross-entropy weighted per atom, summed over the atoms with a positive
-        weight and divided by their number.
-        """
-        counted = weight > 0
-        ce = F.nll_loss(logits.log_softmax(-1), label, reduction="none")
-        weighted = torch.where(counted, weight * ce, torch.zeros_like(ce))
-        return weighted.sum() / counted.sum().clamp(min=1)
+    def log_probs(self, logits: torch.Tensor) -> torch.Tensor:
+        """log p(z0 | z_t) of a masked atom: log-softmax with MASK at -inf."""
+        logits = logits.clone()
+        logits[..., MASK] = float("-inf")
+        return logits.log_softmax(-1)
 
     def to_x0(self, schedule, output, x_t, t):
-        """p(z0 | z_t) = softmax(logits), shape (n_atoms, n_classes)."""
-        return output.softmax(-1)
-
-    def to_score(self, schedule, output, x_t, t):
-        raise TypeError(
-            "a categorical type has no score, velocity or noise; read it as x0 "
-            "and step it with AncestralUpdate"
-        )
-
-    def to_pseudo_force(self, schedule, output, x_t, t):
-        return self.to_score(schedule, output, x_t, t)
+        """p(z0 | z_t), shape (n_atoms, n_classes)."""
+        probs = self.log_probs(output).exp()
+        known = F.one_hot(x_t, self.n_classes).to(probs)
+        return torch.where((x_t == MASK)[:, None], probs, known)
 
 
 class MaskedTypeWeight:

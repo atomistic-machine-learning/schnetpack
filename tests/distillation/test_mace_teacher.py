@@ -9,27 +9,20 @@ from torch.autograd import grad
 
 from schnetpack import properties
 from schnetpack.interfaces.ase_interface import atoms_to_batch
-from schnetpack.interfaces.mace_interface import export_mace
 from schnetpack.train.teacher import MaceTeacher
 
-from ..mace.fakes import R_MAX, FakeMace, RecordingMace, rattled, reference
+from ..mace.fakes import R_MAX, RecordingMace, rattled, reference
 from .conftest import absolute_energy, molecules_batch, with_neighbors
-
-
-@pytest.fixture
-def fake_path(tmp_path):
-    return export_mace(FakeMace(), str(tmp_path / "fake_mace.pt2"))
-
 
 MOLECULES = ["CH4", "H2O", "C2H6"]
 
 
-def test_matches_the_stand_in_on_molecules(fake_path):
+def test_matches_the_stand_in_on_molecules(fake_mace_path):
     atoms = rattled(MOLECULES)
     batch = with_neighbors(atoms_to_batch(atoms, dtype=torch.float64))
     probe = torch.randn_like(batch[properties.R])
 
-    teacher = MaceTeacher(model_path=fake_path, cutoff=R_MAX, dtype="float64")
+    teacher = MaceTeacher(model_path=fake_mace_path, cutoff=R_MAX, dtype="float64")
     targets = teacher(batch, probe)
 
     energies, positions = reference(atoms)
@@ -49,10 +42,10 @@ def test_matches_the_stand_in_on_molecules(fake_path):
     )
 
 
-def test_runs_in_float32_by_default(fake_path):
+def test_runs_in_float32_by_default(fake_mace_path):
     batch = molecules_batch()
 
-    teacher = MaceTeacher(model_path=fake_path, cutoff=R_MAX)
+    teacher = MaceTeacher(model_path=fake_mace_path, cutoff=R_MAX)
     targets = teacher(batch, torch.randn_like(batch[properties.R]))
 
     assert teacher.dtype == torch.float32
@@ -61,11 +54,11 @@ def test_runs_in_float32_by_default(fake_path):
 
 
 @pytest.mark.parametrize("with_probe", [True, False])
-def test_mace_keeps_the_graph_only_for_a_curvature_target(fake_path, with_probe):
+def test_mace_keeps_the_graph_only_for_a_curvature_target(fake_mace_path, with_probe):
     """MACE's forces keep their graph through its ``training`` argument."""
 
     batch = molecules_batch()
-    teacher = MaceTeacher(model_path=fake_path, cutoff=R_MAX)
+    teacher = MaceTeacher(model_path=fake_mace_path, cutoff=R_MAX)
     teacher.model.core = RecordingMace(teacher.model.core)
 
     teacher(batch, torch.randn_like(batch[properties.R]) if with_probe else None)
@@ -73,9 +66,9 @@ def test_mace_keeps_the_graph_only_for_a_curvature_target(fake_path, with_probe)
     assert teacher.model.core.training_argument is with_probe
 
 
-def test_a_cutoff_below_the_models_r_max_is_refused(fake_path):
+def test_a_cutoff_below_the_models_r_max_is_refused(fake_mace_path):
     with pytest.raises(ValueError, match="r_max"):
-        MaceTeacher(model_path=fake_path, cutoff=R_MAX - 0.5)
+        MaceTeacher(model_path=fake_mace_path, cutoff=R_MAX - 0.5)
 
 
 def reference_batches(reference, dtype):

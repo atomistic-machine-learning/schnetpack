@@ -310,7 +310,6 @@ A time sampler that returns one column per variable gives each variable its own 
 | Class | Times | Arguments |
 |---|---|---|
 | {class}`~schnetpack.generative.IndependentTimes` | each variable from its own sampler, independently | `samplers`, one per variable, in the order of `Diffuse`'s variables |
-| {class}`~schnetpack.generative.PathTimes` | one draw per structure, times `factors[k]` for the k-th variable, at most 1 | `sampler`, `factors` |
 
 The model then reads `t_<name>`, and the sampler takes one grid per variable
 (`sample.grids`); the three changes are listed under

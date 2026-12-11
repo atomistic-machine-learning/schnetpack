@@ -759,7 +759,7 @@ checkpoint is the one file in `checkpoints/` besides `last.ckpt`.
 |---|---|---|
 | `run_dir` | `???` | The run folder that `spk train` wrote |
 | `data_dir` | `null` | The folder of the run's data, if it moved since training; replaces `run.data_dir` |
-| `device` | `auto` | The trainer's accelerator: `auto`, `cpu` or `cuda` |
+| `device` | `null` | The trainer's accelerator: `null` keeps the run's own, or `auto`, `cpu`, `cuda` |
 
 | Field of `test_metrics.json` | Content |
 |---|---|
@@ -792,7 +792,7 @@ the one the model was trained in.
 | `ckpt_path` | `null` | A training checkpoint whose weights replace those of the model |
 | `batch_size` | `100` | Structures per batch |
 | `write_interval` | `epoch` | `epoch`: one file at the end; `batch`: one file per batch; `batch_and_epoch`: both |
-| `enable_grad` | `false` | Run with autograd. A model whose outputs are derivatives, such as forces, stops with an autograd error without it |
+| `enable_grad` | `null` | Run with autograd. `null` turns it on for a model whose outputs are derivatives, such as forces or stress |
 | `compile` | `false` | Run the model as a `CompiledPotential`, which computes the derivatives itself, so `enable_grad` is not needed; see [Compiling for inference](dynamics.md#compiling-for-inference) |
 | `write_idx_m` | `false` | Also write `_idx_m`: for every atom, the position of its structure in the database, counted from 0 |
 

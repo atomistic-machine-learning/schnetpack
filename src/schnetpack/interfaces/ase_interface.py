@@ -13,7 +13,6 @@ References
 
 import logging
 from collections.abc import Callable, Mapping
-from copy import deepcopy
 
 import numpy as np
 import torch
@@ -30,6 +29,7 @@ from schnetpack.model_format import load_model
 from schnetpack.transform import CastTo32, CastTo64, Transform
 from schnetpack.uncertainty import AbsoluteUncertainty, Uncertainty
 from schnetpack.units import convert_units
+from schnetpack.utils import as_dtype
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +58,7 @@ class AtomsConverter:
         neighbor_list: Transform | None,
         transforms: Transform | list[Transform] | None = None,
         device: str | torch.device = "cpu",
-        dtype: torch.dtype = torch.float32,
+        dtype: torch.dtype | str = torch.float32,
         additional_inputs: dict[str, torch.Tensor] | None = None,
     ):
         """
@@ -72,12 +72,14 @@ class AtomsConverter:
                 neighbor list can be passed as transform argument. The transforms will be executed in the order of
                 their appearance in the list.
             device (str, torch.device): device on which the model operates (default: cpu).
-            dtype (torch.dtype): required data type for the model input (default: torch.float32).
+            dtype (torch.dtype, str): required data type for the model input, or
+                its name, e.g. "float64" (default: torch.float32).
             additional_inputs (dict): additional inputs required for some transforms.
                 When setting up the AtomsConverter, those additional inputs will be
                 stored to the input batch.
         """
 
+        dtype = as_dtype(dtype)
         self.device = device
         self.dtype = dtype
         self.additional_inputs = additional_inputs or {}
@@ -153,7 +155,7 @@ def _atoms_to_inputs(atoms: Atoms, idx: int = 0) -> dict[str, torch.Tensor]:
 def atoms_to_batch(
     atoms: list[Atoms] | Atoms,
     device: str | torch.device = "cpu",
-    dtype: torch.dtype = torch.float32,
+    dtype: torch.dtype | str = torch.float32,
 ) -> dict[str, torch.Tensor]:
     """Turn ase structures into a schnetpack input batch, neighbor lists aside.
 
@@ -170,7 +172,7 @@ def atoms_to_batch(
     Args:
         atoms: a list of ase structures, or a single one.
         device: device the batch is placed on.
-        dtype: float precision of the batch.
+        dtype: float precision of the batch, or its name, e.g. "float64".
 
     Returns:
         dict[str, torch.Tensor]: input batch holding positions, atomic numbers, cells,
@@ -179,6 +181,7 @@ def atoms_to_batch(
     if isinstance(atoms, Atoms):
         atoms = [atoms]
 
+    dtype = as_dtype(dtype)
     cast = CastTo32() if dtype == torch.float32 else CastTo64()
     if dtype not in (torch.float32, torch.float64):
         raise AtomsConverterError(f"Unrecognized precision {dtype}")
@@ -308,7 +311,7 @@ class SpkCalculator(Calculator):
         energy_unit: str | float = "kcal/mol",
         position_unit: str | float = "Angstrom",
         device: str | torch.device = "cpu",
-        dtype: torch.dtype = torch.float32,
+        dtype: torch.dtype | str = torch.float32,
         converter: Callable = AtomsConverter,
         transforms: Transform | list[Transform] | None = None,
         additional_inputs: dict[str, torch.Tensor] | None = None,
@@ -325,14 +328,13 @@ class SpkCalculator(Calculator):
                 A model without this output is made to compute it.
             energy_unit: energy units used by model (default="kcal/mol"); set it,
                 since the default is not eV
-            position_unit: position units used by model (default="Angstrom"). It
-                converts the forces and the stress only: the positions reach the
-                model as ASE holds them, in Angstrom. For a model trained on
-                positions in another unit, use
-                :class:`~schnetpack.dynamics.ForceCalculator`.
+            position_unit: position units used by model (default="Angstrom"); the
+                positions and the cell are converted to it before the neighbor
+                list, whose cutoff is in this unit too
             device: device used for calculations (default="cpu")
-            dtype: select model precision (default=float32); geometry optimization
-                and normal modes need torch.float64
+            dtype: select model precision, or its name, e.g. "float64"
+                (default=float32); geometry optimization and normal modes need
+                torch.float64
             converter: converter used to set up input batches
             transforms: transforms for the converter. More information
                 can be found in the AtomsConverter docstring.
@@ -341,6 +343,7 @@ class SpkCalculator(Calculator):
                 derivatives (see `schnetpack.model.CompiledPotential`).
         """
         Calculator.__init__(self, **kwargs)
+        dtype = as_dtype(dtype)
 
         self.converter = converter(
             neighbor_list=neighbor_list,
@@ -411,6 +414,15 @@ class SpkCalculator(Calculator):
 
         return model
 
+    def _model_inputs(self, atoms: Atoms) -> dict[str, torch.Tensor]:
+        """The converter's batch of ``atoms`` with the positions and the cell in
+        the model's length unit, scaled before the converter's neighbor list runs."""
+        if self.position_conversion != 1.0:
+            atoms = atoms.copy()
+            atoms.set_positions(atoms.get_positions() / self.position_conversion)
+            atoms.set_cell(atoms.cell.array / self.position_conversion)
+        return self.converter(atoms)
+
     def calculate(
         self,
         atoms: Atoms | None = None,
@@ -429,8 +441,6 @@ class SpkCalculator(Calculator):
         # (see https://wiki.fysik.dtu.dk/ase/_modules/ase/calculators/calculator.html#Calculator)
 
         # make a list of all properties available in the model
-        if properties is None:
-            properties = ["energy"]
         properties = [
             p_key for p_key, p_value in self.property_map.items() if p_value is not None
         ]
@@ -441,7 +451,7 @@ class SpkCalculator(Calculator):
 
         # prepare calculation
         Calculator.calculate(self, atoms)
-        model_inputs = self.converter(atoms)
+        model_inputs = self._model_inputs(atoms)
 
         # calculate properties
         model_results = (self.compiled_model or self.model)(model_inputs)
@@ -502,7 +512,7 @@ class SpkEnsembleCalculator(SpkCalculator):
         energy_unit: str | float = "kcal/mol",
         position_unit: str | float = "Angstrom",
         device: str | torch.device = "cpu",
-        dtype: torch.dtype = torch.float32,
+        dtype: torch.dtype | str = torch.float32,
         converter: Callable = AtomsConverter,
         transforms: Transform | list[Transform] | None = None,
         uncertainty: Uncertainty | Mapping[str, Uncertainty] | None = None,
@@ -517,9 +527,12 @@ class SpkEnsembleCalculator(SpkCalculator):
             force_key: name of forces in model (default="forces")
             stress_key: name of stress tensor in model. Will not be computed if set to None (default=None)
             energy_unit: energy units used by model (default="kcal/mol")
-            position_unit: position units used by model (default="Angstrom")
+            position_unit: position units used by model (default="Angstrom"); the
+                positions and the cell are converted to it before the neighbor
+                list, whose cutoff is in this unit too
             device: device used for calculations (default="cpu")
-            dtype: select model input precision (default=float32)
+            dtype: select model input precision, or its name, e.g. "float64"
+                (default=float32)
             converter: converter used to set up input batches
             transforms: transforms for the converter. More information
                 can be found in the AtomsConverter docstring.
@@ -532,9 +545,8 @@ class SpkEnsembleCalculator(SpkCalculator):
         # Initialize the parent class without loading a model
         Calculator.__init__(self, **kwargs)
 
-        self.neighbor_list = deepcopy(neighbor_list)
         self.device = device
-        self.dtype = dtype
+        self.dtype = dtype = as_dtype(dtype)
         self.converter = converter(
             neighbor_list=neighbor_list,
             device=device,
@@ -609,7 +621,7 @@ class SpkEnsembleCalculator(SpkCalculator):
 
         # prepare calculation
         Calculator.calculate(self, atoms)
-        model_inputs = self.converter(atoms)
+        model_inputs = self._model_inputs(atoms)
 
         try:
             stacked = self.model(model_inputs)

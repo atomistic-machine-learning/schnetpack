@@ -9,10 +9,6 @@ from schnetpack.nn.utils import derivative_from_atomic, derivative_from_molecula
 __all__ = ["Forces", "Strain", "Response"]
 
 
-class ResponseException(Exception):
-    pass
-
-
 @register
 class Forces(nn.Module):
     """

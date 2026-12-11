@@ -120,6 +120,15 @@ class HarmonicPairs(nn.Module):
         return {properties.energy: energy, properties.forces: forces.view(-1, 3)}
 
 
+def no_forces(inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """A model under which every atom moves freely."""
+    positions = inputs[properties.R]
+    return {
+        properties.energy: positions.new_zeros(len(inputs[properties.n_atoms])),
+        properties.forces: torch.zeros_like(positions),
+    }
+
+
 def calculator(system: str) -> ForceCalculator:
     """The force calculator of a reference system, in float64."""
     if system == "argon":
@@ -222,21 +231,16 @@ def start_batch(case: dict, start: dict[str, np.ndarray]) -> dict:
 
 def run_port(case: dict, start: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """Run a case on MolecularDynamics from frame 0 of ``start``."""
-    n_threads = torch.get_num_threads()
-    torch.set_num_threads(1)
-    try:
-        recorder = Recorder(case["record_every"], case["n_beads"])
-        md = MolecularDynamics(
-            calculator(case["system"]),
-            case["integrator"]["time_step"],
-            thermostat=thermostat(case["thermostat"]),
-            barostat=barostat(case["barostat"]),
-            n_beads=case["n_beads"],
-            bead_temperature=case["integrator"].get("temperature"),
-            hooks=[recorder],
-            seed=case["seed"],
-        )
-        md.run(start_batch(case, start), case["n_steps"])
-    finally:
-        torch.set_num_threads(n_threads)
+    recorder = Recorder(case["record_every"], case["n_beads"])
+    md = MolecularDynamics(
+        calculator(case["system"]),
+        case["integrator"]["time_step"],
+        thermostat=thermostat(case["thermostat"]),
+        barostat=barostat(case["barostat"]),
+        n_beads=case["n_beads"],
+        bead_temperature=case["integrator"].get("temperature"),
+        hooks=[recorder],
+        seed=case["seed"],
+    )
+    md.run(start_batch(case, start), case["n_steps"])
     return {k: np.stack([f[k] for f in recorder.frames]) for k in recorder.frames[0]}

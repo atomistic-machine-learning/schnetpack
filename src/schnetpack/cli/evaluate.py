@@ -53,6 +53,7 @@ smact (``pip install schnetpack[crystals]``).
 import json
 import os
 import time
+import warnings
 from glob import glob
 from importlib.metadata import version
 from itertools import tee
@@ -98,6 +99,8 @@ def main(config: DictConfig):
             start = time.perf_counter()
             with connect(path) as db:
                 structures = [row.toatoms() for row in db.select()]
+            if not structures:
+                raise ValueError(f"{path} holds no structures")
             if structures[0].pbc.any():
                 result = _crystals(
                     path, structures, calculator, known, reference, config
@@ -259,10 +262,9 @@ def _csp(path: str, generated: list[Atoms], valid: np.ndarray, truth: str) -> di
 
 def _relax(crystals: list[Atoms], calculator, fmax: float, steps: int, batch_size: int):
     """The crystals relaxed with ``calculator``, cell and positions, ``batch_size`` at
-    a time; their energies before and after, in eV; which are converged: at the
-    relaxed crystal the largest force on an atom, and on the cell (a row of the
-    virial over the number of atoms), is below ``fmax``; and the forces on the atoms
-    before, in eV/Å."""
+    a time; their energies before and after, in eV; which are converged, by the
+    relaxer's own stop test (the largest force, cell rows included, below
+    ``fmax``); and the forces on the atoms before, in eV/Å."""
     from schnetpack.dynamics import LBFGS
     from schnetpack.interfaces.ase_interface import atoms_to_batch, batch_to_atoms
 
@@ -282,14 +284,7 @@ def _relax(crystals: list[Atoms], calculator, fmax: float, steps: int, batch_siz
         ]
         batch = relaxer.run(batch, steps)
         after += calculator.energy(batch).flatten().tolist()
-        n_atoms = batch[properties.n_atoms]
-        volume = torch.linalg.det(batch[properties.cell].view(-1, 3, 3)).abs()
-        on_cell = calculator.stress(batch) * (volume / n_atoms)[:, None, None]
-        largest = on_cell.norm(dim=-1).amax(dim=-1)
-        largest = largest.scatter_reduce(
-            0, batch[properties.idx_m], calculator.forces(batch).norm(dim=-1), "amax"
-        )
-        converged += (largest < fmax).tolist()
+        converged += relaxer.converged.tolist()
         relaxed += batch_to_atoms(batch)
     return relaxed, before, after, converged, forces
 
@@ -319,12 +314,23 @@ def _write_relaxed(path: str, scored, before, energies, converged, forces):
 
 
 def _known(path: str, split: str | None) -> list[Atoms]:
-    """The crystals of the db; with a split file, its train and val rows only."""
+    """The crystals of the db: the train and val rows of a split file, or else of
+    the split in the db's metadata (split 0, as MP20 writes it); without either,
+    every row."""
     keep = None
-    if split is not None:
-        indices = np.load(split)
-        keep = set(indices["train_idx"].tolist()) | set(indices["val_idx"].tolist())
     with connect(path) as db:
+        splits = db.metadata.get("splits", {})
+        if split is not None:
+            indices = np.load(split)
+            keep = set(indices["train_idx"].tolist()) | set(indices["val_idx"].tolist())
+        elif "train" in splits and "val" in splits:
+            keep = set(splits["train"][0]) | set(splits["val"][0])
+        else:
+            warnings.warn(
+                f"{path} holds no split and split= is not given: every crystal of "
+                "it counts as known, also those of a test split",
+                stacklevel=2,
+            )
         return [
             row.toatoms()
             for i, row in enumerate(db.select())

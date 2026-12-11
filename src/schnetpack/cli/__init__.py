@@ -19,6 +19,7 @@ Importing the package registers the config resolvers ``uuid``, ``petname`` and
 """
 
 import importlib
+import importlib.util
 import os
 import sys
 import tempfile
@@ -45,6 +46,11 @@ def main():
         sys.exit(0 if sys.argv[1:] in ([], ["-h"], ["--help"]) else 2)
     command = sys.argv.pop(1)
     sys.argv[0] = f"spk {command}"
+    # Lightning starts the other DDP ranks as `python -m <__main__.__spec__.name>`
+    # when __main__ has a spec, and as `python <sys.argv[0]>` otherwise
+    sys.modules["__main__"].__spec__ = importlib.util.find_spec(
+        f"schnetpack.cli.{command}"
+    )
     importlib.import_module(f"schnetpack.cli.{command}").main()
 
 

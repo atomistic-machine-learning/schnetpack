@@ -11,7 +11,8 @@ from torch.autograd import grad
 
 from schnetpack import properties
 from schnetpack.dynamics import BatchNeighborList
-from schnetpack.train.teacher import TARGET_KEYS, TeacherWrapper
+from schnetpack.train import TeacherWrapper
+from schnetpack.train.teacher import TARGET_KEYS
 from schnetpack.transform import CollectAtomTriples, MatScipyNeighborList
 from schnetpack.units import convert_units
 

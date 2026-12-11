@@ -6,8 +6,9 @@ batch of prior draws; it never draws x1 itself. Re-pairing can be restricted
 to interchangeable rows via ``groups`` (for molecules: ``(idx_m, Z)``). A
 coupling declares whether it preserves x1's marginal
 (:attr:`Coupling.preserves_marginal`, needed to reuse the training prior as
-the sampling start) and whether it pairs independently of the values
-(:attr:`Coupling.independent_pairs`, needed for the Gaussian kernel).
+the sampling start). Only :class:`IdentityCoupling` keeps the Gaussian
+kernel, so a :class:`~schnetpack.generative.noising.GaussianInterpolant`
+always uses it.
 Theory: :doc:`/generative/theory/noising`.
 """
 
@@ -72,14 +73,6 @@ class Coupling(abc.ABC):
     Defaults to False: a wrong True samples from the wrong start silently.
     """
 
-    independent_pairs: bool = False
-    """Whether :meth:`pair` assigns endpoints without looking at the values.
-
-    Implies :attr:`preserves_marginal`, but not conversely: an optimal
-    assignment keeps the marginal while biasing each x0's partner toward it.
-    Defaults to False: a wrong True trains a biased score/noise head silently.
-    """
-
     @abc.abstractmethod
     def pair(
         self,
@@ -110,7 +103,6 @@ class IdentityCoupling(Coupling):
     """
 
     preserves_marginal = True
-    independent_pairs = True
 
     def pair(self, x0, x1, groups=None):
         # the identity permutation is block-diagonal under any labelling, so

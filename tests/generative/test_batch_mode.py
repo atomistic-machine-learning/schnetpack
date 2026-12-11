@@ -62,9 +62,9 @@ def test_one_time_per_structure_and_no_weight_on_padding():
     sigma = v.noising.schedule.sigma(t)
     expected = (1.0 / sigma**2).clamp(max=1.0) * mask
     torch.testing.assert_close(batch[v.weight_key], expected)
-    # the label is the parametrization's target: 2 (x0 - x_t)
+    # the label is the parametrization's target: x0 - x_t
     x0 = padded_batch()[properties.R]
-    torch.testing.assert_close(batch[v.label_key], 2.0 * (x0 - batch[properties.R]))
+    torch.testing.assert_close(batch[v.label_key], x0 - batch[properties.R])
 
 
 def test_variable_output_ignores_padding():

@@ -120,7 +120,7 @@ def make_nnp(
 
     ``energy_mean`` (per atom) makes its ``AddOffsets`` add that offset; without
     it the offsets are left for ``initialize_transforms`` to fill in. With
-    ``atomrefs`` it adds atomrefs as well, to be estimated there. With
+    ``atomrefs`` it adds atomrefs instead of the mean, to be estimated there. With
     ``filter_cutoff`` it prunes a longer neighbor list to that cutoff, as a
     student sharing its list with a teacher of larger cutoff does. The weights
     depend on ``seed`` alone, not on the output keys.
@@ -137,7 +137,8 @@ def make_nnp(
     postprocessors.append(
         AddOffsets(
             energy_key,
-            add_mean=True,
+            # a mean after estimated atomrefs is refused
+            add_mean=not atomrefs or energy_mean is not None,
             add_atomrefs=atomrefs,
             property_mean=property_mean,
             estimate_atomref=atomrefs,
@@ -211,3 +212,13 @@ def teacher_path(tmp_path, teacher_model):
     path = tmp_path / "teacher.pt"
     torch.save(teacher_model, path)
     return str(path)
+
+
+@pytest.fixture(scope="session")
+def fake_mace_path(tmp_path_factory):
+    """MACE's stand-in, exported once: an export takes seconds."""
+    from schnetpack.interfaces.mace_interface import export_mace
+
+    from ..mace.fakes import FakeMace
+
+    return export_mace(FakeMace(), str(tmp_path_factory.mktemp("mace") / "fake.pt2"))

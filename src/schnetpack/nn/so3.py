@@ -230,7 +230,7 @@ class SO3TensorProduct(nn.Module):
 
     .. math::
 
-        y_{s,f} = \sum_{s_1,s_2} x_{2,s_2,f} x_{1,s_2,f}  C_{s_1,s_2}^{s}
+        y_{s,f} = \sum_{s_1,s_2} x_{1,s_1,f} x_{2,s_2,f} C_{s_1,s_2}^{s}
 
     """
 
@@ -420,7 +420,7 @@ class SO3ParametricGatedNonlinearity(nn.Module):
 
     .. math::
 
-        y_{i,s,f} = x_{j,s,f} * \sigma(f(x_{j,0,\cdot}))
+        y_{i,s,f} = x_{i,s,f}\,\sigma\big(f(x_{i,0,\cdot})_{l(s),f}\big)
 
     """
 
@@ -448,14 +448,13 @@ class SO3GatedNonlinearity(nn.Module):
 
     .. math::
 
-        y_{i,s,f} = x_{j,s,f} * \sigma(x_{j,0,\cdot})
+        y_{i,s,f} = x_{i,s,f}\,\sigma(x_{i,0,f})
 
     """
 
     def __init__(self, lmax: int):
         super().__init__()
         self.lmax = lmax
-        self.register_buffer("lidx", sh_indices(lmax)[0], False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         s0 = x[:, 0, :]

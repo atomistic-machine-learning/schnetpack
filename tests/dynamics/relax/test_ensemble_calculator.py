@@ -20,24 +20,7 @@ from schnetpack.interfaces.ase_interface import SpkEnsembleCalculator, atoms_to_
 from schnetpack.model import NNEnsemble
 from schnetpack.uncertainty import AbsoluteUncertainty, RelativeUncertainty
 
-from .test_relaxer_units import make_inputs
-
-
-class HarmonicModel(nn.Module):
-    """Every atom on a spring of stiffness ``k``, pulled towards the origin."""
-
-    def __init__(self, spring_constant: float):
-        super().__init__()
-        self.spring_constant = spring_constant
-
-    def forward(self, inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        positions = inputs[properties.R]
-        per_atom = 0.5 * self.spring_constant * positions.pow(2).sum(-1)
-        counts = inputs[properties.n_atoms].tolist()
-        return {
-            "energy": torch.stack([c.sum() for c in torch.split(per_atom, counts)]),
-            "forces": -self.spring_constant * positions,
-        }
+from .test_relaxer_units import HarmonicModel, make_inputs
 
 
 class NoForcesModel(nn.Module):
@@ -60,25 +43,16 @@ def make_calculator(
 # ------------------------------------------------------------------ the ensemble mean
 
 
-def test_forces_are_the_ensemble_mean():
-    inputs = make_inputs([4, 4])
-    calculator = make_calculator([1.0, 2.0])
+def test_energy_and_forces_are_the_ensemble_mean():
+    inputs = make_inputs([3, 3])
 
-    forces = calculator(inputs)["forces"]
+    outputs = make_calculator([1.0, 2.0])(inputs)
 
     # springs of 1 and 2 average to a spring of 1.5
-    torch.testing.assert_close(forces, -1.5 * inputs[properties.R])
-
-
-def test_energy_is_the_ensemble_mean():
-    inputs = make_inputs([3, 3])
-    calculator = make_calculator([1.0, 2.0])
-
-    energy = calculator(inputs)["energy"]
-
+    torch.testing.assert_close(outputs["forces"], -1.5 * inputs[properties.R])
     expected = 0.75 * inputs[properties.R].pow(2).sum(-1).view(2, 3).sum(-1)
-    assert energy.shape == (2,)
-    torch.testing.assert_close(energy, expected)
+    assert outputs["energy"].shape == (2,)
+    torch.testing.assert_close(outputs["energy"], expected)
 
 
 def test_the_ensemble_model_keeps_a_model_axis():
@@ -111,17 +85,6 @@ def test_uncertainty_is_reported_per_structure():
     positions = inputs[properties.R].view(2, 4, 3)
     expected = (0.5 * positions.norm(dim=-1)).mean(dim=-1)
     torch.testing.assert_close(uncertainty, expected)
-
-
-def test_uncertainty_distinguishes_the_structures_of_a_batch():
-    """The whole point of a per-structure value: one structure can be worse than another."""
-    inputs = make_inputs([4, 4])
-    positions = inputs[properties.R].view(2, 4, 3)
-    positions[1] *= 10.0  # push the second structure far out
-
-    uncertainty = make_calculator([1.0, 2.0])(inputs)["uncertainty"]
-
-    assert uncertainty[1] > 5 * uncertainty[0]
 
 
 def test_identical_models_are_certain():

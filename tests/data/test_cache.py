@@ -184,51 +184,20 @@ def test_padded_batch_matches_the_collated_batch(dataset, molecules_db):
     assert (batch[properties.offsets][:P] == 0).all()
 
 
-def test_molecules_with_a_stored_neighbor_list(dataset, molecules_db):
-    """The pairs of the dataset's neighbor list (pairs within its cutoff) are what a
-    padded batch of molecules holds, in its order."""
-    cutoff = 1.5  # the test molecules are ~1-3 A across: some pairs in, some out
-    neighbors = trn.MatScipyNeighborList(cutoff=cutoff)
-    cache = cache_of(molecules_db, [neighbors])
-    sel = torch.tensor([3, 0, 7, 5, 12])
-    ref = _atoms_collate_fn([neighbors(dataset[int(i)]) for i in sel])
-    N, P = len(ref[properties.Z]), len(ref[properties.idx_i])
-    all_pairs = int((cache.n_atoms[sel] * (cache.n_atoms[sel] - 1)).sum())
-    assert 0 < P < all_pairs
-    assert int(cache.n_pairs[sel].sum()) == P
-    batch = cache.gather(sel, N + 1, P + 3)
-    assert torch.equal(batch[properties.idx_i][:P], ref[properties.idx_i])
-    assert torch.equal(batch[properties.idx_j][:P], ref[properties.idx_j])
-    assert (batch[properties.idx_i][P:] == N).all()
-    assert (batch[properties.offsets][P:, 0] > cutoff).all()
-
-
-def test_periodic_structures_with_a_stored_neighbor_list(tmp_path):
-    """Crystals: the pairs of the neighbor list (periodic images) are kept as local
-    pairs and cell shifts; a padded batch holds the same pairs, offsets, cells and
-    pbc flags as the collated per-structure neighbor lists."""
-    path = crystals_db(tmp_path, 6, energies=True)
-    dataset = ASEAtomsData(path, load_properties=["energy"])
-    neighbors = trn.MatScipyNeighborList(cutoff=3.0)
-    cache = cache_of(path, [neighbors], load_properties=["energy"])
-    sel = torch.tensor([2, 0, 5])
-    ref = _atoms_collate_fn([neighbors(dataset[int(i)]) for i in sel])
-    N, P = len(ref[properties.Z]), len(ref[properties.idx_i])
-    assert int(cache.n_pairs[sel].sum()) == P
-    batch = cache.gather(sel, N + 2, P + 5)
-    assert torch.equal(batch[properties.idx_i][:P], ref[properties.idx_i])
-    assert torch.equal(batch[properties.idx_j][:P], ref[properties.idx_j])
-    torch.testing.assert_close(batch[properties.offsets][:P], ref[properties.offsets])
-    assert (batch[properties.offsets][:P] != 0).any()  # periodic images present
-    torch.testing.assert_close(batch[properties.cell][:3], ref[properties.cell])
-    assert torch.equal(batch[properties.pbc][:9], ref[properties.pbc])
-    assert (batch[properties.offsets][P:, 0] > 3.0).all()
+def test_free_slots_and_the_padding_structure_hold_no_db_index(molecules_db):
+    cache = cache_of(molecules_db)
+    batch = cache.gather(torch.tensor([3, 0]), 20, None, n_slots=4)
+    assert batch[properties.idx].tolist() == [3, 0, -1, -1, -1]
+    empty = cache.gather(torch.tensor([], dtype=torch.long), 1, None, n_slots=2)
+    assert empty[properties.idx].tolist() == [-1, -1, -1]
 
 
 def test_stress_on_padded_periodic_batches(tmp_path):
-    """Energy, forces and stress of the crystals in a padded batch equal those of the
-    collated batch: the padding atoms, pairs and structure (identity cell) add
-    nothing to the strain derivative of a real structure."""
+    """Crystals: a padded batch holds the pairs of the neighbor list (periodic
+    images kept as local pairs and cell shifts), offsets, cells and pbc flags of
+    the collated batch. Its energy, forces and stress equal those of the collated
+    batch: the padding atoms, pairs and structure (identity cell) add nothing to
+    the strain derivative of a real structure."""
     path = crystals_db(tmp_path, 4, energies=True)
     dataset = ASEAtomsData(path, load_properties=["energy"])
     neighbors = trn.MatScipyNeighborList(cutoff=3.0)
@@ -236,7 +205,15 @@ def test_stress_on_padded_periodic_batches(tmp_path):
     sel = torch.tensor([1, 0, 3])
     ref = _atoms_collate_fn([neighbors(dataset[int(i)]) for i in sel])
     N, P = len(ref[properties.Z]), len(ref[properties.idx_i])
+    assert int(cache.n_pairs[sel].sum()) == P
     padded = cache.gather(sel, N + 3, P + 7)
+    assert torch.equal(padded[properties.idx_i][:P], ref[properties.idx_i])
+    assert torch.equal(padded[properties.idx_j][:P], ref[properties.idx_j])
+    torch.testing.assert_close(padded[properties.offsets][:P], ref[properties.offsets])
+    assert (padded[properties.offsets][:P] != 0).any()  # periodic images present
+    torch.testing.assert_close(padded[properties.cell][:3], ref[properties.cell])
+    assert torch.equal(padded[properties.pbc][:9], ref[properties.pbc])
+    assert (padded[properties.offsets][P:, 0] > 3.0).all()
 
     torch.manual_seed(0)
     model = spk.model.NeuralNetworkPotential(
@@ -271,7 +248,7 @@ def test_cache_statistics_match_the_db_pass(dataset, molecules_db, divide_by_ato
     cache = cache_of(molecules_db, load_properties=["energy", "forces"])
     idx = [int(i) for i in np.random.RandomState(1).permutation(len(dataset))[:20]]
     atomref = torch.linspace(-1.0, 1.0, 100, dtype=torch.float64)
-    for ref in (None, atomref):
+    for ref in (None, atomref, atomref.float()):
         mean, std = structure_stats(*flat(cache, "energy", idx), divide_by_atoms, ref)
         expected = calculate_stats(
             dataset,
@@ -281,17 +258,25 @@ def test_cache_statistics_match_the_db_pass(dataset, molecules_db, divide_by_ato
         )["energy"]
         torch.testing.assert_close(mean, expected[0].double())
         torch.testing.assert_close(std, expected[1].double())
+    # a dataset's atom references are float32: subtracted in float64 all the same
+    ref32 = (1000 * atomref).float()
+    float32, float64 = (
+        calculate_stats(
+            dataset, {"energy": divide_by_atoms}, {"energy": r}, indices=idx
+        )
+        for r in (ref32, ref32.double())
+    )
+    assert float32["energy"] == float64["energy"]
     got = fit_atomrefs(*flat(cache, "energy", idx), is_extensive=not divide_by_atoms)
     expected = estimate_atomrefs(dataset, {"energy": not divide_by_atoms}, indices=idx)
-    torch.testing.assert_close(
-        got.float(), expected["energy"].float(), rtol=1e-4, atol=1e-4
-    )
+    torch.testing.assert_close(got, expected["energy"], rtol=0.0, atol=1e-8)
 
 
 def test_array_stats_equal_the_db_provider(dataset, molecules_db):
     cache = cache_of(molecules_db, load_properties=["energy", "forces"])
     idx = list(range(20))
     stats, db = ArrayStats(cache, idx), StatsAtomrefProvider(dataset, idx)
+    assert ArrayStats.__module__ == "schnetpack.data.provider"  # beside its db twin
     for divide_by_atoms in (False, True):
         for remove_atomref in (False, True):
             for a, b in zip(
@@ -417,9 +402,7 @@ def test_the_two_routes_give_equal_real_rows(molecules_db, neighbors):
     )
     train_idx, val_idx = list(range(20)), list(range(20, 30))
     on_batches = [
-        trn.RemoveOffsets(
-            "energy", remove_mean=True, remove_atomrefs=True, estimate_atomref=True
-        )
+        trn.RemoveOffsets("energy", remove_atomrefs=True, estimate_atomref=True)
     ]
     cache = AtomsCache.from_dataset(data)
     for t in on_batches:
@@ -434,6 +417,22 @@ def test_the_two_routes_give_equal_real_rows(molecules_db, neighbors):
             torch.testing.assert_close(b[key], a[key], msg=key)
         pairs += len(a[properties.idx_i])
     assert pairs > 0
+
+
+def test_all_to_all_on_padded_batches_gives_the_padding_no_pairs(molecules_db):
+    data = ASEAtomsData(molecules_db, load_properties=[])
+    loader = AtomsLoader(
+        data,
+        batch_size=4,
+        cache=AtomsCache.from_dataset(data),
+        batch_transforms=[trn.AllToAllNeighborList()],
+    )
+    for batch in loader:
+        real = batch[properties.n_atoms][batch[properties.structure_mask] > 0]
+        n_real = int(batch[properties.atom_mask].sum())
+        assert len(batch[properties.idx_i]) == int((real * (real - 1)).sum())
+        assert (batch[properties.idx_i] < n_real).all()
+        assert (batch[properties.idx_j] < n_real).all()
 
 
 def test_a_cache_refuses_transforms_that_move_atoms_or_need_statistics(molecules_db):
@@ -509,6 +508,13 @@ def test_a_cached_loader_leaves_the_global_generator_untouched(dataset, molecule
     state = torch.random.get_rng_state()
     batches = list(loader)
     assert batches and torch.equal(state, torch.random.get_rng_state())
+
+
+def test_making_a_cache_leaves_the_global_generator_untouched(dataset):
+    # a run that makes the cache and one that loads it draw the same seeds after
+    state = torch.random.get_rng_state()
+    AtomsCache.from_dataset(dataset)
+    assert torch.equal(state, torch.random.get_rng_state())
 
 
 @pytest.mark.parametrize("use_cache", [False, True])

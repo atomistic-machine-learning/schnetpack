@@ -54,17 +54,6 @@ def batch_loss(outputs, model, batch):
     return calculate_loss(outputs, pred, targets)
 
 
-def test_calculate_loss_weighted_composite():
-    model = LinearModel()
-    outputs = [make_output(loss_weight=0.5)]
-    batch = make_batch()
-
-    loss = batch_loss(outputs, model, batch)
-
-    expected = 0.5 * nn.functional.mse_loss(batch["y"], batch["y_ref"])
-    assert torch.isclose(loss, expected)
-
-
 def test_targets_extracted_before_the_forward_pass_survive_overwrite():
     """SchNetPack models write predictions into the input dict. If the output
     name equals the target property (the common case, e.g. energy_U0), the
@@ -112,6 +101,8 @@ def test_task_and_plain_loop_compute_identical_loss():
     plain = batch_loss(outputs, model, dict(batch))
     via_task = task.training_step(dict(batch), 0)
 
+    y = model.linear(batch["x"])
+    assert torch.isclose(plain, 0.7 * nn.functional.mse_loss(y, batch["y_ref"]))
     assert torch.isclose(plain, via_task)
 
 
@@ -250,33 +241,16 @@ def test_an_unsupervised_output_takes_no_masks():
         )
 
 
-def test_trainer_fast_dev_run(tmp_path):
-    model = LinearModel()
-    task = AtomisticTask(
-        model=model, outputs=[make_output()], optimizer_args={"lr": 1e-3}
-    )
-
-    batch = make_batch()
-    dataset = TensorDataset(batch["x"], batch["y_ref"], batch["_idx"])
-    loader = DataLoader(
-        dataset,
-        batch_size=8,
+def loader(batch, batch_size):
+    """The batch as a DataLoader of dicts."""
+    keys = list(batch)
+    return DataLoader(
+        TensorDataset(*batch.values()),
+        batch_size=batch_size,
         collate_fn=lambda samples: {
-            "x": torch.stack([s[0] for s in samples]),
-            "y_ref": torch.stack([s[1] for s in samples]),
-            "_idx": torch.stack([s[2] for s in samples]),
+            key: torch.stack([s[i] for s in samples]) for i, key in enumerate(keys)
         },
     )
-
-    trainer = pl.Trainer(
-        fast_dev_run=True,
-        accelerator="cpu",
-        logger=False,
-        enable_checkpointing=False,
-        enable_progress_bar=False,
-        default_root_dir=str(tmp_path),
-    )
-    trainer.fit(task, train_dataloaders=loader, val_dataloaders=loader)
 
 
 def test_extract_targets_skips_keys_supplied_elsewhere():
@@ -311,14 +285,6 @@ def test_outputs_on_one_prediction_log_their_metrics_apart(tmp_path):
     )
     batch = make_batch()
     batch["y_alt"] = 3.0 * batch["x"]
-    keys = list(batch)
-    loader = DataLoader(
-        TensorDataset(*batch.values()),
-        batch_size=8,
-        collate_fn=lambda samples: {
-            key: torch.stack([s[i] for s in samples]) for i, key in enumerate(keys)
-        },
-    )
     trainer = pl.Trainer(
         fast_dev_run=True,
         accelerator="cpu",
@@ -328,7 +294,8 @@ def test_outputs_on_one_prediction_log_their_metrics_apart(tmp_path):
         default_root_dir=str(tmp_path),
     )
 
-    trainer.fit(task, train_dataloaders=loader, val_dataloaders=loader)
+    data = loader(batch, 8)
+    trainer.fit(task, train_dataloaders=data, val_dataloaders=data)
 
     assert {"val_y_ref_mae", "val_y_alt_mae"} <= set(trainer.callback_metrics)
 
@@ -377,16 +344,6 @@ def test_train_metrics_only_on_the_steps_whose_logs_are_written(tmp_path):
 
     output.update_metrics = counted_update
     task.training_step = recorded_step
-    batch = make_batch()
-    loader = DataLoader(
-        TensorDataset(batch["x"], batch["y_ref"], batch["_idx"]),
-        batch_size=2,
-        collate_fn=lambda samples: {
-            "x": torch.stack([s[0] for s in samples]),
-            "y_ref": torch.stack([s[1] for s in samples]),
-            "_idx": torch.stack([s[2] for s in samples]),
-        },
-    )
     logger = RecordingLogger()
     trainer = pl.Trainer(
         max_steps=12,
@@ -399,7 +356,7 @@ def test_train_metrics_only_on_the_steps_whose_logs_are_written(tmp_path):
         enable_model_summary=False,
         default_root_dir=str(tmp_path),
     )
-    trainer.fit(task, train_dataloaders=loader)
+    trainer.fit(task, train_dataloaders=loader(make_batch(), 2))
 
     written = [m for _, m in logger.rows if "train_loss" in m]
     assert len(written) == 3  # steps 3, 7, 11
@@ -409,3 +366,51 @@ def test_train_metrics_only_on_the_steps_whose_logs_are_written(tmp_path):
     assert [float(m["train_loss"]) for m in written] == pytest.approx(
         [losses[3], losses[7], losses[11]]
     )
+
+
+# optimizer_args=None: the optimizer's default lr (used to fail with KeyError: 'lr')
+@pytest.mark.parametrize("args, lr", [(None, 1e-3), ({"lr": 5e-4}, 5e-4)])
+def test_warmup_scales_the_optimizers_lr(args, lr):
+    task = AtomisticTask(
+        LinearModel(), [make_output()], optimizer_args=args, warmup_steps=4
+    )
+    optimizer = task.configure_optimizers()
+    assert optimizer.defaults["lr"] == lr
+    task._warmup(optimizer)  # global_step is 0 without a trainer
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(lr / 4)
+
+
+class SlopeModel(LinearModel):
+    """Predicts y = d(w x^2 / 2)/dx, a derivative like the forces."""
+
+    def __init__(self):
+        super().__init__()
+        self.required_derivatives = ["x"]
+
+    def forward(self, inputs):
+        inputs = self.initialize_derivatives(inputs)
+        energy = self.linear(inputs["x"] ** 2 / 2).sum()
+        inputs["y"] = torch.autograd.grad(energy, inputs["x"], create_graph=True)[0]
+        return inputs
+
+
+def test_a_derivative_model_tests_and_validates_with_the_default_trainer():
+    task = AtomisticTask(SlopeModel(), [make_output()], optimizer_args={"lr": 1e-3})
+    loader = DataLoader([make_batch()], batch_size=None)
+
+    def trainer(**kwargs):
+        return pl.Trainer(
+            max_epochs=1,
+            accelerator="cpu",
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            **kwargs,
+        )
+
+    # Lightning's default inference_mode=True would forbid the derivative
+    tested = trainer().test(task, dataloaders=loader, verbose=False)
+    validated = trainer().validate(task, dataloaders=loader, verbose=False)
+    assert tested[0]["test_loss"] == pytest.approx(validated[0]["val_loss"])
+    trainer().fit(task, train_dataloaders=loader, val_dataloaders=loader)

@@ -7,6 +7,7 @@ The saved model in tests/testdata/model_format_1 was written by
 loading."""
 
 import copy
+import glob
 import json
 import os
 import subprocess
@@ -25,9 +26,11 @@ import schnetpack as spk
 import schnetpack.transform as trn
 from schnetpack import properties
 from schnetpack.cli import _model_cutoff
+from schnetpack.cli.train import _task
 from schnetpack.data import ASEAtomsData
 from schnetpack.lightning import AtomisticTask, AtomsDataModule, ModelCheckpoint
 from schnetpack.model_format import FORMAT
+from schnetpack.utils import str2class
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_DIR = os.path.join(os.path.dirname(spk.__file__), "configs")
@@ -168,6 +171,68 @@ def test_the_model_of_an_experiment_config_round_trips(name, tmp_path):
     assert_same_model(model, loaded, float(config.globals.cutoff))
     # spk predict and spk md build their neighbor list at this cutoff
     assert _model_cutoff(loaded) == pytest.approx(float(config.globals.cutoff))
+
+
+LIBRARY_EXPERIMENTS = sorted(
+    glob.glob(os.path.join(CONFIG_DIR, "experiment", "*.yaml"))
+)
+BENCHMARK_EXPERIMENTS = sorted(
+    glob.glob(os.path.join(BENCHMARK_CONFIGS, "experiment", "*.yaml"))
+)
+# the ??? values these experiments leave to the user
+NEEDED = ["data.dataset.datapath=x.db", "data.num_train=1", "data.num_val=1"]
+OVERRIDES = {
+    "forcefield": NEEDED,
+    "forcefield_stress": NEEDED,
+    "response": NEEDED,
+    "distillation": [*NEEDED, f"task.teacher.model_path={FORMAT_1}"],
+}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        p
+        for p in LIBRARY_EXPERIMENTS + BENCHMARK_EXPERIMENTS
+        # built with a MACE archive in tests/mace and tests/interfaces
+        if not os.path.basename(p).startswith("mace_")
+    ],
+    ids=os.path.basename,
+)
+def test_every_experiment_config_builds(path):
+    """The task, the data module (without its dataset), the dataset's transforms
+    and the callbacks of every experiment config."""
+    name = os.path.basename(path)[: -len(".yaml")]
+    overrides = ["run.work_dir=.", "run.id=x", *OVERRIDES.get(name, [])]
+    if path in BENCHMARK_EXPERIMENTS:
+        overrides.append(f"hydra.searchpath=[file://{BENCHMARK_CONFIGS}]")
+    config = composed(name, overrides)
+
+    _task(config)
+    sampler = config.data.train_sampler_cls
+    hydra.utils.instantiate(
+        config.data,
+        dataset=None,
+        train_sampler_cls=str2class(sampler) if sampler else None,
+    )
+    if config.data.dataset.get("transforms"):
+        hydra.utils.instantiate(config.data.dataset.transforms)
+    for node in config.get("callbacks", {}).values():
+        hydra.utils.instantiate(node)
+
+
+@pytest.mark.parametrize(
+    "path",
+    sorted(glob.glob(os.path.join(CONFIG_DIR, "callbacks", "*.yaml"))),
+    ids=os.path.basename,
+)
+def test_every_callback_config_builds(path):
+    name = os.path.basename(path)[: -len(".yaml")]
+    with initialize_config_dir(CONFIG_DIR, version_base="1.2"):
+        config = compose("train", overrides=[f"callbacks=[{name}]"])
+
+    (node,) = config.callbacks.values()
+    assert isinstance(hydra.utils.instantiate(node), pl.Callback)
 
 
 def test_statistics_from_the_data_keep_their_shape_and_dtype(tmp_path, monkeypatch):
@@ -312,6 +377,28 @@ def test_a_registered_class_of_your_own_round_trips(tmp_path):
         spk.save_model(potential(output_modules=[Unregistered(8)]), str(tmp_path / "x"))
 
 
+@spk.register
+class KeywordEnergy(ScaledEnergy):
+    """A head of a user's own that hands its keywords to its parent."""
+
+    def __init__(self, n_in: int, **kwargs):
+        super().__init__(n_in, scale=2.0, **kwargs)
+
+
+def test_the_keywords_of_a_registered_class_are_kept_by_name(tmp_path):
+    model = trained(potential(output_modules=[KeywordEnergy(8, output_key="energy")]))
+
+    spk.save_model(model, str(tmp_path / "model"))
+
+    tree = spk.load_hyperparameters(str(tmp_path / "model"))["model"]
+    assert tree["output_modules"][0] == {
+        "_target_": f"{__name__}.KeywordEnergy",
+        "n_in": 8,
+        "output_key": "energy",
+    }
+    assert_same_model(model, spk.load_model(str(tmp_path / "model")))
+
+
 def test_a_model_changed_after_construction_is_not_saved(tmp_path):
     model = potential(output_modules=[spk.model.Atomwise(n_in=8, output_key="energy")])
     model.output_modules.append(spk.model.Forces())
@@ -453,6 +540,34 @@ def test_loading_refuses_a_newer_format(tmp_path):
         spk.load_model(path)
 
 
+def test_a_format_1_pseudo_force_model_is_refused(tmp_path):
+    # format 1 trained the pseudo force 2 (x0 - x_t), format 2 trains x0 - x_t
+    path = saved(tmp_path)
+    parametrization = {"_target_": "schnetpack.generative.PseudoForceParametrization"}
+    edit(
+        path,
+        lambda h: h.update(
+            format=1, generative={"positions": {"parametrization": parametrization}}
+        ),
+    )
+
+    with pytest.raises(ValueError, match="pseudo force 2"):
+        spk.load_model(path)
+    with pytest.raises(ValueError, match="pseudo force 2"):
+        spk.load_hyperparameters(path)
+
+
+def test_a_format_1_model_drops_arguments_nothing_read(tmp_path):
+    path = saved(tmp_path)
+    edit(
+        path,
+        lambda h: h.update(format=1) or h["model"].update(input_dtype_str="float64"),
+    )
+
+    assert "input_dtype_str" not in spk.load_hyperparameters(path)["model"]
+    spk.load_model(path)
+
+
 def test_a_model_scripts_and_deep_copies(tmp_path):
     model = trained(potential(postprocessors=[trn.AddOffsets("energy", add_mean=True)]))
 
@@ -468,31 +583,35 @@ def test_a_model_scripts_and_deep_copies(tmp_path):
     assert_same_model(model, spk.load_model(str(tmp_path / "model")))
 
 
-BLOCK_HYDRA = """
+BLOCK_HYDRA_AND_LIGHTNING = """
 import sys
 
 class Block:
     def find_spec(self, name, path=None, target=None):
-        if name.split(".")[0] == "hydra":
-            raise ImportError("hydra is blocked")
+        if name.split(".")[0] in ("hydra", "pytorch_lightning", "lightning"):
+            raise ImportError(f"{name} is blocked")
 
 sys.meta_path.insert(0, Block())
 import torch
 import schnetpack as spk
+# the fast route of a training loop of your own
+from schnetpack.data import ArrayStats, AtomsCache, AtomsLoader
+from schnetpack.model import CompiledPotential
+from schnetpack.train import EMA, GraphStep
 
 model = spk.load_model(sys.argv[1])
 torch.save(model(torch.load(sys.argv[2])), sys.argv[3])
-assert "hydra" not in sys.modules
+assert not {"hydra", "pytorch_lightning", "lightning"} & set(sys.modules)
 """
 
 
-def test_a_model_loads_without_hydra(tmp_path):
+def test_a_model_loads_without_hydra_and_lightning(tmp_path):
     model = trained(potential())
     spk.save_model(model, str(tmp_path / "model"))
     torch.save(batch(), tmp_path / "batch.pt")
 
     subprocess.run(
-        [sys.executable, "-c", BLOCK_HYDRA, str(tmp_path / "model")]
+        [sys.executable, "-c", BLOCK_HYDRA_AND_LIGHTNING, str(tmp_path / "model")]
         + [str(tmp_path / "batch.pt"), str(tmp_path / "outputs.pt")],
         check=True,
     )
@@ -532,7 +651,8 @@ def test_a_saved_format_1_model_loads_with_the_same_outputs():
 
     outputs = spk.load_model(FORMAT_1)(batch())
 
-    assert spk.load_hyperparameters(FORMAT_1)["format"] == 1
+    # read in the current format
+    assert spk.load_hyperparameters(FORMAT_1)["format"] == FORMAT
     assert sorted(outputs) == sorted(expected)
     # the model computes in float32 and casts its outputs to float64: the stored
     # values are met to float32 accuracy on another platform or Python version

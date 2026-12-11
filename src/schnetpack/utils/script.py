@@ -1,17 +1,13 @@
 import functools
 import os
-import random
 from collections.abc import Sequence
 
-import numpy as np
 import rich
-import torch
-import yaml
 from omegaconf import DictConfig, OmegaConf
 from rich.syntax import Syntax
 from rich.tree import Tree
 
-__all__ = ["print_config", "seed_everything"]
+__all__ = ["print_config"]
 
 
 def _global_rank() -> int:
@@ -33,18 +29,6 @@ def rank_zero_only(fn):
         return None
 
     return wrapped
-
-
-def seed_everything(seed: int) -> None:
-    """Seed the random number generators of python, numpy and torch."""
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-
-
-def todict(config: DictConfig | dict):
-    config_dict = yaml.safe_load(OmegaConf.to_yaml(config, resolve=True))
-    return config_dict
 
 
 @rank_zero_only

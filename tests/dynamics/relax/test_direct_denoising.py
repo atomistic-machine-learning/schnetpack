@@ -3,6 +3,7 @@ import torch
 
 from schnetpack import properties
 from schnetpack.dynamics import (
+    LBFGS,
     DatasetStructures,
     DirectDenoising,
     FieldCalculator,
@@ -34,7 +35,7 @@ def test_direct_denoising_ends_on_the_x0_estimate():
     process = GaussianInterpolant(VE(0.01, 3.0))
 
     def model(x, t):
-        return 2.0 * (mu0 - x)  # pseudo force straight to mu0
+        return mu0 - x  # pseudo force straight to mu0
 
     sampler = gpff(batch_model(model), process)
 
@@ -104,12 +105,12 @@ def test_direct_denoising_runs_on_a_pseudo_force_only():
 
 
 def test_direct_denoising_stops_on_fmax():
-    # F = 2 (0 - x): the first jump lands on 0, the second check stops the run
+    # F = 0 - x: the first jump lands on 0, the second check stops the run
     calls = []
 
     def model(batch):
         calls.append(None)
-        return {"prediction": -2.0 * batch[properties.R]}
+        return {"prediction": -batch[properties.R]}
 
     batch = {
         properties.R: torch.randn(3, 3),
@@ -138,6 +139,7 @@ class TimeFreeToyNet(torch.nn.Module):
         return self.layers(x)
 
 
+@pytest.mark.slow  # trains for 3000 steps
 def test_direct_denoising_trained_gpff_assembly():
     # The full GPFF recipe end to end: scaled VE + pseudo-force head with the
     # clipped 1/b^2 weight, a time-free net, and the direct-denoising loop.
@@ -151,6 +153,9 @@ def test_direct_denoising_trained_gpff_assembly():
         mu,
         sd,
         weight=lambda t: (1.0 / process.schedule.b(t) ** 2).clamp(max=1.0),
+        # with 1000 steps the sampled mean ranged 0.79-1.22 over seeds 0-7;
+        # with 3000, 0.85-1.14
+        steps=3000,
     )
 
     sampler = gpff(batch_model(model), process)
@@ -158,3 +163,17 @@ def test_direct_denoising_trained_gpff_assembly():
 
     assert torch.isfinite(samples).all()
     assert samples.mean().item() == pytest.approx(mu, abs=0.2)
+
+
+def test_a_batch_without_a_layout_is_refused_where_one_is_needed():
+    # fmax and L-BFGS treat each structure on its own: a clear error instead of
+    # a TypeError from deep inside
+    def model(batch):
+        return {"prediction": -batch[properties.R]}
+
+    batch = {properties.R: torch.randn(3, 3), properties.n_atoms: torch.tensor([3])}
+    DirectDenoising(model).run(dict(batch), 2)  # without fmax it runs
+    with pytest.raises(ValueError, match="layout"):
+        DirectDenoising(model, fmax=1e-3).run(dict(batch), 2)
+    with pytest.raises(ValueError, match="layout"):
+        LBFGS(ForceCalculator(model, kind="pseudo")).run(dict(batch), 2)

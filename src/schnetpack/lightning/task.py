@@ -180,7 +180,6 @@ class AtomisticTask(pl.LightningModule):
             if self.distillation is not None
             else bool(self.model.required_derivatives)
         )
-        self.lr = self.optimizer_kwargs["lr"]
         self.warmup_steps = warmup_steps
         self.grad_clip = grad_clip
         self.skip_loss_above = skip_loss_above
@@ -212,6 +211,12 @@ class AtomisticTask(pl.LightningModule):
         self.model_blocks: dict | None = None
 
     def setup(self, stage=None):
+        if self.grad_enabled:
+            # derivative outputs (e.g. forces) need autograd, which the
+            # torch.inference_mode Lightning evaluates under by default forbids;
+            # torch.no_grad lets the steps turn gradients back on
+            self.trainer.validate_loop.inference_mode = False
+            self.trainer.test_loop.inference_mode = False
         if stage == "fit":
             if self.distillation is None:
                 self.model.initialize_transforms(self.trainer.datamodule)
@@ -370,6 +375,7 @@ class AtomisticTask(pl.LightningModule):
             on_epoch=True,
             prog_bar=True,
             batch_size=self._batch_size(batch),
+            sync_dist=True,
         )
         return {"val_loss": loss, "pred": pred}
 
@@ -383,6 +389,7 @@ class AtomisticTask(pl.LightningModule):
             on_epoch=True,
             prog_bar=True,
             batch_size=self._batch_size(batch),
+            sync_dist=True,
         )
         return {"test_loss": loss}
 
@@ -403,11 +410,12 @@ class AtomisticTask(pl.LightningModule):
             scheduler_config["monitor"] = self.schedule_monitor
         return {"optimizer": optimizer, "lr_scheduler": scheduler_config}
 
-    def _warmup(self, param_groups):
+    def _warmup(self, optimizer):
+        # from the optimizer's own lr: the one given, or its class's default
         if self.global_step < self.warmup_steps:
             lr_scale = min(1.0, float(self.global_step + 1) / self.warmup_steps)
-            for pg in param_groups:
-                pg["lr"] = lr_scale * self.lr
+            for pg in optimizer.param_groups:
+                pg["lr"] = lr_scale * optimizer.defaults["lr"]
 
     def optimizer_step(
         self,
@@ -416,7 +424,7 @@ class AtomisticTask(pl.LightningModule):
         optimizer=None,
         optimizer_closure=None,
     ):
-        self._warmup(optimizer.param_groups)
+        self._warmup(optimizer)
 
         # update params
         optimizer.step(closure=optimizer_closure)
@@ -444,7 +452,7 @@ class AtomisticTask(pl.LightningModule):
                 grad_clip=self.grad_clip,
                 skip_loss_above=self.skip_loss_above,
             )
-        self._warmup(opt.param_groups)
+        self._warmup(opt)
         step = self._graph_step
         loss = step(batch)
         self.keep_step, self.skipped_steps = step.keep, step.skipped
@@ -463,6 +471,11 @@ class AtomisticTask(pl.LightningModule):
         # longer be the parameters' .grad, and the optimizer would skip them.
         if not self.cuda_graph:
             super().on_validation_model_zero_grad()
+
+    def on_fit_start(self):
+        # a graph of an earlier fit replays on the memory the parameters and the
+        # optimizer state had then: each fit records its own
+        self._graph_step, self._loss_sum, self._loss_steps = None, None, 0
 
     def on_train_start(self):
         if self.cuda_graph:

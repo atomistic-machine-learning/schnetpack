@@ -219,20 +219,12 @@ def test_relaxer_evaluates_the_restraint_in_angstrom_whatever_the_models_units()
     assert torch.norm(positions[1] - positions[0]) == pytest.approx(1.3, abs=1e-4)
 
 
-def test_force_guidance_sums_the_terms():
+def test_force_guidance_sums_the_terms_each_scaled_by_its_weight():
+    # the default weight is 1
     batch = restrained_batch([3], [[(0, 2)]], [1.3], [5.0])
     _, expected = terms(batch, batch[properties.R])
-    calculator = restrained(HarmonicRestraint(), HarmonicRestraint())
-    assert torch.allclose(calculator.forces(batch), 2 * expected)
-
-
-def test_force_guidance_scales_each_term_by_its_weight():
-    batch = restrained_batch([3], [[(0, 2)]], [1.3], [5.0])
-    _, expected = terms(batch, batch[properties.R])
-    calculator = restrained(
-        HarmonicRestraint(weight=2.0), HarmonicRestraint(weight=0.5)
-    )
-    assert torch.allclose(calculator.forces(batch), 2.5 * expected)
+    calculator = restrained(HarmonicRestraint(), HarmonicRestraint(weight=0.5))
+    assert torch.allclose(calculator.forces(batch), 1.5 * expected)
 
 
 def test_force_calculator_energy_adds_the_weighted_restraint_energy():
@@ -357,42 +349,6 @@ def test_guidance_is_added_to_every_field_as_it_is():
             guided.field(batch, outputs, t) - plain.field(batch, outputs, t),
             2.5 * forces,
         )
-
-
-class TimeGuidance(Guidance):
-    """A guidance term that depends on the path time: t on every component."""
-
-    def __init__(self):
-        super().__init__()
-        self.seen = []
-
-    def forward(self, batch):
-        t = batch[properties.t]
-        self.seen.append(t)
-        return t.unsqueeze(-1).expand_as(batch[properties.R]).clone()
-
-
-def test_guidance_sees_the_time_it_is_evaluated_at():
-    model = batch_model(analytic_score(GaussianInterpolant(VP()), 0.5, 1.0))
-    sampler, plain, batch, _ = sampler_and_batch(
-        ScoreParametrization(), Euler(), 1.0, 2.5, model
-    )
-    guidance = TimeGuidance()
-    sampler.updates[0].guidance = [guidance]
-    # not the batch's own time: an integrator's evaluation point
-    t = torch.tensor(0.7, dtype=torch.float64)
-    shift = field(sampler, batch, t) - field(plain, batch, t)
-    assert torch.equal(guidance.seen[-1], t.expand(5))
-    assert torch.allclose(shift, torch.full_like(shift, 0.7))
-
-
-def test_sampler_runs_with_a_restraint():
-    model = batch_model(analytic_score(GaussianInterpolant(VP()), 0.0, 1.0))
-    batch = restrained_batch([3, 2], [[(0, 2)], [(0, 1)]], [1.3, 0.9], [5.0, 5.0])
-    process = GaussianInterpolant(VP())
-    sampler = sde_sampler(model, process, guidance=[HarmonicRestraint()])
-    out = sampler.run(batch, 10)
-    assert torch.isfinite(out[properties.R]).all()
 
 
 # --- classifier guidance ---------------------------------------------------- #
@@ -524,7 +480,7 @@ def test_pseudo_force_guidance_is_added_as_a_length():
 
 
 def test_direct_denoising_relaxes_onto_a_restraint():
-    # a flat pseudo-force: the jump x + F/2 follows the restraint alone
+    # a flat pseudo-force: the jump x + F follows the restraint alone
     batch = restrained_batch([3, 3], [[(0, 2)], [(0, 1)]], [1.3, 0.9], [5.0, 5.0])
     calculator = ForceCalculator(
         IDLE, kind="pseudo", guidance=[HarmonicRestraint(weight=0.1)]

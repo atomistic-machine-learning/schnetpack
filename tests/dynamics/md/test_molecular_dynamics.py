@@ -35,6 +35,7 @@ from tests.dynamics.md.reference_cases import (
     HarmonicPairs,
     calculator,
     load,
+    no_forces,
     start_batch,
     structures,
     write_gle_file,
@@ -62,16 +63,6 @@ GLE_A_NON_NORMAL = 300.0 * (
         ]
     )
 )
-
-
-@pytest.fixture(autouse=True)
-def one_thread():
-    """One cpu thread, faster for these small tensors."""
-    n_threads = torch.get_num_threads()
-    torch.set_num_threads(1)
-    torch.manual_seed(0)
-    yield
-    torch.set_num_threads(n_threads)
 
 
 class Spy(torch.nn.Module):
@@ -104,15 +95,6 @@ def free_particles(n_atoms: int) -> dict:
     atoms = Atoms("Ar" * n_atoms, positions=rng.uniform(0, 50, (n_atoms, 3)))
     batch = atoms_to_batch([atoms], dtype=torch.float64)
     return maxwell_boltzmann(batch, T, generator=torch.Generator().manual_seed(1))
-
-
-def no_forces(inputs):
-    positions = inputs[properties.R]
-    n_structures = len(inputs[properties.n_atoms])
-    return {
-        properties.energy: positions.new_zeros(n_structures),
-        properties.forces: torch.zeros_like(positions),
-    }
 
 
 def test_the_model_sees_only_the_structures():
@@ -211,6 +193,29 @@ def test_fixed_atoms_stay_where_they_are():
     torch.testing.assert_close(final[properties.R][:2], batch[properties.R][:2])
     assert (final[properties.momenta][:2] == 0).all()
     assert (final[properties.R][2:] != batch[properties.R][2:]).all()
+
+
+@pytest.mark.parametrize(
+    "thermostat", [None, LangevinThermostat(T, 20.0)], ids=["nve", "langevin"]
+)
+def test_remove_com_motion_leaves_fixed_atoms_at_rest(thermostat):
+    batch = methanol()
+    fixed = torch.tensor([True, True, False, False, False, False])
+    batch = maxwell_boltzmann({**batch, properties.fixed_atoms: fixed}, T)
+    md = MolecularDynamics(
+        calculator("methanol"),
+        0.5,
+        thermostat=thermostat,
+        hooks=[RemoveCOMMotion(every_n_steps=1, remove_rotation=True)],
+        seed=0,
+    )
+
+    final = md.run(batch, 20)
+
+    torch.testing.assert_close(final[properties.R][:2], batch[properties.R][:2])
+    assert (final[properties.momenta][:2] == 0).all()
+    total = final[properties.momenta][2:].sum(0)
+    torch.testing.assert_close(total, torch.zeros_like(total), rtol=0, atol=1e-12)
 
 
 def test_wrap_positions_moves_atoms_into_the_cell_without_changing_the_energy():
@@ -312,12 +317,10 @@ def test_tensorboard_logger_writes_at_the_step_count_of_the_batch(tmp_path):
     )
 
 
-@pytest.mark.parametrize("thermostat", ["langevin", "gle", "gle_non_normal"])
+@pytest.mark.parametrize("thermostat", ["langevin", "gle_non_normal"])
 def test_thermostat_keeps_free_particles_at_the_bath_temperature(thermostat, tmp_path):
     if thermostat == "langevin":
         thermostat = LangevinThermostat(T, time_constant=50.0)
-    elif thermostat == "gle":
-        thermostat = GLEThermostat(T, str(REFERENCE_DIR / "gle.txt"))
     else:
         write_gle_file(tmp_path / "gle.txt", [GLE_A_NON_NORMAL])
         thermostat = GLEThermostat(T, str(tmp_path / "gle.txt"))

@@ -20,7 +20,6 @@ dataset's transforms.
     :template: classtemplate
 
     Transform
-    TransformException
 
 Atomistic
 ---------

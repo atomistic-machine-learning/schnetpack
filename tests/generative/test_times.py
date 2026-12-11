@@ -13,9 +13,9 @@ from schnetpack.generative import (
     GaussianInterpolant,
     IndependentTimes,
     Interpolant,
+    InverseSigmoidSNR,
     LogNormalTimes,
     NormalTimes,
-    PathTimes,
     PseudoForceParametrization,
     UniformTimes,
     Variable,
@@ -29,16 +29,26 @@ def ve():
     return GaussianInterpolant(VE(sigma_min=0.05, sigma_max=30.0))
 
 
+@pytest.mark.parametrize(
+    "sampler, args",
+    [
+        (UniformTimes, {}),
+        (NormalTimes, {"mean": 0.5, "std": 0.2}),
+        (LogNormalTimes, {"mean": -1.0, "std": 1.0}),
+        (AdaptiveTimes, {}),
+    ],
+)
+def test_time_samplers_take_the_noising_by_keyword(sampler, args):
+    noising = GaussianInterpolant(VELinear(sigma_max=30.0))
+    times = sampler(noising=noising, **args)
+
+    assert (times.t_min, times.t_max) == (
+        noising.schedule.t_min,
+        noising.schedule.t_max,
+    )
+
+
 # --- UniformTimes -------------------------------------------------------- #
-
-
-def test_uniform_times_matches_the_process_default(ve):
-    sampler = UniformTimes(ve)
-    torch.manual_seed(0)
-    ours = sampler(10_000)
-    torch.manual_seed(0)
-    theirs = ve.sample_t(10_000)
-    assert torch.allclose(ours, theirs)
 
 
 def test_uniform_times_can_widen_the_range(ve):
@@ -87,7 +97,8 @@ def test_lognormal_times_is_the_truncated_log_normal():
 
 def test_lognormal_times_on_velinear_is_the_edm_sigma_density():
     """sigma proportional to t: log sigma ~ N(-0.7, 1.2^2) up to sigma_max, GPFF's
-    training law, from mean = -0.7 - log(sigma_max / t_max)."""
+    training law, from mean = -0.7 - log(sigma_max / t_max). It puts 72% of the
+    draws below sigma = 1, where uniform times put 1/30."""
     process = GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0))
     torch.manual_seed(0)
     t = LogNormalTimes(process, mean=-0.7 - math.log(30.0), std=1.2)(400_000)
@@ -96,17 +107,6 @@ def test_lognormal_times_on_velinear_is_the_edm_sigma_density():
     assert float(log_sigma.max()) <= math.log(30.0) + 1e-6
     assert float(log_sigma.mean()) == pytest.approx(mean, abs=0.005)
     assert float(log_sigma.std()) == pytest.approx(std, abs=0.005)
-
-
-def test_lognormal_times_concentrate_where_uniform_does_not():
-    """The reason to use them: most draws in the band that decides geometry."""
-    process = GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0))
-    torch.manual_seed(0)
-    sigma = process.schedule.sigma
-    gpff = sigma(LogNormalTimes(process, -0.7 - math.log(30.0), 1.2)(50_000))
-    uniform = sigma(UniformTimes(process)(50_000))
-    assert (gpff < 1.0).float().mean() > 0.7
-    assert (uniform < 1.0).float().mean() < 0.05
 
 
 def test_truncation_does_not_pile_mass_on_the_bounds(ve):
@@ -251,6 +251,17 @@ def test_adaptive_times_need_a_finite_axis():
         AdaptiveTimes(GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0)))
     with pytest.raises(ValueError, match="give t_min and t_max"):
         AdaptiveTimes(GaussianInterpolant(VPCosine()))
+    exploding = GaussianInterpolant(InverseSigmoidSNR(variance="exploding"))
+    with pytest.raises(ValueError, match="give t_min and t_max"):
+        AdaptiveTimes(exploding, t_max=1.0)  # b(1) = inf
+
+
+def test_adaptive_times_take_a_schedule_of_many_decades():
+    # b(t_min) = 2.5e-10: small, but neither 0 nor infinite
+    schedule = InverseSigmoidSNR(eta=1.6, variance="exploding")
+    sampler = AdaptiveTimes(GaussianInterpolant(schedule))
+    assert sampler.u_min == pytest.approx(-22.1, abs=0.05)
+    assert sampler.u_max == pytest.approx(0.0, abs=0.05)
 
 
 def test_an_adaptive_draw_is_a_few_operations_whatever_its_size(ve):
@@ -296,14 +307,3 @@ def test_independent_times_draw_one_column_per_sampler(ve):
     assert float(t[:, 0].max()) <= 0.1 < float(t[:, 1].max())
     # independent draws: no correlation between the columns
     assert abs(float(torch.corrcoef(t.T)[0, 1])) < 0.05
-
-
-def test_path_times_keep_the_ratio_of_the_noise_levels():
-    process = GaussianInterpolant(VELinear(sigma_max=30.0))
-    sampler = PathTimes(UniformTimes(process), factors=[1.0, 3.0])
-    torch.manual_seed(0)
-    t = sampler(10_000)
-    assert t.shape == (10_000, 2)
-    below = t[:, 0] < 1.0 / 3.0
-    assert torch.allclose(t[below, 1], 3.0 * t[below, 0])
-    assert bool((t[~below, 1] == 1.0).all())

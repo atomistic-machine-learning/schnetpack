@@ -271,9 +271,9 @@ class FieldSchNet(nn.Module):
         n_atom_basis: int,
         n_interactions: int,
         radial_basis: nn.Module,
+        cutoff_fn: Callable,
         external_fields: list[str] | None = None,
         response_properties: list[str] | None = None,
-        cutoff_fn: Callable | None = None,
         activation: Callable | None = shifted_softplus,
         n_filters: int | None = None,
         shared_interactions: bool = False,
@@ -286,11 +286,11 @@ class FieldSchNet(nn.Module):
                 This determines the size of each embedding vector; i.e. embeddings_dim.
             n_interactions: number of interaction blocks.
             radial_basis: layer for expanding interatomic distances in a basis set
+            cutoff_fn: cutoff function
             external_fields (list(str)): List of required external fields. Either this or the requested response
                                          properties needs to be specified.
             response_properties (list(str)): List of requested response properties. If this is not None, it is used to
                                              determine the required external fields.
-            cutoff_fn: cutoff function
             activation (callable): activation function for nonlinearities.
             n_filters: number of filters used in continuous-filter convolution
             shared_interactions: if True, share the weights across
@@ -303,7 +303,6 @@ class FieldSchNet(nn.Module):
             external_fields = []
         super().__init__()
         self.n_atom_basis = n_atom_basis
-        self.size = (self.n_atom_basis,)
         self.n_filters = n_filters or self.n_atom_basis
         self.radial_basis = radial_basis
         self.cutoff_fn = cutoff_fn
@@ -381,9 +380,7 @@ class FieldSchNet(nn.Module):
             inputs (dict of torch.Tensor): SchNetPack dictionary of input tensors.
 
         Returns:
-            torch.Tensor: atom-wise representation.
-            list of torch.Tensor: intermediate atom-wise representations, if
-            return_intermediate=True was used.
+            inputs, with the scalar representation added.
         """
         atomic_numbers = inputs[structure.Z]
         r_ij = inputs[structure.Rij]
@@ -410,7 +407,7 @@ class FieldSchNet(nn.Module):
         q = self.embedding(atomic_numbers)[:, None]
         qs = q.shape
         mu = {
-            field: torch.zeros((qs[0], 3, qs[2]), device=q.device)
+            field: torch.zeros((qs[0], 3, qs[2]), device=q.device, dtype=q.dtype)
             for field in self.external_fields
         }
 

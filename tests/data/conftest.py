@@ -2,8 +2,10 @@ import os
 
 import numpy as np
 import pytest
+import torch
 from ase import Atoms
 
+import schnetpack as spk
 from schnetpack.data import ASEAtomsData
 
 ENERGY = "energy"
@@ -50,3 +52,19 @@ def stats_dbpath_with_atomrefs(tmp_path):
         os.path.join(tmp_path, "stats_test_atomrefs.db"),
         atomrefs={ENERGY: atomrefs},
     )
+
+
+@pytest.fixture
+def two_atoms():
+    props = {
+        spk.properties.Z: torch.tensor([6, 2]),
+        spk.properties.R: torch.tensor(
+            [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]], dtype=torch.float64
+        ),
+        spk.properties.cell: torch.tensor(
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=torch.float64
+        ),
+        spk.properties.pbc: torch.tensor([False, False, False]),
+        spk.properties.n_atoms: torch.tensor([2]),
+    }
+    return props

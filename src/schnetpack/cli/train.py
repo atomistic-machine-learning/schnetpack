@@ -44,27 +44,25 @@ def main(config: DictConfig):
     print(header)
     log.info("Running on host: " + str(socket.gethostname()))
 
-    if OmegaConf.is_missing(config, "run.data_dir"):
-        log.error(
-            "Config incomplete! You need to specify the data directory `data_dir`."
+    if "model" not in config:
+        raise ValueError(
+            "no model: give an experiment, e.g. spk train experiment=qm9_atomwise"
         )
-        return
 
-    if not ("model" in config and "data" in config):
-        log.error(
-            """
-        Config incomplete! You have to specify at least `data` and `model`!
-        For an example, try one of our pre-defined experiments:
-        > spk train experiment=qm9_atomwise
-        """
-        )
-        return
-
-    # spk train changes into the run folder; a relative database path is meant
-    # from the folder the command was started in
-    datapath = OmegaConf.select(config, "data.dataset.datapath", default=None)
-    if isinstance(datapath, str) and not os.path.isabs(datapath):
-        config.data.dataset.datapath = os.path.join(config.run.work_dir, datapath)
+    # spk train changes into the run folder; a relative path is meant from the
+    # folder the command was started in. config.yaml records the data folder
+    # absolute, so spk test and spk sample find it from any folder.
+    config.run.path = os.path.join(config.run.work_dir, config.run.path)
+    config.run.data_dir = os.path.join(config.run.work_dir, config.run.data_dir)
+    for key in (
+        "data.dataset.datapath",
+        "data.split_file",
+        "run.ckpt_path",
+        "task.teacher.model_path",
+    ):
+        path = OmegaConf.select(config, key, default=None)
+        if isinstance(path, str) and not os.path.isabs(path):
+            OmegaConf.update(config, key, os.path.join(config.run.work_dir, path))
 
     resume = os.path.exists("config.yaml")
     if resume:
@@ -177,16 +175,28 @@ def main(config: DictConfig):
                 "Skipping testing and model export."
             )
 
-    # test the best checkpoint in a task built again from the config
-    best_path = trainer.checkpoint_callback.best_model_path
+    # test the best checkpoint in a task built again from the config; a run
+    # shorter than every_n_epochs has none, only the last
+    checkpoint = trainer.checkpoint_callback
+    best_path = checkpoint.best_model_path or checkpoint.last_model_path
+    if not best_path:
+        raise RuntimeError(
+            "no checkpoint was written: the run was shorter than "
+            "model_checkpoint.every_n_epochs and save_last is off"
+        )
+    if not checkpoint.best_model_path:
+        log.warning(
+            "no best checkpoint (the run was shorter than "
+            "model_checkpoint.every_n_epochs): testing and storing the last one"
+        )
     log.info(f"Best checkpoint path:\n{best_path}")
     log.info("Starting testing.")
     best_task = test_checkpoint(trainer, datamodule, _task(config), best_path)
 
-    # Store best model
-    log.info("Store best model")
+    # Store best model (save_model writes on global rank zero only)
     best_task.save_model(config.globals.model_path, do_postprocessing=True)
-    log.info(f"Best model stored at {os.path.abspath(config.globals.model_path)}")
+    if trainer.is_global_zero:
+        log.info(f"Best model stored at {os.path.abspath(config.globals.model_path)}")
 
 
 def _task(config: DictConfig) -> AtomisticTask:
@@ -251,7 +261,13 @@ def test_checkpoint(
         "n_test": len(datamodule.test_idx),
         "metrics": {k: {"value": v, "unit": units.get(k)} for k, v in metrics.items()},
     }
-    with open(path, "w") as f:
-        json.dump(result, f, indent=2)
-    log.info(f"Test metrics stored at {os.path.abspath(path)}")
+    # every rank tests its shard; one writes the metrics
+    if trainer.is_global_zero:
+        with open(path, "w") as f:
+            json.dump(result, f, indent=2)
+        log.info(f"Test metrics stored at {os.path.abspath(path)}")
     return task
+
+
+if __name__ == "__main__":  # the other DDP ranks, see schnetpack.cli.main
+    main()

@@ -70,17 +70,13 @@ def generate_clebsch_gordan(lmax: int) -> torch.Tensor:
 
 
 @lru_cache(maxsize=10)
-def generate_clebsch_gordan_rsh(
-    lmax: int, parity_invariance: bool = True
-) -> torch.Tensor:
+def generate_clebsch_gordan_rsh(lmax: int) -> torch.Tensor:
     """
-    Generate Clebsch-Gordan coefficients for real spherical harmonics
+    Generate Clebsch-Gordan coefficients for real spherical harmonics, nonzero
+    only where the parities match, :math:`(-1)^{l_1} (-1)^{l_2} = (-1)^{l_3}`.
 
     Args:
         lmax: maximum angular momentum
-        parity_invariance: whether to enforce parity invariance, i.e. only allow
-            non-zero coefficients if :math:`-1^l_1 -1^l_2 = -1^l_3`
-
     """
     lidx, _ = sh_indices(lmax)
     cg = generate_clebsch_gordan(lmax).to(dtype=torch.complex64)
@@ -93,13 +89,9 @@ def generate_clebsch_gordan_rsh(
         complex_to_real.conj(),
     )
 
-    if parity_invariance:
-        parity = (-1.0) ** lidx
-        pmask = parity[:, None, None] * parity[None, :, None] == parity[None, None, :]
-        cg_rsh *= pmask
-    else:
-        lsum = lidx[:, None, None] + lidx[None, :, None] - lidx[None, None, :]
-        cg_rsh *= 1.0j**lsum
+    parity = (-1.0) ** lidx
+    pmask = parity[:, None, None] * parity[None, :, None] == parity[None, None, :]
+    cg_rsh *= pmask
 
     # cast to real
     cg_rsh = cg_rsh.real.to(torch.float64)
@@ -153,9 +145,3 @@ def clebsch_gordan_by_l(lmax: int) -> torch.Tensor:
     by_l = torch.zeros(n_s, lmax + 1, n_s, n_s)
     by_l[torch.arange(n_s), lidx] = cg.transpose(1, 2)
     return by_l.reshape(n_s, -1)
-
-
-def round_cmp(x: torch.Tensor, decimals: int = 1):
-    return torch.round(x.real, decimals=decimals) + 1j * torch.round(
-        x.imag, decimals=decimals
-    )

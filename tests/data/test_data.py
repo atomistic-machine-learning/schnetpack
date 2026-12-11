@@ -1,13 +1,40 @@
 import os
+import pickle
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
 import torch
+from ase import Atoms
 from ase.db import connect
 
 import schnetpack.properties as structure
 from schnetpack.data import ASEAtomsData, calculate_stats
+
+UNITS = dict(property1="ev", derivative1="ev/Ang", contributions1="ev", property2="D")
+
+
+@pytest.fixture(scope="module")
+def example_data():
+    """20 random (ase.Atoms, properties) pairs of 2 to 9 atoms."""
+    rng = np.random.default_rng(0)
+    data = []
+    for _ in range(20):
+        n = rng.integers(2, 10)
+        atoms = Atoms(
+            numbers=rng.integers(1, 100, n),
+            positions=rng.normal(size=(n, 3)),
+            cell=rng.normal(size=(3, 3)),
+            pbc=rng.integers(0, 2, 3) > 0,
+        )
+        props = dict(
+            property1=rng.random(1),
+            derivative1=rng.random((n, 3)),
+            contributions1=rng.random((n, 1)),
+            property2=rng.random(1),
+        )
+        data.append((atoms, props))
+    return data
 
 
 @pytest.fixture
@@ -16,10 +43,10 @@ def asedbpath(tmpdir):
 
 
 @pytest.fixture(scope="function")
-def asedb(asedbpath, example_data, property_units):
+def asedb(asedbpath, example_data):
     with connect(asedbpath, use_lock_file=False) as conn:
         conn.metadata = {
-            "_property_unit_dict": property_units,
+            "_property_unit_dict": UNITS,
             "_distance_unit": "Ang",
             "atomrefs": {},
         }
@@ -94,27 +121,18 @@ def test_asedb_reads_from_threads(asedb):
     assert all(torch.equal(a, b) for a, b in zip(expected, got))
 
 
-@pytest.mark.parametrize("context", ["fork", "spawn"])
-def test_asedb_reads_in_dataloader_workers(asedb, context):
-    """A forked worker opens its own connection; a spawned one gets none pickled."""
-    expected = [asedb[i][structure.R] for i in range(len(asedb))]
-    loader = torch.utils.data.DataLoader(
-        asedb, batch_size=None, num_workers=2, multiprocessing_context=context
-    )
-    got = [item[structure.R] for item in loader]
-    assert all(torch.equal(a, b) for a, b in zip(expected, got))
-
-
-@pytest.mark.parametrize("context", ["fork", "spawn"])
-def test_atoms_loader_batches_from_workers_equal_the_main_process(asedb, context):
-    """Batches from workers (sent as numpy arrays) are the same tensors, with the
-    same dtypes, as batches collated in the main process."""
+def test_atoms_loader_batches_from_workers_equal_the_main_process(asedb):
+    """Forked workers open their own connection, and their batches (sent as numpy
+    arrays) are the tensors, with the dtypes, collated in the main process. A
+    spawned worker gets the dataset and the collate function pickled, the
+    dataset without its open connections."""
     from schnetpack.data import AtomsLoader
 
     expected = list(AtomsLoader(asedb, batch_size=2))
-    got = list(
-        AtomsLoader(asedb, batch_size=2, num_workers=2, multiprocessing_context=context)
+    loader = AtomsLoader(
+        asedb, batch_size=2, num_workers=2, multiprocessing_context="fork"
     )
+    got = list(loader)
     assert len(got) == len(expected)
     for a, b in zip(expected, got):
         assert a.keys() == b.keys()
@@ -122,6 +140,8 @@ def test_atoms_loader_batches_from_workers_equal_the_main_process(asedb, context
             assert isinstance(b[key], torch.Tensor)
             assert b[key].dtype == a[key].dtype
             assert torch.equal(a[key], b[key])
+    restored, _ = pickle.loads(pickle.dumps((asedb, loader.collate_fn)))
+    assert torch.equal(restored[1][structure.R], asedb[1][structure.R])
 
 
 def test_asedb_reads_rows_added_after_a_read(asedb, example_data):
@@ -213,3 +233,27 @@ def test_asedb_add(asedb, example_data):
         if k != "_idx":
             assert isinstance(v, torch.Tensor), k
             assert (p2[k] == v).all(), v
+
+
+def test_download_leaves_the_ase_lock_name_free(tmp_path):
+    """The download lock was <datapath>.lock, ASE's own lock file: every later
+    ASE write to the db (db.write, ase db --set) waited on it forever."""
+    from ase import Atoms
+
+    from schnetpack.data import DownloadableASEAtomsData
+
+    class Toy(DownloadableASEAtomsData):
+        def __init__(self, datapath):
+            self.distance_unit = "Ang"
+            self.property_units = {}
+            super().__init__(datapath)
+
+        def download(self):
+            self.add_systems([{}], [Atoms("H")])
+
+    path = str(tmp_path / "toy.db")
+    Toy(path)
+    assert not os.path.exists(path + ".lock")
+    assert os.path.exists(tmp_path / ".toy.db.lock")
+    connect(path).write(Atoms("H"))
+    assert connect(path).count() == 2

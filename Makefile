@@ -1,7 +1,7 @@
 # Thin wrappers so a local run matches CI by construction.
 # CI runs `pre-commit` and `pytest` with the same configuration.
 
-.PHONY: install lint format test test-slow test-all build clean
+.PHONY: install lint test test-slow test-all build clean
 
 install:
 	pip install -e .[test,dev]
@@ -9,10 +9,6 @@ install:
 
 lint:
 	pre-commit run --all-files
-
-format:
-	ruff format .
-	ruff check --fix .
 
 # Default selection, same as the CI `test` job: benchmark_sweep, slow and
 # download tests are deselected (see [tool.pytest.ini_options] in pyproject.toml).

@@ -25,10 +25,9 @@ class QM9(DownloadableASEAtomsData):
     QM9 benchmark database for organic molecules.
     """
 
-    base_urls = [
-        "https://ndownloader.figshare.com/files/",
-        "https://springernature.figshare.com/ndownloader/files/",
-    ]
+    # springernature.figshare.com/ndownloader answers scripts with a bot-check
+    # page (202, text/html, empty), so only this base is used
+    base_urls = ["https://ndownloader.figshare.com/files/"]
     file_ids = {
         "data": "3195389",
         "atomrefs": "3195395",
@@ -71,9 +70,9 @@ class QM9(DownloadableASEAtomsData):
             remove_uncharacterized: do not include uncharacterized molecules.
             load_properties: subset of properties to load
             transforms: transform applied to each system separately before batching
-            train_transforms: overrides transform_fn for training
-            val_transforms: overrides transform_fn for validation
-            test_transforms: overrides transform_fn for testing
+            train_transforms: overrides transforms for training
+            val_transforms: overrides transforms for validation
+            test_transforms: overrides transforms for testing
             subset_idx: indices of the subset to load
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...)
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...)
@@ -158,14 +157,25 @@ class QM9(DownloadableASEAtomsData):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
     def _download_file(self, file_id: str, destination: str) -> None:
+        last_error = None
         for base_url in self.base_urls:
+            url = f"{base_url}{file_id}"
             try:
-                request.urlretrieve(f"{base_url}{file_id}", destination)
+                with request.urlopen(url, timeout=600) as resp:
+                    ctype = resp.headers.get("Content-Type") or ""
+                    if resp.status != 200 or "text/html" in ctype:
+                        raise AtomsDataError(f"{url} answered {resp.status} {ctype}")
+                    with open(destination, "wb") as f:
+                        shutil.copyfileobj(resp, f)
+                if os.path.getsize(destination) == 0:
+                    raise AtomsDataError(f"{url} sent an empty file")
                 return
-            except Exception:
-                continue
+            except Exception as e:
+                last_error = e
+                logging.warning("Download failed from %s: %s", url, e)
         raise AtomsDataError(
-            f"Could not download file with id {file_id} from any source."
+            f"Could not download file with id {file_id} from any source. "
+            f"Last error: {last_error}"
         )
 
     def _download_uncharacterized(self, tmpdir: str) -> list[int]:
@@ -221,6 +231,8 @@ class QM9(DownloadableASEAtomsData):
 
         property_list = []
         indices = np.arange(len(ordered_files), dtype=int)
+        # the names in the order of the xyz comment line, read once
+        names = list(self._native_property_units())
 
         if uncharacterized is not None:
             indices = np.setdiff1d(indices, np.array(uncharacterized, dtype=int) - 1)
@@ -234,7 +246,7 @@ class QM9(DownloadableASEAtomsData):
                 lines = f.readlines()
                 values = lines[1].split()[2:]
 
-                for pname, value in zip(self.available_properties, values):
+                for pname, value in zip(names, values):
                     properties[pname] = np.array([float(value)])
 
                 for line in lines:

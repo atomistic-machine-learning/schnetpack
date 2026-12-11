@@ -7,20 +7,24 @@ import pytest
 import torch
 
 from schnetpack import properties
-from schnetpack.dynamics import AncestralUpdate
+from schnetpack.dynamics import AncestralUpdate, FieldCalculator, Sampler
 from schnetpack.generative import (
     MASK,
     VE,
+    CategoricalNoising,
+    CategoricalParametrization,
     Diffuse,
     EpsParametrization,
     FlowMatching,
     GaussianInterpolant,
     GaussianPrior,
+    LinearNoiseSNR,
     LogitsParametrization,
     MaskedTypeWeight,
     MaskNoising,
     MaskPrior,
     Variable,
+    uniform_base,
 )
 
 T = 1000
@@ -67,12 +71,6 @@ def test_masking_masks_a_fraction_t_and_keeps_the_rest(t):
     assert torch.equal(z_t[~masked], z0[~masked])
     assert torch.equal(x0, z0) and x1 is None
     assert torch.equal(t_out, torch.full((20000,), t))
-
-
-def test_masking_ends_at_every_atom_masked():
-    z0 = torch.randint(1, N_CLASSES, (50,))
-    z_t, *_ = MaskNoising(FlowMatching(t_max=1.0)).perturb(z0, torch.ones(50))
-    assert (z_t == MASK).all()
 
 
 def test_the_mask_prior_masks_every_atom():
@@ -171,6 +169,31 @@ def test_diffuse_writes_label_and_weight_of_the_types():
     assert torch.equal(out[properties.Z][~masked], z0[~masked])
 
 
+def test_a_padding_atom_gets_weight_0_and_no_nan_gradient_where_a_rounds_to_1():
+    # float32 a(1e-7) rounds to 1, so the weight is inf; the padding atom
+    # (Z = 0 reads as MASK) must still get 0, not inf * 0 = nan
+    v = Variable(
+        name="types",
+        view=properties.Z,
+        per="atom",
+        noising=MaskNoising(LinearNoiseSNR(snr_min=0.005, t_min=0.0)),
+        parametrization=LogitsParametrization(n_classes=N_CLASSES),
+        weight=MaskedTypeWeight(),
+        output_key="type_logits",
+    )
+    batch = {
+        properties.Z: torch.tensor([1, 6, 0]),
+        properties.n_atoms: torch.tensor([3]),
+        properties.idx_m: torch.tensor([0, 0, 0]),
+        properties.atom_mask: torch.tensor([True, True, False]),
+    }
+    out = Diffuse([v], t_sampler=lambda n, d: torch.full((n,), 1e-7))(batch)
+    assert out["weight_types"][2] == 0
+    logits = torch.randn(3, N_CLASSES, requires_grad=True)
+    v.loss({"type_logits": logits}, out).backward()
+    assert logits.grad.isfinite().all()
+
+
 def test_at_t_1_a_diffuse_batch_matches_the_sampling_start():
     torch.manual_seed(0)
     t_types, t_pos = types(), positions()
@@ -237,7 +260,9 @@ def test_categorical_posterior_recovers_a_confident_denoiser():
         output_key="type_logits",
     )
     update = AncestralUpdate(v)
-    update.check()  # categorical noising is accepted
+    update.check()  # categorical noising is accepted, without Gaussian noise
+    with pytest.raises(ValueError, match="no Gaussian noise"):
+        AncestralUpdate(v, noise="reverse_diffusion").check()
     z0 = torch.tensor([1, 2, 3, 4, 5])
     logits = torch.full((5, N_CLASSES), -20.0)
     logits[torch.arange(5), z0] = 20.0
@@ -248,22 +273,113 @@ def test_categorical_posterior_recovers_a_confident_denoiser():
     assert torch.equal(z_s, z0)  # a confident denoiser near t_min returns z0
 
 
-def test_categorical_noising_rejects_reverse_diffusion_noise():
+def test_a_discrete_head_needs_its_noising():
+    # Logits read a masked type and treat every unmasked atom as known; on
+    # categorical noise no atom is masked, so the network was ignored. The
+    # categorical head on masked types is refused for symmetry.
     from schnetpack.generative import (
         CategoricalNoising,
         CategoricalParametrization,
         uniform_base,
     )
 
-    v = Variable(
-        name="types",
-        view=properties.Z,
-        per="atom",
-        noising=CategoricalNoising(
-            FlowMatching(1.0 / T, 1.0), base=uniform_base(N_CLASSES)
-        ),
-        parametrization=CategoricalParametrization(N_CLASSES),
-        output_key="type_logits",
+    masked = MaskNoising(FlowMatching(1.0 / T, 1.0))
+    categorical = CategoricalNoising(
+        FlowMatching(1.0 / T, 1.0), uniform_base(N_CLASSES)
     )
-    with pytest.raises(ValueError, match="no Gaussian noise"):
-        AncestralUpdate(v, noise="reverse_diffusion").check()
+    with pytest.raises(TypeError, match="needs a MaskNoising"):
+        Variable(
+            "types",
+            properties.Z,
+            "atom",
+            categorical,
+            LogitsParametrization(N_CLASSES),
+            "y",
+        )
+    with pytest.raises(TypeError, match="needs a CategoricalNoising"):
+        Variable(
+            "types",
+            properties.Z,
+            "atom",
+            masked,
+            CategoricalParametrization(N_CLASSES),
+            "y",
+        )
+    Variable(
+        "types", properties.Z, "atom", masked, LogitsParametrization(N_CLASSES), "y"
+    )
+    Variable(
+        "types",
+        properties.Z,
+        "atom",
+        categorical,
+        CategoricalParametrization(N_CLASSES),
+        "y",
+    )
+
+
+@pytest.mark.parametrize("noising", ["mask", "categorical"])
+def test_a_discrete_noising_needs_a_keep_probability_that_falls_to_zero(noising):
+    # On VE (a = 1) a discrete noising never changed a type, while sampling
+    # starts from all-MASK or the base: the model never saw its start. The
+    # tolerance on a(t_max) is 0.01, which admits VP (0.0066) and
+    # FlowMatching(t_max=0.999) (0.001).
+    from schnetpack.generative import VP, CategoricalNoising
+
+    cls = MaskNoising if noising == "mask" else CategoricalNoising
+    with pytest.raises(ValueError, match=r"a\(t_max\)"):
+        cls(VE(0.01, 1.0))
+    cls(FlowMatching())
+    cls(VP())
+
+
+# --- non-absorbing categorical types: sampling ---------------------------- #
+
+
+def categorical_types(t_min):
+    return Variable(
+        "types",
+        properties.Z,
+        "atom",
+        CategoricalNoising(FlowMatching(t_min, 1.0), uniform_base(N_CLASSES)),
+        CategoricalParametrization(N_CLASSES),
+        "type_logits",
+    )
+
+
+def sample_categorical(v, logits, n_steps):
+    """Run a Sampler from the base with a head that returns ``logits``."""
+    n = logits.shape[0]
+    batch = {
+        properties.Z: torch.zeros(n, dtype=torch.long),
+        properties.idx_m: torch.zeros(n, dtype=torch.long),
+        properties.n_atoms: torch.tensor([n]),
+    }
+    sampler = Sampler(
+        FieldCalculator(lambda batch: {"type_logits": logits}),
+        [AncestralUpdate(v)],
+        [v],
+    )
+    return sampler.run(sampler._start_from(batch), n_steps)[properties.Z]
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_categorical_sampling_never_draws_a_class_outside_the_base(seed):
+    # Zero logits put 1 / N_CLASSES on MASK, which the uniform base excludes.
+    # A type drawn as MASK is absorbing under the posterior (A = a e_MASK,
+    # <A, pi> = 0), so the next step divided 0 by 0 and multinomial raised.
+    torch.manual_seed(seed)
+    z = sample_categorical(categorical_types(1.0 / T), torch.zeros(60, N_CLASSES), 20)
+    assert (z != MASK).all()
+
+
+def test_a_categorical_chain_ends_at_the_denoisers_types():
+    # A perfect denoiser over a grid that ends at t_min = 1e-2: the chain
+    # ended at z_{t_min}, which still carries the corruption of that level
+    # (about 0.9 % of the types wrong). The last step now draws z0.
+    torch.manual_seed(0)
+    z0 = torch.randint(1, N_CLASSES, (2000,))
+    logits = torch.full((2000, N_CLASSES), -20.0)
+    logits[torch.arange(2000), z0] = 20.0
+    z = sample_categorical(categorical_types(1e-2), logits, 20)
+    assert torch.equal(z, z0)

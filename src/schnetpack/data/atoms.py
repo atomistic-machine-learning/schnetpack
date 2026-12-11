@@ -63,10 +63,10 @@ class ASEAtomsData(torch.utils.data.Dataset):
             load_properties: Set of properties to be loaded and returned.
                 If None, all properties in the ASE dB will be returned.
             load_structure: If True, load structure properties.
-            transforms: preprocessing torch.nn.Module (see schnetpack.data.transforms)
-            train_transforms: overrides transform_fn for training
-            val_transforms: overrides transform_fn for validation
-            test_transforms: overrides transform_fn for testing
+            transforms: transforms applied to each structure (see schnetpack.transform)
+            train_transforms: overrides transforms for training
+            val_transforms: overrides transforms for validation
+            test_transforms: overrides transforms for testing
             subset_idx: List of data indices.
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...)
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...)
@@ -553,8 +553,11 @@ class DownloadableASEAtomsData(ASEAtomsData, ABC):
             # Downloads happen in __init__, which every DDP rank executes.
             # Serialize concurrent creators with an inter-process lock; late
             # ranks find the finished DB and skip the download.
-            os.makedirs(os.path.dirname(self.datapath) or ".", exist_ok=True)
-            lock = fasteners.InterProcessLock(self.datapath + ".lock")
+            # The lock is hidden and not <datapath>.lock, which is the lock file
+            # of ASE's own writes: ASE would wait on it forever.
+            folder, name = os.path.split(self.datapath)
+            os.makedirs(folder or ".", exist_ok=True)
+            lock = fasteners.InterProcessLock(os.path.join(folder, f".{name}.lock"))
             with lock:
                 if not os.path.exists(self.datapath):
                     # Write the empty DB from the subclass's native units,

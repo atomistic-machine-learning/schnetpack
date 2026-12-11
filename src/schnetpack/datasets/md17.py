@@ -13,6 +13,21 @@ from schnetpack.transform.base import Transform
 
 __all__ = ["MD17"]
 
+#: the energies of the free atoms (kcal/mol) by atomic number, of the GDML data
+#: sets MD17 and MD22 (FHI-aims PBE): H, C, N, O. Not checked against an
+#: FHI-aims calculation of the free atoms; rMD17 (PBE/def2-SVP) has its own
+GDML_ATOMREFS = [
+    0.0,
+    -313.5150902000774,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -23622.587180094913,
+    -34219.46811826416,
+    -47069.30768969713,
+]
+
 
 class GDMLDataset(DownloadableASEAtomsData):
     """
@@ -51,9 +66,9 @@ class GDMLDataset(DownloadableASEAtomsData):
             atomrefs: properties of free atoms
             load_properties: subset of properties to load
             transforms: transform applied to each system separately before batching
-            train_transforms: overrides transform_fn for training
-            val_transforms: overrides transform_fn for validation
-            test_transforms: overrides transform_fn for testing
+            train_transforms: overrides transforms for training
+            val_transforms: overrides transforms for validation
+            test_transforms: overrides transforms for testing
             subset_idx: indices of the subset to load
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...)
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...)
@@ -180,26 +195,14 @@ class MD17(GDMLDataset):
             molecule: name of the molecule.
             load_properties: subset of properties to load.
             transforms: Transform applied to each system separately before batching.
-            train_transforms: overrides transform_fn for training.
-            val_transforms: overrides transform_fn for validation.
-            test_transforms: overrides transform_fn for testing.
+            train_transforms: overrides transforms for training.
+            val_transforms: overrides transforms for validation.
+            test_transforms: overrides transforms for testing.
             subset_idx: indices of the subset to load.
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...).
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...).
         """
-        atomrefs = {
-            self.energy: [
-                0.0,
-                -313.5150902000774,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                -23622.587180094913,
-                -34219.46811826416,
-                -47069.30768969713,
-            ]
-        }
+        atomrefs = {self.energy: GDML_ATOMREFS}
 
         datasets_dict = dict(
             aspirin="md17_aspirin.npz",

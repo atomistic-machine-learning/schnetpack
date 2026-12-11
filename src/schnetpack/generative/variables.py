@@ -95,9 +95,7 @@ class Variable:
                 "a variable cannot be named 'structure': its time per atom would "
                 f"have the key of the shared time per structure, {STRUCTURE_TIME_KEY!r}"
             )
-        schedule = getattr(self.noising, "schedule", None)
-        if schedule is not None:
-            self.parametrization.validate(schedule)
+        self.parametrization.validate(self.noising)
         prior = getattr(self.noising, "prior", None)
         per = getattr(prior, "per", self.per)
         if per != self.per:

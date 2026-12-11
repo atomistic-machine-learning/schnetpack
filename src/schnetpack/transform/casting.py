@@ -14,9 +14,6 @@ class CastMap(Transform):
     Cast all inputs according to type map.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = True
-
     def __init__(self, type_map: dict[str, str]):
         """
         Args:

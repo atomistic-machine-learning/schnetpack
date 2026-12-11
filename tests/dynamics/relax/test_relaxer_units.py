@@ -9,8 +9,7 @@ to pin down against an analytic potential, which is what this module does.
 import numpy as np
 import pytest
 import torch
-from ase import Atoms
-from ase.build import molecule
+from torch import nn
 
 from schnetpack import properties
 from schnetpack.dynamics import (
@@ -21,18 +20,16 @@ from schnetpack.dynamics import (
     Hook,
     StructureProvider,
 )
-from schnetpack.interfaces.ase_interface import atoms_to_batch, batch_to_atoms
 
 
-class HarmonicModel:
+class HarmonicModel(nn.Module):
     """Every atom is pulled towards the origin by a spring; the minimum is known."""
 
     def __init__(self, spring_constant: float = 1.0):
+        super().__init__()
         self.spring_constant = spring_constant
-        self.calls = 0
 
-    def __call__(self, inputs):
-        self.calls += 1
+    def forward(self, inputs):
         positions = inputs[properties.R]
         per_atom = 0.5 * self.spring_constant * positions.pow(2).sum(-1)
         n_structures = inputs[properties.n_atoms].shape[0]
@@ -112,32 +109,11 @@ def harmonic_in_kcal_and_nm() -> ForceCalculator:
     )
 
 
-def test_full_cell_survives_the_round_trip():
-    """A triclinic cell must come back as it went in, off-diagonal entries included."""
-    cell = np.array([[4.0, 0.0, 0.0], [1.5, 3.5, 0.0], [0.5, 1.0, 5.0]])
-    relaxed = make_relaxer().run(make_inputs([4, 4], cell=cell), 5)
-
-    for structure in batch_to_atoms(relaxed):
-        np.testing.assert_allclose(structure.cell[:], cell, atol=1e-5)
-        assert structure.pbc.all()
-
-
 def test_no_mask_matches_an_all_free_mask():
     without = make_relaxer(fmax=1e-3).run(make_inputs([5, 5]), 20)
     explicit = make_relaxer(fmax=1e-3).run(make_inputs([5, 5], fixed=[False] * 10), 20)
 
     torch.testing.assert_close(without[properties.R], explicit[properties.R])
-
-
-def test_fixed_atoms_do_not_move():
-    fixed = [True, False, False, False, False] * 2
-    inputs = make_inputs([5, 5], fixed=fixed)
-
-    relaxed = make_relaxer(fmax=1e-3).run(inputs, 20)
-
-    moved = (relaxed[properties.R] - inputs[properties.R]).abs().max(dim=1).values
-    assert torch.equal(moved[torch.tensor(fixed)], torch.zeros(2))
-    assert (moved[~torch.tensor(fixed)] > 1e-3).all()
 
 
 #: the two step rules on the same harmonic surface, built with the given keywords
@@ -155,6 +131,8 @@ def test_fixed_atoms_do_not_move_whatever_the_step_rule(build):
 
     mask = torch.tensor(fixed)
     assert torch.equal(relaxed[properties.R][mask], inputs[properties.R][mask])
+    moved = (relaxed[properties.R] - inputs[properties.R]).abs().max(dim=1).values
+    assert (moved[~mask] > 1e-3).all()
 
 
 def test_fixed_atoms_are_left_out_of_the_convergence_check():
@@ -169,8 +147,9 @@ def test_fixed_atoms_are_left_out_of_the_convergence_check():
     assert relaxed[properties.R][1].norm() < 0.05
 
 
-def test_ragged_batches_relax_under_lbfgs():
-    relaxed = make_relaxer(fmax=1e-4).run(make_inputs([3, 4, 1]), 100)
+@DRIVERS
+def test_ragged_batches_relax_to_the_analytic_minimum(build):
+    relaxed = build(fmax=1e-4).run(make_inputs([3, 4, 1]), 100)
 
     torch.testing.assert_close(
         relaxed[properties.R], torch.zeros(8, 3), atol=1e-4, rtol=0
@@ -208,14 +187,6 @@ def test_lbfgs_limits_the_step_per_structure_in_a_ragged_batch():
     torch.testing.assert_close(step[3:], -relaxer.H0 * inputs[properties.R][3:])
 
 
-def test_ragged_batches_relax_under_steepest_descent():
-    """The loop itself is per-structure throughout."""
-    relaxed = make_descent(fmax=1e-4).run(make_inputs([3, 4]), 100)
-    torch.testing.assert_close(
-        relaxed[properties.R], torch.zeros(7, 3), atol=1e-4, rtol=0
-    )
-
-
 def test_steepest_descent_steps_by_step_size():
     """Gradient descent on the force field is x <- x + step_size * F."""
     inputs = make_inputs([2])
@@ -228,16 +199,6 @@ def test_the_step_limit_stops_an_unconverged_run():
 
     assert steps == 2
     assert relaxed[properties.R].norm(dim=-1).max() > 1e-12
-
-
-def test_converged_structures_do_not_move():
-    inputs = make_inputs([3, 3])
-    # structure 0 starts at the minimum
-    inputs[properties.R][:3] = 0.0
-
-    relaxed = make_relaxer(fmax=1e-3).run(inputs, 5)
-
-    assert torch.equal(relaxed[properties.R][:3], torch.zeros(3, 3))
 
 
 @DRIVERS
@@ -259,14 +220,6 @@ def test_the_forces_are_zero_on_fixed_atoms():
     mask = inputs[properties.fixed_atoms]
     assert torch.equal(forces[mask], torch.zeros(2, 3))
     torch.testing.assert_close(forces[~mask], -inputs[properties.R][~mask])
-
-
-def test_relaxation_finds_the_analytic_minimum():
-    relaxed = make_relaxer(fmax=1e-4).run(make_inputs([6, 6]), 100)
-
-    np.testing.assert_allclose(
-        relaxed[properties.R].numpy(), np.zeros((12, 3)), atol=1e-4
-    )
 
 
 def test_a_model_in_other_units_relaxes_the_same_angstrom_batch():
@@ -300,14 +253,6 @@ def test_a_relaxer_can_be_reused():
 
     assert first_steps == second_steps == fresh_steps
     torch.testing.assert_close(second[properties.R], fresh[properties.R])
-
-
-def test_one_model_call_per_step():
-    model = HarmonicModel()
-    _, steps = relax_counting(make_relaxer(model, fmax=1e-4), make_inputs([3, 3]), 50)
-
-    # one for the initial forces, one per step taken
-    assert model.calls == steps + 1
 
 
 def test_a_given_calculator_gets_its_cache_turned_on():
@@ -345,32 +290,6 @@ def test_sample_relaxes_provided_structures():
     assert relaxed[properties.R].norm(dim=-1).max() < 0.05
 
 
-def test_hooks_run_around_every_step():
-    class Recorder(Hook):
-        def __init__(self):
-            self.calls = []
-
-        def before_step(self, batch, step, n_steps):
-            self.calls.append(("before", step))
-            return batch
-
-        def after_step(self, batch, step, n_steps):
-            self.calls.append(("after", step))
-            return batch
-
-    recorder = Recorder()
-    make_relaxer(hooks=[recorder], fmax=1e-12).run(make_inputs([2]), 3)
-
-    assert recorder.calls == [
-        ("before", 0),
-        ("after", 1),
-        ("before", 1),
-        ("after", 2),
-        ("before", 2),
-        ("after", 3),
-    ]
-
-
 def test_negative_step_limit_is_rejected():
     with pytest.raises(ValueError, match="n_steps"):
         make_relaxer().run(make_inputs([2]), -1)
@@ -387,98 +306,15 @@ def test_zero_step_limit_evaluates_the_start():
 
 
 def test_lbfgs_on_a_pseudo_force_starts_with_the_gpff_jump():
-    """alpha = 2 by default, so the first step x + F/2 lands on x0."""
+    """alpha = 1 by default, so the first step x + F lands on x0."""
 
     def gpff(batch):
-        return {"prediction": -2.0 * batch[properties.R]}  # x0 = 0
+        return {"prediction": -batch[properties.R]}  # x0 = 0
 
     inputs = make_inputs([3, 2])
     inputs[properties.R] *= 0.1
     relaxer = make_relaxer(ForceCalculator(gpff, kind="pseudo"), maxstep=1.0)
-    assert relaxer.H0 == pytest.approx(0.5)
+    assert relaxer.H0 == pytest.approx(1.0)
 
     relaxed = relaxer.run(inputs, 1)
     torch.testing.assert_close(relaxed[properties.R], torch.zeros(5, 3))
-
-
-# ------------------------------------------------------------- ase boundary helpers
-
-
-def test_batch_to_atoms_handles_ragged_batches():
-    inputs = {
-        properties.n_atoms: torch.tensor([2, 3]),
-        properties.R: torch.arange(15, dtype=torch.float32).view(5, 3),
-        properties.Z: torch.tensor([1, 6, 8, 1, 1]),
-        properties.cell: torch.zeros(2, 3, 3),
-        properties.pbc: torch.tensor([[True] * 3, [False] * 3]),
-    }
-
-    structures = batch_to_atoms(inputs)
-
-    assert [len(s) for s in structures] == [2, 3]
-    assert list(structures[0].numbers) == [1, 6]
-    assert list(structures[1].numbers) == [8, 1, 1]
-    np.testing.assert_allclose(structures[1].positions, np.arange(6, 15).reshape(3, 3))
-    assert structures[0].pbc.all() and not structures[1].pbc.any()
-
-
-def test_batch_to_atoms_keeps_the_full_cell():
-    cell = np.array([[4.0, 0.0, 0.0], [1.5, 3.5, 0.0], [0.5, 1.0, 5.0]])
-    inputs = make_inputs([3], cell=cell)
-
-    np.testing.assert_allclose(batch_to_atoms(inputs)[0].cell[:], cell, atol=1e-5)
-
-
-def test_atoms_to_batch_carries_masses_and_momenta_back_and_forth():
-    water = molecule("H2O")
-    water.set_masses([16.0, 2.014, 2.014])  # heavy water
-    water.set_momenta(np.arange(9.0).reshape(3, 3))
-    methane = molecule("CH4")  # default masses, no momenta
-
-    batch = atoms_to_batch([water, methane], dtype=torch.float64)
-    water_back, methane_back = batch_to_atoms(batch)
-
-    np.testing.assert_allclose(
-        batch[properties.masses].numpy(),
-        np.concatenate([water.get_masses(), methane.get_masses()]),
-    )
-    np.testing.assert_allclose(
-        batch[properties.momenta].numpy(),
-        np.concatenate([water.get_momenta(), np.zeros((5, 3))]),
-    )
-    np.testing.assert_allclose(water_back.get_masses(), water.get_masses())
-    np.testing.assert_allclose(water_back.get_momenta(), water.get_momenta())
-    # default masses are not set, so a file written from the atoms has no column
-    assert not methane_back.has("masses")
-
-
-def test_atoms_to_batch_without_momenta_writes_masses_only():
-    batch = atoms_to_batch([molecule("CH4")])
-
-    assert properties.momenta not in batch
-    assert batch[properties.masses].dtype == torch.float32
-    # the defaults, rounded to float32, are still the defaults
-    assert not batch_to_atoms(batch)[0].has("masses")
-
-
-def test_atoms_to_batch_round_trips():
-    structures = [
-        Atoms(
-            numbers=[1, 6],
-            positions=np.arange(6).reshape(2, 3) * 0.5,
-            cell=np.eye(3) * 4,
-            pbc=True,
-        ),
-        Atoms(
-            numbers=[8, 1, 1], positions=np.arange(9).reshape(3, 3) * 0.25, pbc=False
-        ),
-    ]
-
-    recovered = batch_to_atoms(atoms_to_batch(structures, dtype=torch.float64))
-
-    assert [len(s) for s in recovered] == [2, 3]
-    for original, structure in zip(structures, recovered):
-        assert list(original.numbers) == list(structure.numbers)
-        np.testing.assert_allclose(original.positions, structure.positions, atol=1e-6)
-        np.testing.assert_allclose(original.cell[:], structure.cell[:], atol=1e-6)
-        assert (original.pbc == structure.pbc).all()

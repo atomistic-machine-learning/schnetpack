@@ -41,9 +41,15 @@ def main(config: DictConfig):
     )
     loader = AtomsLoader(dataset, batch_size=config.batch_size, num_workers=8)
     model_fn = CompiledPotential(model) if config.compile else model
+    # null: autograd on when the model differentiates (forces, stress)
+    enable_grad = config.enable_grad
+    if enable_grad is None:
+        enable_grad = any(
+            getattr(m, "required_derivatives", None) for m in model.modules()
+        )
 
     class WrapperLM(LightningModule):
-        def __init__(self, model, enable_grad=config.enable_grad):
+        def __init__(self, model, enable_grad):
             super().__init__()
             self.model = model
             self.enable_grad = enable_grad
@@ -72,7 +78,7 @@ def main(config: DictConfig):
         _convert_="partial",
     )
     trainer.predict(
-        WrapperLM(model, config.enable_grad),
+        WrapperLM(model, enable_grad),
         dataloaders=loader,
         ckpt_path=config.ckpt_path,
     )

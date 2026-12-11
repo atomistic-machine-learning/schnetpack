@@ -1,6 +1,8 @@
 """spk convert: update the metadata of an ASE DB dataset in place
 (``configs/convert.yaml``)."""
 
+import os
+
 import hydra
 import numpy as np
 from ase.db import connect
@@ -22,6 +24,9 @@ def main(config: DictConfig):
 
     The database is modified in place, so back it up first.
     """
+    # ase.db.connect would create a missing database
+    if not os.path.exists(config.db):
+        raise FileNotFoundError(f"no database at {config.db}")
     with connect(config.db) as db:
         meta = db.metadata
     print(meta)

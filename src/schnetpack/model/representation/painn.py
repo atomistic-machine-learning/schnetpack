@@ -144,14 +144,14 @@ class PaiNN(nn.Module):
         n_atom_basis: int,
         n_interactions: int,
         radial_basis: nn.Module,
-        cutoff_fn: Callable | None = None,
+        cutoff_fn: Callable,
         activation: Callable | None = F.silu,
         shared_interactions: bool = False,
         shared_filters: bool = False,
         epsilon: float = 1e-8,
-        norm_epsilon: float = 0.0,
         nuclear_embedding: nn.Module | None = None,
         electronic_embeddings: list | None = None,
+        norm_epsilon: float = 0.0,
         banded_filter: bool = False,
         layer_norm: bool = False,
     ):
@@ -165,17 +165,17 @@ class PaiNN(nn.Module):
             activation: activation function
             shared_interactions: if True, share the weights across
                 interaction blocks.
-            shared_interactions: if True, share the weights across
-                filter-generating networks.
+            shared_filters: if True, share the filter-generating network across
+                interaction blocks.
             epsilon: numerical stability parameter
+            nuclear_embedding: custom nuclear embedding (e.g. spk.nn.embeddings.NuclearEmbedding)
+            electronic_embeddings: list of electronic embeddings. E.g. for spin and
+                charge (see spk.nn.embeddings.ElectronicEmbedding)
             norm_epsilon: offset added to the distance when normalizing pair
                 directions, ``dir_ij = r_ij / (d_ij + norm_epsilon)``. The
                 default 0 gives unit vectors; a positive value keeps messages
                 bounded as atoms overlap, e.g. on heavily noised structures in
                 generative models (GPFF trains with 1).
-            nuclear_embedding: custom nuclear embedding (e.g. spk.nn.embeddings.NuclearEmbedding)
-            electronic_embeddings: list of electronic embeddings. E.g. for spin and
-                charge (see spk.nn.embeddings.ElectronicEmbedding)
             banded_filter: evaluate the filter network on each pair's band of
                 Gaussians (:func:`schnetpack.nn.ops.radial_filter.gaussian_rbf_linear`):
                 the same filters (dropped terms below 1e-9 of their weight), and a
@@ -285,9 +285,7 @@ class PaiNN(nn.Module):
             inputs: SchNetPack dictionary of input tensors.
 
         Returns:
-            torch.Tensor: atom-wise representation.
-            list of torch.Tensor: intermediate atom-wise representations, if
-            return_intermediate=True was used.
+            inputs, with the scalar and vector representations added.
         """
         # get tensors from input dictionary
         atomic_numbers = inputs[properties.Z]

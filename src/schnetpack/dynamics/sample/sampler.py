@@ -378,8 +378,9 @@ class AncestralUpdate(Update):
 
     On a :class:`~schnetpack.generative.noising.CategoricalNoising`, the D3PM
     categorical posterior q(z_s | z_t) marginalized over the predicted denoiser
-    p(z0 | z_t): every atom may change type at every step. The ``excluded``
-    classes do not apply.
+    p(z0 | z_t): every atom may change type at every step. The step that
+    reaches the schedule's t_min draws every type from the field. The
+    ``excluded`` classes do not apply.
 
     Guidance is added to the field: x0_hat, or p(z0 | z_t) of a discrete
     variable.
@@ -515,7 +516,8 @@ class AncestralUpdate(Update):
             Z_k = (1 - a_s) <A, pi> + a_s A_k,
             c = sum_k p0_k / Z_k,
 
-        with p0 = p(z0 | z_t) the ``probs`` field.
+        with p0 = p(z0 | z_t) the ``probs`` field without the classes outside
+        the base's support.
 
         Args:
             z: types at t, shape (n_atoms,)
@@ -528,6 +530,12 @@ class AncestralUpdate(Update):
         """
         schedule = self.variable.noising.schedule
         pi = self.variable.noising.base.to(device=probs.device, dtype=probs.dtype)
+        # no clean type lies outside the base's support (MASK for a uniform
+        # base); a type drawn there would be absorbing, <A, pi> = 0
+        probs = probs * (pi > 0)
+        if reaches(s, schedule.t_min):
+            # a grid ends at t_min, where a < 1: draw the clean types
+            return torch.multinomial(probs, 1).squeeze(-1).to(z.dtype)
         a_t, a_s = schedule.a(t).to(probs), schedule.a(s).to(probs)
         a = a_t / a_s
         rows = torch.arange(z.shape[0], device=z.device)
@@ -619,7 +627,8 @@ class LangevinCorrector(Update):
     step size set so the injected noise matches the score as in Song et al.
     Guidance is added to the score. It is not a predictor: it is passed to the
     :class:`Sampler` as a ``corrector``, not as one of its ``updates``, and the
-    sampler calls it ``corrector_steps`` times after each step.
+    sampler calls it ``corrector_steps`` times after each step that ends at or
+    above its variable's t_min (below it, sigma = 0 has no score).
     """
 
     def __init__(self, variable: Variable, snr: float = 0.16, **kwargs):
@@ -692,6 +701,11 @@ def check_updates(
     for u in updates:
         if not isinstance(u, Update):
             raise TypeError(f"{type(u).__name__} is not an Update")
+        if isinstance(u, LangevinCorrector):
+            raise TypeError(
+                f"the LangevinCorrector of {u.variable.name!r} is a corrector, "
+                "not an update: pass it as correctors=[...]"
+            )
     stepped = [u.variable for u in updates]
     names = [v.name for v in stepped]
     if len(set(map(id, stepped))) != len(stepped):
@@ -767,9 +781,10 @@ class Sampler(Dynamics):
                 smallest t_max to the largest t_min of the schedules)
             structures: source of the structures :meth:`sample` starts from
             hooks: run around every step, in order
-            correctors: Langevin correctors run after each step, each on a
-                variable that also has an update; a corrector needs a model
-                call, so every round is one more call per step
+            correctors: Langevin correctors run after each step that ends at
+                or above their variable's t_min, each on a variable that also
+                has an update; a corrector needs a model call, so every round
+                is one more call per step
             corrector_steps: how many corrector rounds per step
 
         Raises:
@@ -903,15 +918,29 @@ class Sampler(Dynamics):
         def at(i):
             return first[i] if shared else {name: t[i] for name, t in ts.items()}
 
+        # the correctors after each step: none below their schedule's t_min
+        # (up to rounding of the grid), read off the grids once, not per step
+        grid_times = {name: t.tolist() for name, t in ts.items()}
+
+        def corrects(c, i):
+            t, t_min = grid_times[c.variable.name][i], c.variable.noising.schedule.t_min
+            return t >= t_min or math.isclose(t, t_min, rel_tol=1e-5)
+
+        correctors = [
+            [c for c in self.correctors if corrects(c, i)] for i in range(n_steps + 1)
+        ]
+
         batch = self._with_times(batch, at(0))
         self.start_run(batch)
-        for i in range(n_steps):
-            batch = self.before_step(batch, i, n_steps)
-            batch = self.step(batch, at(i), at(i + 1))
-            batch = self._with_times(batch, at(i + 1))
-            batch = self.correct(batch, at(i + 1))
-            batch = self.after_step(batch, i + 1, n_steps)
-        self.end_run(batch)
+        try:
+            for i in range(n_steps):
+                batch = self.before_step(batch, i, n_steps)
+                batch = self.step(batch, at(i), at(i + 1))
+                batch = self._with_times(batch, at(i + 1))
+                batch = self.correct(batch, at(i + 1), correctors[i + 1])
+                batch = self.after_step(batch, i + 1, n_steps)
+        finally:
+            self.end_run(batch)
         return batch
 
     def step(
@@ -970,6 +999,7 @@ class Sampler(Dynamics):
         self,
         batch: Mapping[str, Any],
         t: torch.Tensor | Mapping[str, torch.Tensor],
+        correctors: Sequence["LangevinCorrector"] | None = None,
     ) -> dict[str, Any]:
         """
         Run the Langevin correctors ``corrector_steps`` times at the fixed
@@ -978,13 +1008,15 @@ class Sampler(Dynamics):
         Args:
             batch: every variable at t, with its times already written
             t: current time (0-dim), or that of each variable by its name
+            correctors: the correctors to run (default: all of the sampler's)
         """
-        if not self.correctors:
+        correctors = self.correctors if correctors is None else correctors
+        if not correctors:
             return dict(batch)
         times = t if isinstance(t, Mapping) else dict.fromkeys(self.grids, t)
         batch = dict(batch)
         for _ in range(self.corrector_steps):
             outputs = self.calculator(batch)
-            for c in self.correctors:
+            for c in correctors:
                 batch = c.correct(batch, outputs, times[c.variable.name])
         return batch

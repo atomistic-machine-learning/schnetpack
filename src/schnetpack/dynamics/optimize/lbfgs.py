@@ -56,8 +56,8 @@ class LBFGS(Optimizer):
     structures and fixed atoms are :class:`~schnetpack.dynamics.optimize.Optimizer`'s.
 
     The starting curvature ``alpha`` depends on the force's kind: 70
-    eV/Angstrom^2 for a physical force, as ase's BFGS; 2 for a pseudo-force
-    F = 2 (x0 - x), whose first step x + F/2 is then exactly GPFF's jump to
+    eV/Angstrom^2 for a physical force, as ase's BFGS; 1 for a pseudo-force
+    F = x0 - x, whose first step x + F is then exactly GPFF's jump to
     the x0-estimate (when ``maxstep`` allows it).
 
     The history lives in an :class:`LBFGSState`, one per run. A hook that
@@ -95,7 +95,7 @@ class LBFGS(Optimizer):
             damping: the computed step is multiplied by this before it is
                 taken
             alpha: initial guess for the curvature of the surface (default:
-                70.0 for a physical force, which emulates BFGS; 2.0 for a
+                70.0 for a physical force, which emulates BFGS; 1.0 for a
                 pseudo-force). A lower value may converge in fewer steps at
                 the cost of stability.
             device: device the recursion runs on. It is bound by kernel
@@ -124,7 +124,7 @@ class LBFGS(Optimizer):
             relax_cell=relax_cell,
         )
         if alpha is None:
-            alpha = 70.0 if self.calculator.physical else 2.0
+            alpha = 70.0 if self.calculator.physical else 1.0
         self.maxstep = maxstep
         self.memory = memory
         self.damping = damping
@@ -132,6 +132,11 @@ class LBFGS(Optimizer):
         self.device = torch.device(device)
 
     def init_state(self, batch, idx_m) -> LBFGSState:
+        if idx_m is None:
+            raise ValueError(
+                "LBFGS keeps a history per structure and needs the batch layout "
+                "(idx_m, n_atoms)"
+            )
         # the layout is fixed for a run: read it once, not on every step
         return LBFGSState(
             n_structures=batch[properties.n_atoms].shape[0],

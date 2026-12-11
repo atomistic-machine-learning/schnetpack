@@ -30,14 +30,17 @@ class Dynamics(abc.ABC):
     Every driver writes its loop as::
 
         self.start_run(batch)
-        for i in range(n_steps):
-            batch = self.before_step(batch, i, n_steps)
-            batch = <one step>
-            batch = self.after_step(batch, i + 1, n_steps)
-        self.end_run(batch)
+        try:
+            for i in range(n_steps):
+                batch = self.before_step(batch, i, n_steps)
+                batch = <one step>
+                batch = self.after_step(batch, i + 1, n_steps)
+        finally:
+            self.end_run(batch)
 
     so hooks run in the same order everywhere, between full steps
-    only, and their ``end`` also runs when the loop stops early. Terms that
+    only, and their ``end`` also runs when the loop stops early or raises
+    (with the last batch the loop holds). Terms that
     change the field itself
     (:class:`~schnetpack.dynamics.guidance.Guidance`) belong to the
     force calculator, which returns the guided force, or to a sampler's

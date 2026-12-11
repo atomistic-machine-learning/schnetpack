@@ -82,6 +82,16 @@ def test_prepare_moves_floats_to_the_run_dtype_and_leaves_the_rest():
     assert batch[properties.R].dtype == torch.float32
 
 
+def test_a_calculator_takes_the_dtype_by_name():
+    model = torch.nn.Linear(3, 1)
+    calculator = Calculator(model, dtype="float64")
+    assert model.weight.dtype == torch.float64
+    batch = calculator.prepare({properties.R: torch.zeros(2, 3)})
+    assert batch[properties.R].dtype == torch.float64
+    with pytest.raises(KeyError):
+        Calculator(zero_model, dtype="float65")
+
+
 def test_driver_runs_in_the_calculators_dtype():
     seen = []
 
@@ -193,13 +203,6 @@ def test_the_drivers_positions_never_require_grad():
     assert not batch[properties.R].requires_grad
 
 
-def test_a_batch_neighbor_list_plugs_in_as_a_transform():
-    from schnetpack.dynamics import BatchNeighborList
-
-    assert callable(BatchNeighborList.__call__)
-    assert BatchNeighborList.__call__ is not object.__call__
-
-
 # ------------------------------------------------------------- force-field units
 
 KCAL = 1 / 23.0605480121  # eV per kcal/mol
@@ -251,6 +254,18 @@ def test_the_model_and_the_neighbor_list_see_the_models_units():
     )
     for key, value in before.items():
         assert torch.equal(batch[key], value), key
+
+
+def test_the_offsets_a_batch_carries_are_converted_too():
+    # pairs built into the batch in Angstrom: their offsets reach the model in
+    # its unit, as the positions and the cell do
+    model = RecordingForceField()
+    batch = {**angstrom_batch(), properties.offsets: torch.randn(4, 3)}
+    ForceCalculator(model, position_unit="nm")(batch)
+
+    torch.testing.assert_close(
+        model.inputs[properties.offsets], batch[properties.offsets] / 10.0
+    )
 
 
 def test_energy_forces_and_stress_come_back_in_ev_and_angstrom():
@@ -344,7 +359,7 @@ def test_a_pseudo_force_model_sees_time_zero_and_returns_a_length():
 
     def gpff(batch):
         seen["t"] = batch[properties.t]
-        return {"prediction": -2.0 * batch[properties.R]}
+        return {"prediction": -batch[properties.R]}
 
     batch = angstrom_batch()
     batch[properties.t] = torch.ones(3)
@@ -352,8 +367,8 @@ def test_a_pseudo_force_model_sees_time_zero_and_returns_a_length():
         calculator = ForceCalculator(gpff, kind="pseudo", position_unit=unit)
         forces = calculator.forces(batch)
         assert torch.equal(seen["t"], torch.zeros(3))
-        # the jump x + F/2 lands on the model's x0 = 0 in any unit
-        torch.testing.assert_close(batch[properties.R] + forces / 2, torch.zeros(3, 3))
+        # the jump x + F lands on the model's x0 = 0 in any unit
+        torch.testing.assert_close(batch[properties.R] + forces, torch.zeros(3, 3))
     assert not calculator.physical
     assert not calculator.enable_grad
 
@@ -531,3 +546,16 @@ def test_stress_key_makes_the_potential_compute_it_before_compiling():
     )
 
     torch.testing.assert_close(calculator.stress(batch), expected)
+
+
+def test_an_ensemble_folder_takes_the_runs_with_a_best_model(tmp_path):
+    for run in ("a", "b"):
+        (tmp_path / run / "best_model").mkdir(parents=True)
+    (tmp_path / "notes.txt").write_text("")
+    (tmp_path / "unfinished").mkdir()
+
+    paths = EnsembleCalculator._resolve(str(tmp_path))
+
+    assert paths == [str(tmp_path / run / "best_model") for run in ("a", "b")]
+    with pytest.raises(ValueError, match="best_model"):
+        EnsembleCalculator._resolve(str(tmp_path / "unfinished"))

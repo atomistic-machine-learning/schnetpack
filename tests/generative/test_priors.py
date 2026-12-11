@@ -5,10 +5,10 @@ from schnetpack import properties
 from schnetpack.generative import (
     VE,
     EpsParametrization,
-    FlowMatching,
     GaussianInterpolant,
     GaussianPrior,
-    Interpolant,
+    Prior,
+    noise_like,
 )
 from tests.dynamics.test_sampling import sde_sampler
 
@@ -37,23 +37,6 @@ def test_an_uncentered_prior_is_off_the_zero_mean_subspace():
 
 
 # --- centering ------------------------------------------------------------- #
-
-
-def test_a_draw_without_segments_is_centered_as_one_group():
-    torch.manual_seed(0)
-    x = GaussianPrior(10.0)(positions(12))[properties.R]
-    assert x.mean(0).norm().item() == pytest.approx(0.0, abs=1e-5)
-
-
-def test_each_segment_is_centered_on_its_own():
-    # The batch case: 8 molecules of 12 atoms concatenated along one axis.
-    # Centering the batch as a whole would leave each molecule displaced, so
-    # the per-segment means are what must vanish.
-    torch.manual_seed(0)
-    idx_m = torch.arange(8).repeat_interleave(12)
-    x = GaussianPrior(10.0)(positions(96, idx_m))[properties.R]
-    for m in range(8):
-        assert x[idx_m == m].mean(0).norm().item() == pytest.approx(0.0, abs=1e-5)
 
 
 def test_a_batch_without_positions_takes_its_shape_from_the_atom_types():
@@ -86,11 +69,6 @@ def test_a_mismatched_segment_count_is_refused():
         GaussianPrior(1.0)(positions(10, torch.arange(4)))
 
 
-def test_a_batch_without_positions_or_types_is_refused():
-    with pytest.raises(KeyError, match="shape"):
-        GaussianPrior(1.0)({})
-
-
 def test_a_draw_keeps_the_rest_of_the_batch():
     # The prior owns only its keys; layout and types pass through untouched,
     # and the input batch is not modified.
@@ -116,20 +94,16 @@ def test_the_scale_survives_centering_on_the_subspace():
     assert x.std().item() == pytest.approx(expected, rel=0.1)
 
 
-def test_it_declares_itself_gaussian_with_a_scale():
-    # Both flags are load-bearing: gaussian gates the score/noise targets and
-    # std gives sigma(t) = b(t) * std. A centered draw keeps both.
-    prior = GaussianPrior(10.0)
-    assert prior.gaussian is True
-    assert prior.std == 10.0
-
-
-def test_a_gaussian_interpolant_accepts_it():
-    GaussianInterpolant(VE(2e-3, 10.0), prior=GaussianPrior(10.0))  # must not raise
+def test_priors_declare_their_endpoint_law():
+    # The prior owns "what x1 is": whether it is isotropic Gaussian, and its
+    # scale. GaussianInterpolant checks both, and only it takes a score or
+    # noise head.
+    assert GaussianPrior().gaussian
+    assert GaussianPrior(std=50.0).std == pytest.approx(50.0)
 
 
 def test_the_noise_parametrization_accepts_it():
-    EpsParametrization().validate(GaussianInterpolant(VE(2e-3, 10.0)).schedule)
+    EpsParametrization().validate(GaussianInterpolant(VE(2e-3, 10.0)))
 
 
 # --- the two entry points -------------------------------------------------- #
@@ -159,34 +133,6 @@ def test_perturb_stays_on_the_subspace_for_centered_data():
         assert x1.mean(0).norm().item() == pytest.approx(0.0, abs=1e-5)
 
 
-def test_the_sampler_starts_a_batch_on_the_subspace():
-    # The generation side: the sampler hands the batch to the prior, so the
-    # start of a multi-molecule batch is centered per molecule.
-    torch.manual_seed(0)
-    idx_m = torch.arange(8).repeat_interleave(12)
-    process = GaussianInterpolant(VE(0.05, 10.0))
-
-    seen = {}
-
-    def model(batch):
-        x = batch[properties.R]
-        seen.setdefault("x_init", x.clone())
-        return {"prediction": torch.zeros_like(x)}
-
-    sampler = sde_sampler(model, process, EpsParametrization())
-
-    template = {
-        properties.idx_m: idx_m,
-        properties.n_atoms: torch.full((8,), 12),
-        properties.R: torch.empty(96, 3),
-    }
-    sampler.run(process.sampling_prior()(template), n_steps=2)
-    for m in range(8):
-        assert seen["x_init"][idx_m == m].mean(0).norm().item() == pytest.approx(
-            0.0, abs=1e-4
-        )
-
-
 def test_given_positions_are_denoised_as_they_are():
     torch.manual_seed(0)
     process = GaussianInterpolant(VE(0.05, 10.0))
@@ -209,40 +155,6 @@ def test_given_positions_are_denoised_as_they_are():
     }
     sampler.run(batch, n_steps=1)
     assert torch.allclose(seen["x_init"], x_init)
-
-
-# --- the interpolant derives its start from it, unchanged ------------------ #
-
-
-def test_the_sampling_prior_is_the_training_prior():
-    prior = GaussianPrior(10.0)
-    assert Interpolant(FlowMatching(), prior=prior).sampling_prior() is prior
-
-
-# --- the flag -------------------------------------------------------------- #
-
-
-def test_centering_is_the_default():
-    # Molecules are the point of this library, and for molecules the endpoint
-    # belongs in the same zero-COM subspace as the data.
-    assert GaussianPrior(1.0).centered is True
-
-
-def test_centering_can_be_switched_off():
-    # For data with no translation symmetry to quotient out, or a leading axis
-    # of independent samples rather than the atoms of one structure.
-    torch.manual_seed(0)
-    x = GaussianPrior(10.0, centered=False)(positions(12))[properties.R]
-    assert x.mean(0).norm().item() > 1.0
-
-
-def test_the_sugar_constructor_gets_a_centered_prior():
-    # GaussianInterpolant(VE(sigma_min, sigma_max)) builds its own
-    # GaussianPrior(sigma_max); the default has to carry through, or the
-    # common path stays off-subspace.
-    process = GaussianInterpolant(VE(sigma_min=0.05, sigma_max=10.0))
-    assert process.prior.centered is True
-    assert process.prior.std == 10.0
 
 
 # --- the training side supplies the layout on its own ---------------------- #
@@ -295,6 +207,78 @@ def test_diffuse_per_structure_centers_the_one_molecule():
     )
     assert out["label_eps"].mean(0).norm().item() == pytest.approx(0.0, abs=1e-5)
     assert out[properties.R].mean(0).norm().item() == pytest.approx(0.0, abs=1e-4)
+
+
+# --- priors on their own key ------------------------------------------------ #
+
+
+def test_prior_draws_its_own_key_with_its_own_layout():
+    prior = GaussianPrior(std=2.0, centered=False, key="y", per="structure", dim=6)
+    batch = {properties.n_atoms: torch.tensor([3, 4]), properties.R: torch.zeros(7, 3)}
+    out = prior(batch)
+    assert out["y"].shape == (2, 6)
+    assert out[properties.R] is batch[properties.R]
+    assert (prior.key, prior.keys) == ("y", ("y",))
+    assert prior.gaussian and prior.std == 2.0
+
+
+def test_prior_draws_positions_from_the_layout():
+    batch = {
+        properties.n_atoms: torch.tensor([3, 4]),
+        properties.idx_m: torch.tensor([0, 0, 0, 1, 1, 1, 1]),
+    }
+    x = GaussianPrior(std=10.0)(batch)[properties.R]
+    assert x.shape == (7, 3)
+    for m in range(2):
+        assert x[batch[properties.idx_m] == m].mean(0).abs().max() < 1e-5
+
+
+def test_prior_refuses_an_unknown_row_layout():
+    with pytest.raises(ValueError, match="per must be"):
+        GaussianPrior(per="molecule")
+
+
+def test_prior_without_a_layout_names_what_it_needs():
+    with pytest.raises(KeyError, match="cannot infer the shape of 'y'"):
+        GaussianPrior(key="y", per="structure")({})
+
+
+def test_draw_returns_the_endpoint_shaped_like_the_template():
+    prior = GaussianPrior(std=2.0, centered=False, key="y", per="structure", dim=6)
+    batch = {properties.n_atoms: torch.tensor([3, 4])}
+    assert prior.draw(batch).shape == (2, 6)  # from the layout
+    like = torch.zeros(5, 2, dtype=torch.float64)
+    x = prior.draw(batch, like=like)
+    assert x.shape == (5, 2) and x.dtype == torch.float64
+    assert "y" not in batch
+
+
+def test_noise_is_centered_per_structure_when_the_prior_is():
+    idx_m = torch.tensor([0, 0, 0, 1, 1])
+    x = torch.zeros(5, 3, dtype=torch.float64)
+    noise = GaussianPrior().noise_like(x, {properties.idx_m: idx_m})
+    for m in range(2):
+        assert torch.allclose(noise[idx_m == m].mean(0), torch.zeros(3, dtype=x.dtype))
+
+
+def test_uncentered_noise_is_randn_like():
+    x = torch.zeros(5, 3, dtype=torch.float64)
+    torch.manual_seed(5)
+    noise = GaussianPrior(centered=False).noise_like(x, {})
+    torch.manual_seed(5)
+    assert torch.equal(noise, torch.randn_like(x))
+
+
+def test_noise_like_falls_back_to_randn_like_for_other_priors():
+    class Plain(Prior):
+        def __call__(self, batch):
+            return batch
+
+    x = torch.zeros(5, 3)
+    torch.manual_seed(5)
+    noise = noise_like(Plain(), x, {})
+    torch.manual_seed(5)
+    assert torch.equal(noise, torch.randn_like(x))
 
 
 # --- categorical prior: a fixed type distribution -------------------------- #

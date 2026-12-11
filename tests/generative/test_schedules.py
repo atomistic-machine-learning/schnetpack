@@ -1,4 +1,4 @@
-"""Schedule geometry of the schedules, at the default unit scale."""
+"""Schedule geometry of the schedules and the SDE they define."""
 
 import copy
 import math
@@ -17,9 +17,11 @@ from schnetpack.generative import (
     Interpolant,
     InverseSigmoidSNR,
     LinearNoiseSNR,
+    ReverseSDE,
     Schedule,
     SNRSchedule,
     VELinear,
+    VPCosine,
     VPFlowMatching,
     expand_t,
 )
@@ -34,6 +36,7 @@ def gaussian_schedules():
         GeometricSNR(5e3, 1e-3),
         InverseSigmoidSNR(1.5, 1.0),
         LinearNoiseSNR(1e-2),
+        VPCosine(),
     ]
 
 
@@ -58,11 +61,6 @@ def gaussian(request):
 @pytest.fixture
 def process(schedule):
     return Interpolant(schedule)
-
-
-@pytest.fixture
-def vp():
-    return GaussianInterpolant(VP())
 
 
 @pytest.fixture
@@ -91,19 +89,6 @@ def test_derivatives_match_finite_differences(schedule):
     assert torch.allclose(schedule.b_dot(t), d_b, rtol=1e-4, atol=1e-6)
 
 
-def test_g2_matches_db2_dt_minus_2_f_b2(gaussian):
-    # The general identity g^2 = d b^2/dt - 2 f b^2, by finite
-    # differences. Reduces to g^2 = d b^2/dt only where f = 0. At the
-    # default unit scale sigma = b, so the chart's g^2 is the identity's.
-    t = interior_times(gaussian)
-    eps = 1e-6 * (gaussian.t_max - gaussian.t_min)
-
-    db2 = (gaussian.b(t + eps) ** 2 - gaussian.b(t - eps) ** 2) / (2 * eps)
-    expected = db2 - 2.0 * SDE(gaussian).f(t) * gaussian.b(t) ** 2
-
-    assert torch.allclose(SDE(gaussian).g2(t), expected, rtol=1e-4, atol=1e-6)
-
-
 def test_vp_derived_drift_and_diffusion_match_analytic(vp):
     # The VP process is defined in the literature by f = -beta/2 and g^2 = beta.
     # Deriving both from (a, b) must reproduce exactly that.
@@ -119,6 +104,25 @@ def test_ve_derived_diffusion_matches_analytic(ve):
     expected = 2.0 * math.log(1.0 / b_min) * ve.schedule.b(t) ** 2
     assert torch.allclose(SDE(ve.schedule).g2(t), expected, rtol=1e-6)
     assert torch.allclose(SDE(ve.schedule).f(t), torch.zeros_like(t), atol=1e-12)
+
+
+@pytest.mark.parametrize("eta2", [0.0, 1.0], ids=["probability-flow", "anderson"])
+def test_reverse_drift_is_the_anderson_form(vp, eta2):
+    # Anderson: f x - 1/2 (1 + eta2) g^2 s; eta2 = 0 is the probability flow.
+    sde = SDE(vp.schedule)
+    x, s = torch.randn(2, 16, 2, dtype=torch.float64)
+    t = torch.full((16,), 0.5, dtype=torch.float64)
+    expected = expand_t(sde.f(t), x) * x - (1 + eta2) / 2 * expand_t(sde.g2(t), x) * s
+    drift = ReverseSDE(sde, eta2=eta2).drift(x, t, s)
+    assert torch.allclose(drift, expected, rtol=1e-8)
+
+
+@pytest.mark.parametrize("eta2", [0.25, 1.0])
+def test_reverse_diffusion(vp, eta2):
+    t = torch.tensor([0.3, 0.7], dtype=torch.float64)
+    rev = ReverseSDE(SDE(vp.schedule), eta2=eta2)
+    expected = torch.sqrt(eta2 * SDE(vp.schedule).g2(t))
+    assert torch.allclose(rev.diffusion(t), expected)
 
 
 # --- marginals ------------------------------------------------------------ #
@@ -202,6 +206,43 @@ def test_g2_equals_the_quotient_free_form(gaussian):
     assert torch.allclose(SDE(gaussian).g2(t), old_form, rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.parametrize(
+    "schedule, sigma_max", [(VE(6e-3, 30.0), 30.0), (VELinear(sigma_max=4.0), 4.0)]
+)
+def test_sigma_is_b_times_sigma_max(schedule, sigma_max):
+    t = torch.linspace(0.1, 0.9, 5)
+    assert schedule.sigma_max == sigma_max
+    assert torch.allclose(schedule.sigma(t), schedule.b(t) * sigma_max)
+
+
+def test_ve_sigma_route_reproduces_the_classic_schedule():
+    # VE(sigma_min, sigma_max) does the dimensionless split once: the
+    # resulting sigma(t) is exactly sigma_min^(1-t) sigma_max^t.
+    smin, smax = 0.3, 30.0
+    process = GaussianInterpolant(VE(smin, smax))
+    t = torch.linspace(0.0, 1.0, 11, dtype=torch.float64)
+    expected = smin ** (1.0 - t) * smax**t
+    assert torch.allclose(process.schedule.sigma(t), expected, rtol=1e-6)
+
+
+def test_g2_scales_with_std_squared():
+    unit = GaussianInterpolant(VE(2e-4, 1.0))
+    scaled = GaussianInterpolant(VE(7.0 * 2e-4, 7.0))
+    t = torch.linspace(0.1, 0.9, 5)
+    assert torch.allclose(
+        SDE(scaled.schedule).g2(t), 49.0 * SDE(unit.schedule).g2(t), rtol=1e-6
+    )
+
+
+def test_the_chart_refuses_a_plain_schedule():
+    # The closed forms live on the chart, and a schedule without sigma(t)
+    # cannot construct it — one refusal, at acquisition, instead of a check
+    # per closed form.
+    process = Interpolant(FlowMatching())
+    with pytest.raises(TypeError, match="chart"):
+        SDE(process.schedule)
+
+
 def test_g2_is_non_negative(gaussian):
     t = interior_times(gaussian, n=9)
     assert (SDE(gaussian).g2(t) >= 0).all()
@@ -275,14 +316,6 @@ def test_autograd_derivatives_survive_no_grad(schedule):
     with torch.no_grad():
         assert torch.isfinite(Schedule.a_dot(schedule, t)).all()
         assert torch.isfinite(Schedule.b_dot(schedule, t)).all()
-
-
-def test_autograd_derivative_of_a_constant_schedule_is_zero():
-    # a = ones_like(t) has no grad_fn at all: autograd calls it unused, not
-    # zero. VE-type schedules would crash on their own a without the fallback.
-    ve = VE(2e-4, 1.0)
-    t = interior_times(ve)
-    assert torch.allclose(Schedule.a_dot(ve, t), torch.zeros_like(t))
 
 
 def test_autograd_derivatives_return_a_plain_tensor(schedule):

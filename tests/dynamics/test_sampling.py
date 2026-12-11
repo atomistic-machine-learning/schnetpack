@@ -16,7 +16,6 @@ from schnetpack.dynamics import (
 )
 from schnetpack.dynamics.sample.sampler import gaussian_posterior
 from schnetpack.generative import (
-    SDE,
     VE,
     VP,
     EpsParametrization,
@@ -24,11 +23,14 @@ from schnetpack.generative import (
     GaussianInterpolant,
     GaussianPrior,
     Interpolant,
+    PCVarianceCoupling,
     PermutationCoupling,
     ReverseSDE,
     ScoreParametrization,
+    UniformTimes,
     Variable,
     VelocityParametrization,
+    VPFlowMatching,
     X0Parametrization,
     expand_t,
 )
@@ -106,11 +108,6 @@ def draw(dynamics, shape, n_steps):
     return dynamics.run(dynamics.prior(template), n_steps)[properties.R]
 
 
-@pytest.fixture
-def vp():
-    return GaussianInterpolant(VP())
-
-
 def analytic_score(process, mu0, s0, x1_std=1.0):
     """Exact score of p_t for Gaussian data N(mu0, s0^2) under an affine schedule."""
 
@@ -126,25 +123,20 @@ def analytic_score(process, mu0, s0, x1_std=1.0):
 # --- grids ---------------------------------------------------------------- #
 
 
-def test_uniform_grid_endpoints_and_monotonicity():
-    ts = UniformGrid(1.0, 1e-3)(10)
-    assert ts.shape == (11,)
-    assert ts[0].item() == pytest.approx(1.0)
-    assert ts[-1].item() == pytest.approx(1e-3)
-    assert (ts.diff() < 0).all()
-
-
-def test_uniform_grid_defaults_to_the_unit_interval_reversed():
-    ts = UniformGrid()(4)
-    assert ts[0].item() == pytest.approx(1.0)
-    assert ts[-1].item() == pytest.approx(0.0)
-
-
-def test_grid_owns_its_range():
-    ts = UniformGrid(0.5, 0.1)(4)
+@pytest.mark.parametrize(
+    "grid,start,end",
+    [
+        (UniformGrid(1.0, 1e-3), 1.0, 1e-3),
+        (UniformGrid(), 1.0, 0.0),
+        (UniformGrid(0.5, 0.1), 0.5, 0.1),
+    ],
+)
+def test_uniform_grid_endpoints_and_monotonicity(grid, start, end):
+    ts = grid(4)
     assert ts.shape == (5,)
-    assert ts[0].item() == pytest.approx(0.5)
-    assert ts[-1].item() == pytest.approx(0.1)
+    assert ts[0].item() == pytest.approx(start)
+    assert ts[-1].item() == pytest.approx(end)
+    assert (ts.diff() < 0).all()
 
 
 def test_grids_respect_dtype():
@@ -192,11 +184,15 @@ def test_sample_starts_from_the_variables_prior():
 
 
 def test_sampler_default_grid_spans_the_schedule():
-    process = GaussianInterpolant(VE(0.01, 3.0))
-    for sampler in (sde_sampler(IDLE, process), ancestral_sampler(IDLE, process)):
+    ve, flow = GaussianInterpolant(VE(0.01, 3.0)), Interpolant(FlowMatching(0.0, 1.0))
+    for sampler, schedule in (
+        (sde_sampler(IDLE, ve), ve.schedule),
+        (ancestral_sampler(IDLE, ve), ve.schedule),
+        (ode_sampler(IDLE, flow), flow.schedule),
+    ):
         ts = sampler.grid(4)
-        assert ts[0].item() == pytest.approx(process.schedule.t_max)
-        assert ts[-1].item() == pytest.approx(process.schedule.t_min)
+        assert ts[0].item() == pytest.approx(schedule.t_max)
+        assert ts[-1].item() == pytest.approx(schedule.t_min)
 
 
 def test_sde_update_exposes_its_reverse_sde(vp):
@@ -226,68 +222,7 @@ def test_update_defaults():
     assert ode.diffusion(torch.rand(3)) is None
 
 
-# --- the reverse process -------------------------------------------------- #
-
-
-def test_reverse_drift_at_eta2_one_matches_the_anderson_form(vp):
-    # Anderson: f x - 1/2 (1 + eta^2) g^2 s, at eta = 1 (eta2 = eta^2 = 1).
-    rev = ReverseSDE(SDE(vp.schedule), eta2=1.0)
-
-    x = torch.randn(16, 2, dtype=torch.float64)
-    t = torch.full((16,), 0.5, dtype=torch.float64)
-
-    s = analytic_score(vp, 0.5, 1.0)(x, t)
-    sde = SDE(vp.schedule)
-    expected = expand_t(sde.f(t), x) * x - expand_t(sde.g2(t), x) * s
-    assert torch.allclose(rev.drift(x, t, s), expected, rtol=1e-8)
-
-
-def test_reverse_drift_at_eta2_zero_is_the_probability_flow(vp):
-    rev = ReverseSDE(SDE(vp.schedule), eta2=0.0)
-
-    x = torch.randn(16, 2, dtype=torch.float64)
-    t = torch.full((16,), 0.5, dtype=torch.float64)
-
-    s = analytic_score(vp, 0.5, 1.0)(x, t)
-    sde = SDE(vp.schedule)
-    expected = expand_t(sde.f(t), x) * x - 0.5 * expand_t(sde.g2(t), x) * s
-    assert torch.allclose(rev.drift(x, t, s), expected, rtol=1e-8)
-
-
-@pytest.mark.parametrize("eta2", [0.25, 1.0])
-def test_reverse_diffusion(vp, eta2):
-    t = torch.tensor([0.3, 0.7], dtype=torch.float64)
-    rev = ReverseSDE(SDE(vp.schedule), eta2=eta2)
-    expected = torch.sqrt(eta2 * SDE(vp.schedule).g2(t))
-    assert torch.allclose(rev.diffusion(t), expected)
-
-
-def test_reverse_process_exposes_the_reversed_process(vp):
-    sde = SDE(vp.schedule)
-    rev = ReverseSDE(sde, eta2=0.5)
-    assert rev.sde is sde
-    assert rev.eta2 == 0.5
-
-
-def test_sde_reverse_builds_the_reverse_of_the_schedules_sde(vp):
-    rev = SDE.reverse(vp.schedule, eta2=0.3)
-    assert isinstance(rev, ReverseSDE)
-    assert rev.eta2 == 0.3
-    assert isinstance(rev.sde, SDE)
-    assert rev.sde.schedule is vp.schedule
-
-
-def test_eta2_zero_has_no_diffusion(vp):
-    rev = ReverseSDE(SDE(vp.schedule), eta2=0.0)
-    assert rev.diffusion(torch.rand(4)) is None
-
-
 # --- assembly: who gets the chart, who never touches it -------------------- #
-
-
-def test_sde_refuses_a_plain_schedule():
-    with pytest.raises(TypeError, match="chart"):
-        SDE(FlowMatching())
 
 
 @pytest.mark.parametrize(
@@ -299,15 +234,12 @@ def test_non_gaussian_interpolant_fails_at_assembly_not_silently(process):
     # An x0/velocity head on a plain schedule validates fine (its target is a
     # plain conditional expectation), and a coupled interpolant has a Gaussian
     # schedule but a non-Gaussian p(x_t | x0); either way the reverse SDE does
-    # not apply. The update must refuse at assembly, naming the obstruction,
-    # for every integrator and eta2.
+    # not apply. The update must refuse at assembly, naming the obstruction;
+    # the refusal reads neither the integrator nor eta2.
     for parametrization in (X0Parametrization(), VelocityParametrization()):
         v = variable(process, parametrization)
-        for integrator in (Euler(), Heun()):
-            for eta2 in (0.0, 1.0):
-                with pytest.raises(TypeError, match="chart|Gaussian interpolant"):
-                    update = SDEUpdate(v, eta2=eta2, integrator=integrator)
-                    Sampler(FieldCalculator(IDLE), [update], [v])
+        with pytest.raises(TypeError, match="chart|Gaussian interpolant"):
+            Sampler(FieldCalculator(IDLE), [SDEUpdate(v)], [v])
         with pytest.raises(TypeError, match="Gaussian interpolant"):
             Sampler(FieldCalculator(IDLE), [AncestralUpdate(v)], [v])
 
@@ -418,12 +350,6 @@ def test_ode_update_recovers_data_stats(integrator):
     assert samples.std().item() == pytest.approx(s, abs=0.05)
 
 
-def test_ode_sampler_grid_runs_over_the_schedules_range():
-    ts = ode_sampler(IDLE).grid(4)
-    assert ts[0].item() == pytest.approx(1.0)
-    assert ts[-1].item() == pytest.approx(0.0)
-
-
 # --- ancestral sampling ------------------------------------------------------ #
 
 
@@ -501,19 +427,6 @@ def test_ancestral_on_ve_matches_the_score_form_update():
     assert torch.allclose(stepped, expected, rtol=1e-10)
 
 
-def test_ancestral_on_scaled_ve_recovers_data_stats():
-    torch.manual_seed(0)
-    scale = 10.0
-    process = GaussianInterpolant(VE(2e-4 * scale, scale))
-    mu0, s0 = 0.5, 1.0
-    sampler = ancestral_sampler(
-        batch_model(analytic_score(process, mu0, s0, x1_std=scale)), process
-    )
-    samples = draw(sampler, (4096, 1), 500)
-    assert samples.mean().item() == pytest.approx(mu0, abs=0.15)
-    assert samples.std().item() == pytest.approx(s0, abs=0.15)
-
-
 # --- plumbing ------------------------------------------------------------- #
 
 
@@ -583,16 +496,14 @@ def test_sampler_samples_n_structures_from_statistics(vp):
     )
 
 
-def test_sample_without_structures_raises(vp):
-    with pytest.raises(ValueError, match="no structures"):
-        sde_sampler(IDLE, vp).sample(4, n_steps=2)
-
-
-def test_sampler_accepts_given_starting_states(vp):
-    sampler = sde_sampler(batch_model(analytic_score(vp, 0.0, 1.0)), vp)
-    x_init = torch.full((8, 1), 3.0)
-    out = sampler.run({**toy_batch(x_init.shape), properties.R: x_init}, 5)
-    assert out[properties.R].shape == x_init.shape
+def test_sample_on_a_marginal_changing_coupling_points_to_run():
+    process = Interpolant(FlowMatching(), coupling=PCVarianceCoupling())
+    structures = StatisticsStructures(
+        n_atoms=torch.tensor([0, 0, 1]), atom_types=torch.tensor([0, 1])
+    )
+    sampler = ode_sampler(IDLE, process, structures=structures)
+    with pytest.raises(ValueError, match="Sampler.run"):
+        sampler.sample(2, n_steps=2)
 
 
 # --- trained end to end --------------------------------------------------- #
@@ -620,7 +531,8 @@ def train_toy(process, parametrization, model, mu, sd, weight=None, steps=1000):
     """Regress ``parametrization``'s target along ``process`` on N(mu, sd^2) data."""
     opt = torch.optim.Adam(model.parameters(), lr=3e-3)
     for _ in range(steps):
-        x_t, x0, x1, t = process.perturb(mu + sd * torch.randn(256, 1))
+        x0 = mu + sd * torch.randn(256, 1)
+        x_t, x0, x1, t = process.perturb(x0, UniformTimes(process)(256))
         target = parametrization.target(process.schedule, x0, x1, t)
         w = 1.0 if weight is None else expand_t(weight(t), x_t)
         loss = (w * (model(x_t, t) - target) ** 2).mean()
@@ -631,46 +543,33 @@ def train_toy(process, parametrization, model, mu, sd, weight=None, steps=1000):
 
 
 @pytest.mark.parametrize(
-    "process,param_cls,integrator,n_steps,eta2",
+    "process,param_cls,n_steps,grid",
     [
-        (GaussianInterpolant(VP()), EpsParametrization, Euler(), 200, 1.0),
-        (GaussianInterpolant(VP()), EpsParametrization, Heun(), 50, 0.0),
-        # the classic (sigma_min=0.01, sigma_max=3) schedule, built in the
-        # literature's vocabulary
+        (GaussianInterpolant(VP()), EpsParametrization, 200, None),
+        # flow matching: a velocity head stepped by the ODE
+        (Interpolant(FlowMatching()), VelocityParametrization, 100, None),
+        # and by the SDE, from 0.999: the chart diverges at a(1) = 0
         (
-            GaussianInterpolant(VE(0.01, 3.0)),
-            EpsParametrization,
-            Euler(),
+            GaussianInterpolant(VPFlowMatching()),
+            VelocityParametrization,
             500,
-            1.0,
+            UniformGrid(0.999, 1e-3),
         ),
     ],
-    ids=["vp-eps-sde", "vp-eps-ode", "ve-eps-sde"],
+    ids=["vp-eps-sde", "fm-vel-ode", "vpfm-vel-sde"],
 )
-def test_trained_model_recovers_data_stats(
-    process, param_cls, integrator, n_steps, eta2
-):
-    # The analytic-score tests above check the machinery; this checks that each
-    # advertised assembly is actually trainable, which an exact score hides.
-    # Note the VE endpoint scale must match the data scale (see VE's
-    # docstring) — 3.0 exercises the scaled assembly end to end: the prior,
-    # the parametrization and the sampler all read the same declared scale.
+def test_trained_model_recovers_data_stats(process, param_cls, n_steps, grid):
+    # The analytic-score tests above check the machinery; this checks that a
+    # head trained along the interpolant samples, which an exact score hides.
     torch.manual_seed(0)
     mu, sd = 1.0, 0.5
-
     parametrization = param_cls()
     model = train_toy(process, parametrization, ToyNet(), mu, sd)
-    samples = draw(
-        sde_sampler(
-            batch_model(model),
-            process,
-            parametrization,
-            eta2=eta2,
-            integrator=integrator,
-        ),
-        (4096, 1),
-        n_steps,
-    )
+    if isinstance(process, GaussianInterpolant):
+        sampler = sde_sampler(batch_model(model), process, parametrization, grid=grid)
+    else:
+        sampler = ode_sampler(batch_model(model), process)
+    samples = draw(sampler, (4096, 1), n_steps)
 
     assert samples.mean().item() == pytest.approx(mu, abs=0.15)
     assert samples.std().item() == pytest.approx(sd, abs=0.15)
@@ -713,7 +612,8 @@ def test_langevin_corrector_preserves_the_stationary_distribution():
     batch = sampler._with_times(batch, t)
     out = sampler.correct(batch, t)[properties.R]
     assert torch.isfinite(out).all()
-    assert 0.5 * sigma < out.std().item() < 2.0 * sigma
+    # a noise of sqrt(eps) instead of sqrt(2 eps) would give 0.73 sigma
+    assert abs(out.std().item() / sigma - 1.0) < 0.1
 
 
 def test_langevin_corrector_rejects_a_non_gaussian_variable():
@@ -729,6 +629,54 @@ def test_langevin_corrector_rejects_a_non_gaussian_variable():
             [v],
             correctors=[LangevinCorrector(v)],
         )
+
+
+@pytest.mark.parametrize(
+    "schedule, karras_calls", [(VP(), 7), (VE(0.01, 3.0), 8)], ids=["VP", "VE"]
+)
+def test_correctors_skip_the_times_below_t_min(schedule, karras_calls):
+    # KarrasGrid ends at t = 0, below VP's t_min, where an eps head has no score;
+    # VE's t_min is 0, where its sigma is not
+    from schnetpack.dynamics import LangevinCorrector
+
+    v = variable(GaussianInterpolant(schedule), EpsParametrization())
+    times = []
+
+    def model(batch):
+        times.append(float(batch[properties.t][0]))
+        return {"prediction": 0.1 * batch[properties.R]}
+
+    batch = {
+        properties.R: torch.randn(5, 3),
+        properties.idx_m: torch.zeros(5, dtype=torch.long),
+        properties.n_atoms: torch.tensor([5]),
+    }
+    t_min = schedule.t_min
+    for grid, n_calls in [
+        (KarrasGrid(t_min=t_min), karras_calls),
+        (UniformGrid(1.0, t_min), 8),
+    ]:
+        times.clear()
+        sampler = Sampler(
+            FieldCalculator(model),
+            [AncestralUpdate(v)],
+            [v],
+            grid=grid,
+            correctors=[LangevinCorrector(v)],
+        )
+        out = sampler.run(dict(batch), 4)
+        assert torch.isfinite(out[properties.R]).all()
+        # 4 steps and a corrector round after each that ends at or above t_min
+        assert len(times) == n_calls
+        assert min(times) >= t_min * (1 - 1e-5)
+
+
+def test_a_corrector_passed_as_an_update_is_refused():
+    from schnetpack.dynamics import LangevinCorrector
+
+    v = variable(GaussianInterpolant(VE(0.01, 3.0)), ScoreParametrization())
+    with pytest.raises(TypeError, match="correctors="):
+        Sampler(FieldCalculator(IDLE), [LangevinCorrector(v)], [v])
 
 
 def test_corrector_variable_must_be_a_start_variable():

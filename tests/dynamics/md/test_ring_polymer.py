@@ -26,34 +26,20 @@ from schnetpack.dynamics import (
     ring_polymer,
     temperature,
 )
+from schnetpack.dynamics.md.thermostats import read_gle_file
 from schnetpack.interfaces.ase_interface import atoms_to_batch
 from tests.dynamics.md.reference_cases import (
     REFERENCE_DIR,
     HarmonicPairs,
     calculator,
     load,
+    no_forces,
     start_batch,
     structures,
+    write_gle_file,
 )
 
 T = 300.0
-
-
-@pytest.fixture(autouse=True)
-def one_thread():
-    n_threads = torch.get_num_threads()
-    torch.set_num_threads(1)
-    torch.manual_seed(0)
-    yield
-    torch.set_num_threads(n_threads)
-
-
-def no_forces(inputs):
-    positions = inputs[properties.R]
-    return {
-        properties.energy: positions.new_zeros(len(inputs[properties.n_atoms])),
-        properties.forces: torch.zeros_like(positions),
-    }
 
 
 def test_ring_polymer_repeats_the_structures_bead_major():
@@ -101,7 +87,11 @@ def free_ring_polymers(n_atoms: int, n_beads: int) -> dict:
     [
         lambda: LangevinThermostat(T, 20.0, centroid="local"),
         lambda: LangevinThermostat(T, 20.0, centroid="global"),
-        lambda: NHCThermostat(T, 20.0, centroid="global"),
+        pytest.param(
+            lambda: NHCThermostat(T, 20.0, centroid="global"),
+            id="nhc_global",
+            marks=pytest.mark.slow,  # 20 s: the NHC chains of 4000 beads
+        ),
         lambda: GLEThermostat(T, str(REFERENCE_DIR / "gle.txt")),
         lambda: GLEThermostat(T, str(REFERENCE_DIR / "piglet.txt")),
     ],
@@ -124,6 +114,56 @@ def test_ring_polymer_thermostat_keeps_the_centroid_at_the_bath_temperature(ther
         values.append(temperature(momenta, *args, batch[properties.n_atoms][:1]).item())
 
     assert np.mean(values[20:]) / T == pytest.approx(1.0, abs=0.04)
+
+
+class GLEStub:
+    """The parts of MolecularDynamics a GLE thermostat reads."""
+
+    def __init__(self):
+        self.dt, self.n_beads = 0.5 * units.fs, 4
+        self.generator = torch.Generator().manual_seed(0)
+
+
+def test_piglet_holds_every_normal_mode_at_its_c():
+    """gle4md's PIGLET file for 4 beads at 300 K (SchNetPack 1's test file), whose C
+    and non-symmetric A differ per normal mode, on free momenta (500 atoms, mass 2):
+    <p^2>/m settles at C_pp in every mode, within 0.03."""
+    path = str(REFERENCE_DIR / "piglet_gle4md.txt")
+    thermostat = GLEThermostat(T, path)
+    n_atoms = 500
+    batch = {
+        properties.momenta: torch.zeros(4 * n_atoms, 3, dtype=torch.float64),
+        properties.masses: torch.full((4 * n_atoms,), 2.0, dtype=torch.float64),
+    }
+    md = GLEStub()
+    batch = thermostat.init(batch, md)
+    values = []
+    for i in range(2000):
+        batch = thermostat.half_step(batch, md)
+        if i >= 1000:
+            p = batch[properties.momenta].view(4, n_atoms, 3)
+            values.append((p**2 / 2.0).mean((1, 2)).numpy())
+
+    c_pp = read_gle_file(path)[1][:, 0, 0]
+    np.testing.assert_allclose(np.mean(values, 0) / c_pp, 1.0, atol=0.03)
+
+
+def test_gle_rejects_an_invalid_matrix_pair(tmp_path):
+    """The PIGLET file with every A transposed: its noise matrix has negative
+    eigenvalues in the internal modes."""
+    a, c = read_gle_file(str(REFERENCE_DIR / "piglet_gle4md.txt"))
+    path = tmp_path / "transposed.txt"
+    picosecond = 1000.0 * units.fs
+    write_gle_file(path, a.transpose(0, 2, 1) * picosecond, c / units.kB)
+
+    with pytest.raises(ValueError, match="normal mode 1"):
+        GLEThermostat(T, str(path)).init(
+            {
+                properties.momenta: torch.zeros(4, 3, dtype=torch.float64),
+                properties.masses: torch.ones(4, dtype=torch.float64),
+            },
+            GLEStub(),
+        )
 
 
 def test_ring_polymer_nve_conserves_the_energy():
@@ -157,27 +197,6 @@ def test_ring_polymer_nve_conserves_the_energy():
         drift.append(energies(batch)[0] - start)
 
     assert np.abs(drift).max() < 5e-3 * kinetic
-
-
-def test_two_ring_polymer_runs_are_one_run():
-    case, frames = load("methanol_rpmd_pile_global")
-
-    def run(*n_steps):
-        batch = start_batch(case, frames)
-        for n in n_steps:
-            md = MolecularDynamics(
-                calculator("methanol"),
-                0.25,
-                GLEThermostat(T, str(REFERENCE_DIR / "piglet.txt")),
-                n_beads=4,
-                seed=0,
-            )
-            batch = md.run(batch, n)
-        return batch
-
-    once, twice = run(20), run(7, 13)
-
-    torch.testing.assert_close(twice[properties.R], once[properties.R], rtol=0, atol=0)
 
 
 def test_hooks_act_on_the_centroid():

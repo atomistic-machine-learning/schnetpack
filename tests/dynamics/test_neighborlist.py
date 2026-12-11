@@ -47,7 +47,6 @@ def make_batch_neighbor_list(**kwargs) -> spk.dynamics.BatchNeighborList:
     return spk.dynamics.BatchNeighborList(
         neighbor_list=spk.transform.MatScipyNeighborList(cutoff=CUTOFF),
         cutoff_skin=CUTOFF_SKIN,
-        dtype=torch.float64,
         **kwargs,
     )
 
@@ -347,3 +346,31 @@ def test_split_batch_of_single_atom_structures_round_trips():
 
     assert torch.equal(recollated[properties.Z], inputs[properties.Z])
     assert torch.allclose(recollated[properties.cell], inputs[properties.cell])
+
+
+def test_wrappers_widen_a_copy_of_the_list_they_are_given():
+    # one list wrapped twice, or shared with a distillation list, keeps its cutoff
+    nl = spk.transform.MatScipyNeighborList(CUTOFF)
+    first = spk.dynamics.BatchNeighborList(nl, cutoff_skin=1.0)
+    second = spk.dynamics.BatchNeighborList(nl, cutoff_skin=1.0)
+    spk.transform.DistillationNeighborList(nl, CUTOFF + 2.0, "Ang", "Ang")
+    assert nl._cutoff == CUTOFF
+    assert first.cutoff == second.cutoff == CUTOFF
+
+    rng = np.random.default_rng(0)
+    cluster = Atoms("C40", positions=rng.uniform(0, 8.0, size=(40, 3)))
+    d = second.update(atoms_to_batch([cluster]))[properties.Rij].norm(dim=1)
+    assert len(d) > 0 and (d <= CUTOFF).all()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_the_lists_follow_the_batch_dtype(dtype):
+    # a second call compares cached and current cells in the batch's precision
+    structures = make_structures(pbc=True)
+    nbl = make_batch_neighbor_list()
+    nbl.update(atoms_to_batch(structures, dtype=dtype))
+    for atoms in structures:
+        atoms.positions += 0.01
+    updated = nbl.update(atoms_to_batch(structures, dtype=dtype))
+    assert updated[properties.offsets].dtype == dtype
+    assert updated[properties.Rij].dtype == dtype

@@ -178,7 +178,7 @@ validation loss after every validation pass (``callbacks=adapt_times``). It star
 uniform on that axis, or normal with ``mean`` and ``std``.
 
 A sampler may also draw one time per variable: :class:`IndependentTimes` draws them
-independently, :class:`PathTimes` scales one drawn time by a factor per variable. The network then
+independently. The network then
 reads each variable's time under its own key, and sampling takes one time grid per
 variable (``sample.grids``).
 
@@ -193,7 +193,6 @@ variable (``sample.grids``).
     LogNormalTimes
     AdaptiveTimes
     IndependentTimes
-    PathTimes
 
 
 Variables and views
@@ -202,7 +201,7 @@ Variables and views
 A generated quantity (positions, types, a cell) with its noising, parametrization, head
 and loss, and the view of where it lives in the structure. By default all variables of
 a structure share one time (:class:`Diffuse` writes it under ``STRUCTURE_TIME_KEY``);
-:class:`IndependentTimes` and :class:`PathTimes` give each its own.
+:class:`IndependentTimes` gives each its own.
 
 .. autosummary::
     :toctree: generated

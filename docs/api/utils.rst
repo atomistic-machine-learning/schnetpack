@@ -66,7 +66,6 @@ Helpers
     :nosignatures:
 
     as_dtype
-    int2precision
     str2class
     required_fields_from_properties
 
@@ -81,5 +80,4 @@ Used by the ``spk`` commands; importable for scripts of your own.
     :toctree: generated
     :nosignatures:
 
-    seed_everything
     print_config

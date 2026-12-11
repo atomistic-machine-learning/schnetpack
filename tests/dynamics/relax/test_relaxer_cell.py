@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import torch
 from ase import Atoms
-from ase.build import bulk
+from ase.build import bulk, molecule
 from ase.calculators.emt import EMT
 from ase.constraints import FixAtoms
 from ase.filters import FrechetCellFilter
@@ -113,15 +113,6 @@ def test_a_batch_of_crystals_relaxes_as_ase_relaxes_each_with_its_cell_filter():
         )
 
 
-def test_a_crystal_relaxes_the_same_alone_and_in_a_batch():
-    crystals = make_crystals()
-    in_batch = batch_to_atoms(relaxer().run(to_batch(crystals), MAX_STEPS))
-    for crystal, together in zip(crystals, in_batch):
-        (alone,) = batch_to_atoms(relaxer().run(to_batch([crystal]), MAX_STEPS))
-        np.testing.assert_allclose(alone.cell.array, together.cell.array, atol=1e-10)
-        np.testing.assert_allclose(alone.positions, together.positions, atol=1e-10)
-
-
 def test_a_converged_crystal_is_held_cell_and_positions():
     """A relaxed crystal beside a strained one keeps its cell and its positions while
     the other one relaxes."""
@@ -186,3 +177,23 @@ def test_gradient_descent_relaxes_the_cell_too():
 def test_cell_steps_need_a_stress():
     with pytest.raises(ValueError, match="stress_key"):
         dynamics.LBFGS(HarmonicModel(), relax_cell=True)
+
+
+def test_cell_steps_refuse_a_structure_without_a_cell():
+    start = to_batch([make_crystals()[0], molecule("H2O")])
+    with pytest.raises(ValueError, match=r"structures \[1\]"):
+        relaxer().run(start, MAX_STEPS)
+
+
+def test_the_relaxer_reports_which_structures_passed_its_stop_test():
+    crystals = make_crystals()
+    done = relaxer()
+    done.run(to_batch(crystals), MAX_STEPS)
+    assert done.converged.tolist() == [True, True, True]
+    early = relaxer()
+    early.run(to_batch(crystals), 2)
+    assert not early.converged.any()
+    calculator = ForceCalculator(EMTModel(stress=True), stress_key="stress")
+    descent = dynamics.GradientDescent(calculator, step_size=0.01, relax_cell=True)
+    descent.run(to_batch(crystals[:1]), 2)
+    assert descent.converged is None

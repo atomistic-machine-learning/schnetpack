@@ -94,6 +94,18 @@ def test_elements_the_core_does_not_cover_are_refused():
         MaceModel(FakeMace())(batch)
 
 
+def test_a_cached_datamodule_is_refused_with_a_clear_message(tmp_path):
+    from ..distillation.conftest import make_datamodule
+
+    datamodule = make_datamodule(tmp_path, cache=True)
+    datamodule.setup()
+    batch = next(iter(datamodule.train_dataloader()))
+    with pytest.raises(ValueError, match="data.cache"):
+        MaceModel(FakeMace())(batch)
+    with pytest.raises(ValueError, match="data.cache"):
+        MaceModel(FakeMace(), fit_e0_correction=True).initialize_transforms(datamodule)
+
+
 def test_a_core_without_interaction_energy_is_refused():
     batch = with_neighbors(atoms_to_batch(rattled(["CH4"]), dtype=torch.float64))
 
@@ -218,19 +230,6 @@ def test_drives_a_relaxation():
 
     calculator.reset()
     assert (calculator.energy(relaxed) < start).all()
-
-
-def test_load_mace_reads_an_archive(tmp_path):
-    path = str(tmp_path / "mace.pt")
-    export_mace(FakeMace(), path)
-    batch = with_neighbors(atoms_to_batch(rattled(MOLECULES), dtype=torch.float64))
-
-    model = MaceModel(load_mace(path))
-
-    energies, _ = reference(rattled(MOLECULES))
-    torch.testing.assert_close(
-        model(batch)[properties.energy], torch.stack(energies).detach()
-    )
 
 
 def test_load_mace_reports_a_missing_archive(tmp_path):

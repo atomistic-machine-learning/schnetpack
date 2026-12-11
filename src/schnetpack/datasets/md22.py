@@ -1,4 +1,4 @@
-from schnetpack.datasets.md17 import GDMLDataset
+from schnetpack.datasets.md17 import GDML_ATOMREFS, GDMLDataset
 from schnetpack.transform.base import Transform
 
 __all__ = ["MD22"]
@@ -35,26 +35,14 @@ class MD22(GDMLDataset):
             molecule: name of the molecule
             load_properties: subset of properties to load
             transforms: transform applied to each system separately before batching
-            train_transforms: overrides transform_fn for training
-            val_transforms: overrides transform_fn for validation
-            test_transforms: overrides transform_fn for testing
+            train_transforms: overrides transforms for training
+            val_transforms: overrides transforms for validation
+            test_transforms: overrides transforms for testing
             subset_idx: indices of the subset to load
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...)
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...)
         """
-        atomrefs = {
-            self.energy: [
-                0.0,
-                -313.5150902000774,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                -23622.587180094913,
-                -34219.46811826416,
-                -47069.30768969713,
-            ]
-        }
+        atomrefs = {self.energy: GDML_ATOMREFS}
 
         datasets_dict = {
             "Ac-Ala3-NHMe": "md22_Ac-Ala3-NHMe.npz",

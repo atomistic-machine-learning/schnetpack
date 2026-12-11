@@ -10,7 +10,7 @@ import numpy as np
 from tqdm import tqdm
 
 from schnetpack.data.atoms import DownloadableASEAtomsData
-from schnetpack.datasets.qm7x import download_and_check
+from schnetpack.datasets.download import download_and_check
 from schnetpack.transform.base import Transform
 
 __all__ = ["MP20"]
@@ -83,9 +83,9 @@ class MP20(DownloadableASEAtomsData):
                 downloaded to a temporary directory and deleted after parsing.
             load_properties: subset of properties to load
             transforms: transform applied to each system separately before batching
-            train_transforms: overrides transform_fn for training
-            val_transforms: overrides transform_fn for validation
-            test_transforms: overrides transform_fn for testing
+            train_transforms: overrides transforms for training
+            val_transforms: overrides transforms for validation
+            test_transforms: overrides transforms for testing
             subset_idx: indices of the subset to load
             property_units: dictionary from property to corresponding unit as a string (eV, kcal/mol, ...)
             distance_unit: unit of the atom positions and cell as a string (Ang, Bohr, ...)

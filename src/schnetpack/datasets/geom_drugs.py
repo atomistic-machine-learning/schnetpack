@@ -51,11 +51,12 @@ def iter_msgpack_molecules(tar_path: str) -> Iterator[tuple[str, dict[str, Any]]
 
 class GEOMDrugs(DownloadableASEAtomsData):
     """
-    Conformers of the drug-like molecules of the GEOM dataset [#geom_1]_: 304,466
+    Conformers of the drug-like molecules of the GEOM dataset: 304,466
     molecules with 44.4 atoms on average and 181 at most, each with the conformer
     ensemble that CREST found with GFN2-xTB (about 100 conformers per molecule).
-    GEOM-Drugs is a common benchmark of 3D molecule generation, usually with the
-    30 lowest-energy conformers of each molecule (`num_conformers=30`).
+    GEOM-Drugs [#geom_1]_ is a common benchmark of 3D molecule generation,
+    usually with the 30 lowest-energy conformers of each molecule
+    (`num_conformers=30`).
 
     The conformers of a molecule follow each other, sorted by energy. Stored
     properties:

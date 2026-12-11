@@ -21,13 +21,15 @@ __all__ = ["AtomsLoader", "prune_neighbors"]
 
 def _atoms_collate_fn(batch):
     """
-    Build batch from systems and properties & apply padding
+    Concatenate structures into one batch, without padding: per-atom and
+    per-structure tensors back to back, idx_m from the atom counts, the pair
+    indices shifted to the batch's atoms and the triple indices to its pairs.
 
     Args:
-        examples (list):
+        batch: the structures, each a dict of tensors
 
     Returns:
-        dict[str->torch.Tensor]: mini-batch of atomistic systems
+        the batch as a dict of tensors
     """
     elem = batch[0]
     idx_keys = {structure.idx_i, structure.idx_j, structure.idx_i_triples}

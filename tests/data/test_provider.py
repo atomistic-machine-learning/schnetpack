@@ -1,77 +1,18 @@
 """
-Unit tests for StatsAtomrefProvider's pure interface: constructed from the
-base dataset plus an explicit train index list, it must serve raw-data
-statistics no matter what transforms are attached to the dataset.
+StatsAtomrefProvider's storage of computed entries, and the datamodule's
+pass-through to it. Its statistics on the raw train data are checked through
+the transforms it initializes (test_transform_init, test_stats_e2e).
 """
 
 import numpy as np
 import pytest
-import torch
 
-import schnetpack.properties as structure
 from schnetpack.data import ASEAtomsData
 from schnetpack.data.provider import StatsAtomrefProvider
-from schnetpack.transform import RemoveOffsets
 
-from .conftest import ENERGY, H_ATOMREF, O_ATOMREF
+from .conftest import ENERGY
 
 TRAIN_IDX = list(range(10))
-
-
-def _provider_on_transformed_base(datapath):
-    base = ASEAtomsData(
-        datapath,
-        transforms=[
-            RemoveOffsets(
-                ENERGY,
-                remove_mean=True,
-                is_extensive=True,
-                property_mean=torch.tensor([100.0]),
-            )
-        ],
-    )
-    return StatsAtomrefProvider(base, TRAIN_IDX)
-
-
-def test_provider_serves_raw_stats_for_train_indices(stats_dbpath):
-    provider = _provider_on_transformed_base(stats_dbpath)
-
-    mean, _std = provider.get_stats(ENERGY, True, False)
-
-    raw = ASEAtomsData(stats_dbpath)
-    per_atom = [raw[i][ENERGY] / raw[i][structure.n_atoms] for i in TRAIN_IDX]
-    expected = torch.cat(per_atom).mean()
-    assert torch.allclose(mean.double(), expected.double())
-
-
-def test_provider_estimates_atomrefs_on_raw_train_indices(stats_dbpath):
-    provider = _provider_on_transformed_base(stats_dbpath)
-
-    atomrefs = provider.get_atomrefs(ENERGY, True)[ENERGY]
-
-    from schnetpack.data import estimate_atomrefs
-
-    expected = estimate_atomrefs(
-        ASEAtomsData(stats_dbpath), is_extensive={ENERGY: True}, indices=TRAIN_IDX
-    )[ENERGY]
-    assert torch.count_nonzero(expected) > 0
-    assert torch.allclose(atomrefs, expected)
-
-
-def test_get_atomrefs_strict_returns_dataset_values(stats_dbpath_with_atomrefs):
-    provider = StatsAtomrefProvider(ASEAtomsData(stats_dbpath_with_atomrefs), TRAIN_IDX)
-
-    refs = provider.get_atomrefs(ENERGY, True, estimate=False)[ENERGY]
-
-    assert refs[1] == pytest.approx(H_ATOMREF)
-    assert refs[8] == pytest.approx(O_ATOMREF)
-
-
-def test_get_atomrefs_strict_raises_without_dataset_values(stats_dbpath):
-    provider = StatsAtomrefProvider(ASEAtomsData(stats_dbpath), TRAIN_IDX)
-
-    with pytest.raises(RuntimeError, match=ENERGY):
-        provider.get_atomrefs(ENERGY, True, estimate=False)
 
 
 def test_datamodule_get_atomrefs_passes_estimate_through(

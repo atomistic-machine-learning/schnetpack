@@ -32,20 +32,6 @@ def test_remove_offsets_reads_dataset_atomrefs_from_stats_source(
     assert transform.atomref[8] == pytest.approx(O_ATOMREF)
 
 
-def test_add_offsets_reads_dataset_atomrefs_from_stats_source(
-    stats_dbpath_with_atomrefs,
-):
-    provider = StatsAtomrefProvider(ASEAtomsData(stats_dbpath_with_atomrefs), TRAIN_IDX)
-    transform = AddOffsets(
-        ENERGY, add_atomrefs=True, estimate_atomref=False, is_extensive=True
-    )
-
-    transform.initialize(provider)
-
-    assert transform.atomref[1] == pytest.approx(H_ATOMREF)
-    assert transform.atomref[8] == pytest.approx(O_ATOMREF)
-
-
 def test_strict_atomref_initialization_fails_without_dataset_atomrefs(
     stats_dbpath,
 ):
@@ -97,3 +83,22 @@ def test_datamodule_satisfies_the_stats_source_protocol(
     assert transform.atomref[1] == pytest.approx(H_ATOMREF)
     mean, _std = dm.get_stats(ENERGY, True, True)
     assert torch.allclose(transform.mean, mean)
+
+
+def test_a_mean_after_estimated_atomrefs_is_refused():
+    """The statistics subtract only the dataset's atom references, so a mean
+    after estimated ones would keep the whole energy in the targets."""
+    with pytest.raises(ValueError, match="estimate_atomref"):
+        RemoveOffsets(
+            ENERGY, remove_mean=True, remove_atomrefs=True, estimate_atomref=True
+        )
+    with pytest.raises(ValueError, match="estimate_atomref"):
+        AddOffsets(ENERGY, add_mean=True, add_atomrefs=True, estimate_atomref=True)
+    RemoveOffsets(ENERGY, remove_atomrefs=True, estimate_atomref=True)
+    RemoveOffsets(
+        ENERGY,
+        remove_mean=True,
+        remove_atomrefs=True,
+        estimate_atomref=True,
+        property_mean=torch.zeros(1),
+    )

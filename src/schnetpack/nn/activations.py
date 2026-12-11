@@ -12,7 +12,7 @@ def shifted_softplus(x: torch.Tensor):
     r"""Compute shifted soft-plus activation function.
 
     .. math::
-       y = \ln\left(1 + e^{-x}\right) - \ln(2)
+       y = \ln\left(1 + e^{x}\right) - \ln(2)
 
     Args:
         x (torch.Tensor): input tensor.

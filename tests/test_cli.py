@@ -2,11 +2,13 @@
 runs trained for two epochs on the test QM9 db."""
 
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
 import sys
+from unittest import mock
 
 import ase.io
 import h5py
@@ -23,6 +25,8 @@ from omegaconf import OmegaConf
 
 import schnetpack
 from schnetpack import load_hyperparameters, properties
+from schnetpack.cli import _run_config, main
+from schnetpack.cli import train as spk_train  # its test_checkpoint is no test
 from schnetpack.data import ASEAtomsData, AtomsLoader
 from schnetpack.transform import CastTo32, MatScipyNeighborList, SubtractCenterOfMass
 
@@ -107,7 +111,7 @@ task:
 """
 
 
-def spk(*args, cwd, check=True, pythonpath=None):
+def spk(*args, cwd, pythonpath=None):
     """`spk <args>` in its own process; ``pythonpath`` is a folder it can import from."""
     env = dict(os.environ)
     if pythonpath is not None:
@@ -119,9 +123,28 @@ def spk(*args, cwd, check=True, pythonpath=None):
         text=True,
         env=env,
     )
-    if check:
-        assert result.returncode == 0, result.stderr[-3000:]
+    assert result.returncode == 0, result.stderr[-3000:]
     return result
+
+
+def spk_error(monkeypatch, capsys, *args):
+    """The error of `spk <args>`, run in this process: for a command that fails
+    before it starts work."""
+    monkeypatch.delenv("HYDRA_FULL_ERROR", raising=False)  # else Hydra raises
+    root = logging.getLogger()  # Hydra sets up logging for the command
+    monkeypatch.setattr(root, "handlers", list(root.handlers))
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(sys, "argv", ["spk", *args])
+    __main__ = sys.modules["__main__"]
+    monkeypatch.setattr(__main__, "__spec__", __main__.__spec__)  # main sets it
+    try:
+        main()
+    except SystemExit as exit:
+        assert exit.code == 1
+        return capsys.readouterr().err
+    except Exception as error:  # Hydra re-raises under a tracer (coverage, debugger)
+        return str(error)
+    pytest.fail(f"spk {' '.join(args)} did not fail")
 
 
 def train(root, *overrides):
@@ -153,7 +176,10 @@ QM9 = (
 
 @pytest.fixture(scope="module")
 def qm9_run(tmp_path_factory):
-    return train(tmp_path_factory.mktemp("qm9"), *QM9, "trainer.max_epochs=2", "seed=0")
+    """One epoch, then resumed for a second."""
+    root = tmp_path_factory.mktemp("qm9")
+    train(root, *QM9, "trainer.max_epochs=1")
+    return train(root, *QM9, "trainer.max_epochs=2")
 
 
 @pytest.fixture(scope="module")
@@ -164,10 +190,14 @@ def generative_run(tmp_path_factory):
     return train(root, "experiment=gen", "trainer.max_epochs=2")
 
 
-def test_spk_lists_its_commands(tmp_path):
-    listing = spk(cwd=tmp_path).stdout
+def test_spk_lists_its_commands(monkeypatch, capsys):
+    for argv, code in ((["spk"], 0), (["spk", "fit"], 2)):
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exit:
+            main()
+        assert exit.value.code == code
+    listing = capsys.readouterr().out
     assert "train, test, predict, sample, md, evaluate, convert, deploy" in listing
-    assert spk("fit", cwd=tmp_path, check=False).returncode == 2
 
 
 @pytest.mark.parametrize("trainer", ["default_trainer", "debug_trainer"])
@@ -178,12 +208,32 @@ def test_trainer_config_builds_a_trainer(trainer):
     assert isinstance(hydra.utils.instantiate(config.trainer, logger=False), pl.Trainer)
 
 
-def test_spk_train_keeps_the_random_seed_on_resume(tmp_path):
-    run = train(tmp_path, *QM9, "trainer.max_epochs=1")
+def test_spk_train_without_a_model_fails(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(monkeypatch, capsys, "train", "trainer.accelerator=cpu")
+    assert "experiment=" in error
+
+
+def test_the_train_help_examples_compose():
+    with initialize_config_dir(CONFIG_DIR, version_base="1.2"):
+        help_text = compose("train", return_hydra_config=True).hydra.help.template
+        examples = [
+            line.split()[3:]
+            for line in help_text.splitlines()
+            if line.strip().startswith("> spk train ") and "--config-dir" not in line
+        ]
+        for overrides in examples:
+            compose("train", overrides=overrides)
+
+    assert len(examples) == 2
+    assert "db=mysql" not in help_text
+
+
+def test_spk_train_keeps_the_random_seed_on_resume(qm9_run):
+    run = qm9_run
     seed = yaml.safe_load((run / "config.yaml").read_text())["seed"]
     assert isinstance(seed, int)
 
-    train(tmp_path, *QM9, "trainer.max_epochs=2")
     logs = "".join(p.read_text() for p in run.glob("*.log"))
     logged = re.findall(r"Seed (?:randomly )?with <(\d+)>", logs)
     assert [int(s) for s in logged] == [seed, seed]
@@ -200,19 +250,114 @@ def test_spk_train_keeps_the_random_seed_on_resume(tmp_path):
         assert "hyper_parameters" not in torch.load(checkpoint, weights_only=True)
 
 
+def test_spk_train_reads_relative_paths_from_the_start_folder(tmp_path):
+    os.makedirs(tmp_path / "data")
+    shutil.copy(TEST_QM9, tmp_path / "data" / "qm9.db")
+    relative = ("run.path=runs", "run.data_dir=data", "+data.dataset.download=false")
+    common = (*QM9, "trainer.max_epochs=1", "trainer.accelerator=cpu")
+    spk("train", *common, *relative, "run.id=run", "print_config=False", cwd=tmp_path)
+
+    run = tmp_path / "runs" / "run"
+    assert (run / "split.npz").exists()
+    assert not (run / "runs").exists() and not (run / "data").exists()
+    config = yaml.safe_load((run / "config.yaml").read_text())
+    assert config["run"]["data_dir"] == str(tmp_path / "data")
+
+    # from another folder, without data_dir=: the run's data and split
+    os.makedirs(tmp_path / "elsewhere")
+    result = spk("test", f"run_dir={run}", "device=cpu", cwd=tmp_path / "elsewhere")
+    assert "Writing new split" not in result.stdout + result.stderr
+    assert os.listdir(tmp_path / "elsewhere") == []
+
+    # a split file in the data folder, as the benchmark configs give it
+    shutil.copy(run / "split.npz", tmp_path / "data" / "split.npz")
+    split = "data.split_file=${run.data_dir}/split.npz"
+    spk("train", *common, *relative, "run.id=bench", split, cwd=tmp_path)
+    bench = tmp_path / "runs" / "bench"
+    assert not (bench / "data").exists()
+    assert json.loads((bench / "test_metrics.json").read_text())["n_test"] == 5
+
+
+def test_test_checkpoint_writes_only_on_global_rank_zero(
+    qm9_run, tmp_path, monkeypatch
+):
+    shutil.copy(TEST_QM9, tmp_path / "qm9.db")
+    run = _run_config(qm9_run, tmp_path)
+    (best,) = [c for c in (qm9_run / "checkpoints").glob("*.ckpt") if c.stem != "last"]
+    trainer = pl.Trainer(logger=False, accelerator="cpu", enable_progress_bar=False)
+    path = tmp_path / "m.json"
+    synced = {}
+    log = pl.LightningModule.log
+
+    def record(self, name, value, **kwargs):
+        synced[name] = kwargs.get("sync_dist", False)
+        return log(self, name, value, **kwargs)
+
+    monkeypatch.setattr(pl.LightningModule, "log", record)
+    with mock.patch.object(
+        pl.Trainer, "is_global_zero", new_callable=mock.PropertyMock
+    ) as is_global_zero:
+        is_global_zero.return_value = False
+        spk_train.test_checkpoint(
+            trainer,
+            spk_train._datamodule(run),
+            spk_train._task(run),
+            str(best),
+            str(path),
+        )
+    assert not path.exists()
+
+    spk_train.test_checkpoint(
+        trainer, spk_train._datamodule(run), spk_train._task(run), str(best), str(path)
+    )
+    assert json.loads(path.read_text())["n_test"] == 5
+    # every rank's test loss enters the one written
+    assert synced["test_loss"] is True
+
+
+def test_spk_test_refuses_a_run_without_its_split_file(
+    qm9_run, tmp_path, monkeypatch, capsys
+):
+    copy = tmp_path / "run"
+    shutil.copytree(qm9_run, copy)
+    (copy / "split.npz").unlink()
+    before = (copy / "test_metrics.json").read_bytes()
+
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(monkeypatch, capsys, "test", f"run_dir={copy}", "device=cpu")
+    assert "split file is missing" in error
+    assert not (copy / "split.npz").exists()
+    assert (copy / "test_metrics.json").read_bytes() == before
+
+
+@pytest.mark.slow
+def test_spk_train_starts_every_ddp_rank(tmp_path):
+    """Lightning starts rank 1 itself (about a minute on two CPU ranks)."""
+    run = train(tmp_path, *QM9, "trainer=ddp_debug", "trainer.max_epochs=1", "seed=0")
+
+    assert (run / "train_ddp_process_1.log").exists()
+    assert (run / "best_model" / "model.safetensors").exists()
+    assert json.loads((run / "test_metrics.json").read_text())["n_test"] == 5
+    logs = "".join(p.read_text() for p in run.glob("*.log"))
+    assert logs.count("Best model stored") == 1
+    assert logs.count("Test metrics stored") == 1
+
+
 def test_spk_test_writes_the_test_metrics_spk_train_wrote(qm9_run, tmp_path):
     trained = json.loads((qm9_run / "test_metrics.json").read_text())
     # the data moved since training
     shutil.move(qm9_run.parent.parent / "data", tmp_path / "moved")
 
-    spk(
+    result = spk(
         "test",
         f"run_dir={qm9_run}",
         f"data_dir={tmp_path / 'moved'}",
-        "device=cpu",
         cwd=tmp_path,
     )
     tested = json.loads((qm9_run / "test_metrics.json").read_text())
+
+    # on the run's trainer.accelerator (cpu), also where a GPU is available
+    assert "used: False" in result.stdout + result.stderr
 
     assert os.listdir(tmp_path) == ["moved"]  # no Hydra output folder
     assert trained["checkpoint"].startswith("checkpoints/epoch=")
@@ -230,6 +375,24 @@ def test_spk_test_writes_the_test_metrics_spk_train_wrote(qm9_run, tmp_path):
         assert tested["metrics"][name]["value"] == pytest.approx(
             metric["value"], rel=1e-6
         )
+
+
+def test_a_run_without_a_best_checkpoint_is_tested_on_its_last(tmp_path):
+    # shorter than every_n_epochs: Lightning writes no top-k checkpoint
+    short = ("trainer.max_epochs=2", "+callbacks.model_checkpoint.every_n_epochs=50")
+    run = train(tmp_path, *QM9, *short)
+    assert os.listdir(run / "checkpoints") == ["last.ckpt"]
+    assert (run / "best_model" / "model.safetensors").exists()
+    trained = json.loads((run / "test_metrics.json").read_text())
+    assert trained["checkpoint"] == os.path.join("checkpoints", "last.ckpt")
+
+    spk("test", f"run_dir={run}", "device=cpu", cwd=tmp_path)
+    tested = json.loads((run / "test_metrics.json").read_text())
+    assert tested["checkpoint"] == trained["checkpoint"]
+
+    shutil.rmtree(run)
+    with pytest.raises(AssertionError, match="every_n_epochs"):
+        train(tmp_path, *QM9, *short, "callbacks.model_checkpoint.save_last=False")
 
 
 def test_spk_predict_runs_the_runs_best_model_on_every_structure(qm9_run, tmp_path):
@@ -256,6 +419,31 @@ def test_spk_predict_runs_the_runs_best_model_on_every_structure(qm9_run, tmp_pa
     batch = next(iter(AtomsLoader(dataset, batch_size=len(dataset))))
     expected = model(batch)["energy_U0"].detach()
     torch.testing.assert_close(predicted["energy_U0"], expected)
+
+
+def test_spk_predict_computes_the_forces_of_a_force_model(tmp_path):
+    model_dir = os.path.join(TESTDATA, "model_format_1")
+    spk(
+        "predict",
+        f"model_dir={model_dir}",
+        f"db={TEST_QM9}",
+        "out=predictions",
+        "trainer.accelerator=cpu",
+        cwd=tmp_path,
+    )
+
+    predicted = torch.load(tmp_path / "predictions" / "predictions.pt")
+    model = schnetpack.load_model(model_dir)
+    dataset = ASEAtomsData(
+        TEST_QM9,
+        transforms=[
+            SubtractCenterOfMass(),
+            MatScipyNeighborList(cutoff=float(model.representation.cutoff)),
+            CastTo32(),
+        ],
+    )
+    batch = next(iter(AtomsLoader(dataset, batch_size=len(dataset))))
+    torch.testing.assert_close(predicted["forces"], model(batch)["forces"].detach())
 
 
 def test_spk_sample_samples_the_runs_variables_on_its_test_compositions(
@@ -295,11 +483,13 @@ def test_spk_sample_samples_the_runs_variables_on_its_test_compositions(
 
 
 def test_spk_sample_takes_a_model_folder_and_the_compositions_of_a_db(
-    generative_run, tmp_path
+    generative_run, tmp_path, monkeypatch, capsys
 ):
     model = generative_run / "best_model"
-    failed = spk("sample", f"model_dir={model}", cwd=tmp_path, check=False)
-    assert failed.returncode != 0 and "db=<ASE db>" in failed.stderr
+    monkeypatch.chdir(tmp_path)
+    assert "db=<ASE db>" in spk_error(
+        monkeypatch, capsys, "sample", f"model_dir={model}"
+    )
 
     spk(
         "sample",
@@ -416,15 +606,18 @@ def test_spk_sample_conditions_a_model_and_applies_cfg(conditional_model, tmp_pa
     assert meta["sample"]["condition"] == {"gap": 9.0}
 
 
-def test_spk_sample_takes_cfg_only_for_a_conditional_model(generative_run, tmp_path):
-    failed = spk(
+def test_spk_sample_takes_cfg_only_for_a_conditional_model(
+    generative_run, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(
+        monkeypatch,
+        capsys,
         "sample",
         f"model_dir={generative_run}",
         "sample.cfg_scale=2.0",
-        cwd=tmp_path,
-        check=False,
     )
-    assert failed.returncode != 0 and "needs a conditional model" in failed.stderr
+    assert "needs a conditional model" in error
 
 
 def test_spk_sample_adds_the_guidance_of_an_update(conditional_model, tmp_path):
@@ -525,6 +718,27 @@ def test_spk_md_runs_ring_polymers_and_constant_pressure(argon, overrides):
     assert bool((state[properties.cell] != cell).any()) == npt
 
 
+def test_rpmd_config_sets_the_springs_at_the_thermostat_temperature():
+    def integrator(*overrides):
+        """The rpmd integrator of spk md's config, on a model without forces."""
+        with initialize_config_dir(os.path.join(CONFIG_DIR, "md"), version_base="1.2"):
+            config = compose("md", overrides=[*RPMD, *overrides])
+        build = hydra.utils.instantiate(
+            config.dynamics.integrator, _partial_=True, _convert_="all"
+        )
+        return build(lambda inputs: {})
+
+    pile = (
+        "+dynamics/thermostat=pile_local",
+        "dynamics.thermostat.temperature_bath=500",
+    )
+    assert integrator(*pile).bead_temperature == 500
+    given = integrator("dynamics.integrator.bead_temperature=400")
+    assert given.bead_temperature == 400
+    with pytest.raises(ValueError, match="bead_temperature"):
+        integrator()
+
+
 def test_spk_md_restarts_where_the_run_stopped(argon):
     thermostat = "+dynamics/thermostat=langevin"
     once = md_run(argon, "once", *LJ, thermostat, "dynamics.n_steps=6")
@@ -542,19 +756,50 @@ def test_spk_md_restarts_where_the_run_stopped(argon):
         torch.testing.assert_close(twice[key], once[key], rtol=0, atol=0)
 
 
-def test_spk_md_refuses_a_group_written_without_its_path(argon):
-    result = spk(
-        "md",
-        "out=run",
-        *MD,
-        *LJ,
-        "+dynamic/thermostat=langevin",
-        cwd=argon,
-        check=False,
+def test_spk_md_refuses_a_group_written_without_its_path(argon, monkeypatch, capsys):
+    monkeypatch.chdir(argon)
+    error = spk_error(
+        monkeypatch, capsys, "md", "out=run", *MD, *LJ, "+dynamic/thermostat=langevin"
     )
+    assert "+dynamics/thermostat=langevin" in error
 
-    assert result.returncode != 0
-    assert "+dynamics/thermostat=langevin" in result.stderr
+
+def test_spk_samples_grid_starts_at_the_t_max_of_the_variables():
+    """A grid that sets no t_start starts where the schedule ends, as the
+    Sampler's own default grid: an exploding InverseSigmoidSNR is infinite at 1."""
+    from schnetpack.cli.sample import build_sampler, sample_settings
+
+    target = "schnetpack.generative."
+    schedule = {"_target_": target + "InverseSigmoidSNR", "variance": "exploding"}
+    positions = {
+        "_target_": target + "Variable",
+        "name": "positions",
+        "view": properties.R,
+        "per": "atom",
+        "noising": {"_target_": target + "GaussianInterpolant", "schedule": schedule},
+        "parametrization": {"_target_": target + "EpsParametrization"},
+        "output_key": "eps",
+    }
+
+    dataset = ASEAtomsData(TEST_QM9)
+
+    def first_time(saved):
+        sampler = build_sampler(
+            torch.nn.Identity(),
+            {"positions": positions},
+            sample_settings(saved),
+            dataset,
+            "cpu",
+        )
+        return float(sampler.grids["positions"](4)[0])
+
+    assert first_time({}) == pytest.approx(0.999)
+    assert first_time({"grid": {"t_start": 0.5}}) == pytest.approx(0.5)
+    uniform = {"_target_": "schnetpack.dynamics.UniformGrid"}
+    assert first_time({"grids": {"positions": uniform}}) == pytest.approx(0.999)
+    # a grid without t_start keeps its own times
+    listed = {"_target_": "schnetpack.dynamics.ListGrid", "times": [0.9, 0.5, 0.0]}
+    assert first_time({"grids": {"positions": listed}}) == pytest.approx(0.9)
 
 
 def test_spk_evaluate_writes_one_entry_per_db_to_eval_json(tmp_path):
@@ -576,7 +821,9 @@ def test_spk_evaluate_writes_one_entry_per_db_to_eval_json(tmp_path):
     assert result["uniqueness"] == pytest.approx(2 / 3)
 
 
-def test_spk_evaluate_relaxes_crystals_with_the_calculator_it_is_given(tmp_path):
+def test_spk_evaluate_relaxes_crystals_with_the_calculator_it_is_given(
+    tmp_path, monkeypatch, capsys
+):
     pytest.importorskip("pymatgen")
     pytest.importorskip("smact")
     from ase.build import bulk
@@ -656,9 +903,57 @@ def test_spk_evaluate_relaxes_crystals_with_the_calculator_it_is_given(tmp_path)
     # relaxed with EMT: its own lattice constant of copper, to the stop test
     assert rows[0].toatoms().cell.lengths() == pytest.approx([3.59] * 3, abs=0.01)
 
-    assert (
-        spk("evaluate", "dbs=samples.db", "hull=hull.db", cwd=tmp_path, check=False)
-    ).returncode != 0  # the energies of a hull come from a calculator
+    # the energies of a hull come from a calculator
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(monkeypatch, capsys, "evaluate", "dbs=samples.db", "hull=hull.db")
+    assert "hull= needs calculator=" in error
+
+
+def test_spk_evaluate_counts_as_converged_what_its_relaxer_stopped_on():
+    """A strained Ag crystal the relaxer stops on with fmax 0.05: its largest
+    generalized force (cell rows n log F) is below it, a raw virial row is not."""
+    from schnetpack.cli.evaluate import _relax
+    from schnetpack.dynamics import ForceCalculator
+
+    from .dynamics.relax.test_relaxer_vs_ase import EMTModel
+
+    crystal = bulk("Ag", cubic=True)
+    strain = np.random.default_rng(109).normal(scale=0.08, size=(3, 3))
+    crystal.set_cell(crystal.cell @ (np.eye(3) + strain), scale_atoms=True)
+    crystal.rattle(0.05, seed=109)
+    calculator = ForceCalculator(EMTModel(stress=True), stress_key="stress")
+    assert _relax([crystal], calculator, 0.05, 500, 1)[3] == [True]
+
+
+def test_spk_evaluates_known_crystals_by_the_split_of_the_known_db(tmp_path):
+    """Without split=, the train and val rows of the split in the db's metadata
+    (as MP20 writes it, split 0) are known; without one there, every row."""
+    from ase import Atoms
+
+    from schnetpack.cli.evaluate import _known
+
+    def db(path, metadata):
+        with connect(path) as db:
+            for z in (3, 11, 19):
+                db.write(Atoms([z], cell=[3, 3, 3], pbc=True))
+            db.metadata = metadata
+        return str(path)
+
+    splits = {"splits": {"train": [[0]], "val": [[2]], "test": [[1]]}}
+    known = _known(db(tmp_path / "mp20.db", splits), None)
+    assert [a.get_chemical_symbols() for a in known] == [["Li"], ["K"]]
+    np.savez(tmp_path / "split.npz", train_idx=[0], val_idx=[2], test_idx=[1])
+    known = _known(db(tmp_path / "plain.db", {}), str(tmp_path / "split.npz"))
+    assert [a.get_chemical_symbols() for a in known] == [["Li"], ["K"]]
+    with pytest.warns(UserWarning, match="every crystal"):
+        assert len(_known(str(tmp_path / "plain.db"), None)) == 3
+
+
+def test_spk_evaluate_names_an_empty_db(tmp_path, monkeypatch, capsys):
+    connect(tmp_path / "empty.db").count()  # an ASE db without rows
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(monkeypatch, capsys, "evaluate", "dbs=empty.db")
+    assert "empty.db holds no structures" in error
 
 
 def test_spk_evaluate_matches_predicted_crystals_with_their_truth(tmp_path):
@@ -714,3 +1009,10 @@ def test_spk_convert_updates_the_metadata_of_an_old_db(tmp_path):
     assert meta["_distance_unit"] == "Ang"
     assert meta["_property_unit_dict"] == {"energy": "kcal/mol", "dipole": "Debye"}
     assert dipole.shape == (1, 3)
+
+
+def test_spk_convert_refuses_a_missing_db(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    error = spk_error(monkeypatch, capsys, "convert", "db=missing.db", "distunit=Ang")
+    assert "missing.db" in error
+    assert os.listdir(tmp_path) == []

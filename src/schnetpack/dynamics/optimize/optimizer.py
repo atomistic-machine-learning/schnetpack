@@ -73,6 +73,9 @@ class Optimizer(Dynamics):
     stops before ``n_steps``, so a hook's final
     ``after_step(step == n_steps)`` only fires when the step limit is reached;
     its ``end`` runs either way.
+
+    After :meth:`run`, ``converged`` holds which structures of the final batch
+    pass the stop test, ``(n_structures,)`` boolean; None without ``fmax``.
     """
 
     def __init__(
@@ -99,7 +102,8 @@ class Optimizer(Dynamics):
             fmax: stop criterion on the largest force, in the force's unit;
                 None runs all ``n_steps``
             relax_cell: relax the cell together with the positions; the
-                calculator needs a ``stress_key``
+                calculator needs a ``stress_key``, and every structure a cell
+                of nonzero volume
         """
         if not isinstance(calculator, Calculator):
             calculator = ForceCalculator(calculator)
@@ -121,6 +125,7 @@ class Optimizer(Dynamics):
         self.key = key
         self.fmax = fmax
         self.relax_cell = relax_cell
+        self.converged: torch.Tensor | None = None
 
     def forces(self, batch: Mapping[str, Any]) -> torch.Tensor:
         """
@@ -217,43 +222,61 @@ class Optimizer(Dynamics):
         batch = self.calculator.prepare(batch)
         # a batch without a layout runs as long as nothing asks for one
         idx_m = batch.get(properties.idx_m)
+        if idx_m is None and (self.fmax is not None or self.relax_cell):
+            raise ValueError(
+                f"{type(self).__name__} with fmax or relax_cell treats each "
+                "structure on its own and needs the batch layout (idx_m, n_atoms)"
+            )
         cell0 = cell_rows = None
         if self.relax_cell:
             n_atoms = batch[properties.n_atoms]
             # float64, like the L-BFGS history: the rows are taken from the
             # batch and written back to it on every step
             cell0 = batch[properties.cell].view(-1, 3, 3).double()
+            flat = torch.linalg.det(cell0) == 0
+            if flat.any():
+                raise ValueError(
+                    "relax_cell needs a cell of nonzero volume in every structure; "
+                    f"structures {flat.nonzero().flatten().tolist()} have none"
+                )
             cell_rows = cell0.new_zeros(3 * len(n_atoms), 3)
             structures = torch.arange(len(n_atoms), device=idx_m.device)
             idx_m = torch.cat([idx_m, structures.repeat_interleave(3)])
         state = self.init_state(batch, idx_m)
 
         self.start_run(batch)
-        for i in range(n_steps):
-            converged = self._converged(batch, cell_rows, idx_m)
-            if converged is not None and bool(converged.all()):
-                break
+        try:
+            for i in range(n_steps):
+                converged = self._converged(batch, cell_rows, idx_m)
+                if converged is not None and bool(converged.all()):
+                    break
 
-            batch = self.before_step(batch, i, n_steps)
-            x, forces = self._rows(batch, cell_rows)
-            x_new, state = self.step(batch, x, forces, state)
-            moves = self._moves(batch, converged, idx_m, len(x))
-            if moves is not None:
-                x_new = torch.where(moves.unsqueeze(-1), x_new, x)
-            if cell_rows is None:
-                batch = {**batch, self.key: x_new}
-            else:
-                positions, cell = unpack(x_new, cell0, batch[properties.idx_m], n_atoms)
-                cell_rows = x_new[len(positions) :]
-                batch = {
-                    **batch,
-                    properties.R: positions.to(batch[properties.R].dtype),
-                    properties.cell: cell.to(batch[properties.cell].dtype).view_as(
-                        batch[properties.cell]
-                    ),
-                }
-            batch = self.after_step(batch, i + 1, n_steps)
-        self.end_run(batch)
+                batch = self.before_step(batch, i, n_steps)
+                x, forces = self._rows(batch, cell_rows)
+                x_new, state = self.step(batch, x, forces, state)
+                moves = self._moves(batch, converged, idx_m, len(x))
+                if moves is not None:
+                    x_new = torch.where(moves.unsqueeze(-1), x_new, x)
+                if cell_rows is None:
+                    batch = {**batch, self.key: x_new}
+                else:
+                    positions, cell = unpack(
+                        x_new, cell0, batch[properties.idx_m], n_atoms
+                    )
+                    cell_rows = x_new[len(positions) :]
+                    batch = {
+                        **batch,
+                        properties.R: positions.to(batch[properties.R].dtype),
+                        properties.cell: cell.to(batch[properties.cell].dtype).view_as(
+                            batch[properties.cell]
+                        ),
+                    }
+                batch = self.after_step(batch, i + 1, n_steps)
+            else:  # the step limit: the test at the final batch
+                converged = self._converged(batch, cell_rows, idx_m)
+            self.converged = converged
+        finally:
+            self.end_run(batch)
         return batch
 
     def init_state(self, batch: Mapping[str, Any], idx_m: torch.Tensor | None) -> Any:
@@ -301,7 +324,7 @@ class GradientDescent(Optimizer):
     Gradient descent, x <- x + eps F.
 
     With a physical force ``step_size`` is in Angstrom^2/eV; with a
-    pseudo-force ``F = -grad |x - x0|^2`` it is unitless.
+    pseudo-force ``F = x0 - x = -grad |x - x0|^2 / 2`` it is unitless.
     """
 
     def __init__(

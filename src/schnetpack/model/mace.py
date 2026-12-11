@@ -223,6 +223,8 @@ class MaceModel(AtomisticModel):
         correction if asked to. The fit is stored with the datamodule's
         statistics, keyed by the core's weights, so a resumed run reads it
         back."""
+        if getattr(datamodule, "atoms_cache", None) is not None:
+            raise ValueError(_PADDED)
         super().initialize_transforms(datamodule)
         if not self.fit_e0_correction or self._e0_correction_fitted:
             return
@@ -393,6 +395,13 @@ def _retarget(module: torch.fx.GraphModule, device, dtype) -> None:
     module.recompile()
 
 
+#: padded batches carry padding atoms with Z = 0, which no MACE core covers
+_PADDED = (
+    "MaceModel does not take the padded batches of the cached loader "
+    "(data.cache=true); train it with data.cache=false"
+)
+
+
 def mace_input(
     inputs: dict[str, torch.Tensor], atomic_numbers: torch.Tensor
 ) -> dict[str, torch.Tensor]:
@@ -403,6 +412,8 @@ def mace_input(
         atomic_numbers: the core's element table; MACE's one-hot columns follow
             its order.
     """
+    if properties.atom_mask in inputs:
+        raise ValueError(_PADDED)
     numbers = inputs[properties.Z]
     node_attrs = numbers.unsqueeze(-1) == atomic_numbers
     uncovered = ~node_attrs.any(-1)

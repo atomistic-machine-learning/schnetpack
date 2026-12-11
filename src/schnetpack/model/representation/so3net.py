@@ -2,7 +2,6 @@ from collections.abc import Callable
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 import schnetpack.nn as snn
 import schnetpack.nn.so3 as so3
@@ -30,10 +29,9 @@ class SO3net(nn.Module):
         n_interactions: int,
         lmax: int,
         radial_basis: nn.Module,
-        cutoff_fn: Callable | None = None,
+        cutoff_fn: Callable,
         shared_interactions: bool = False,
         return_vector_representation: bool = False,
-        activation: Callable | None = F.silu,
         nuclear_embedding: nn.Module | None = None,
         electronic_embeddings: list | None = None,
         fused_kernel: bool = False,
@@ -75,7 +73,6 @@ class SO3net(nn.Module):
         self.register_buffer("cutoff", cutoff_fn.cutoff.clone(), persistent=False)
         self.radial_basis = radial_basis
         self.return_vector_representation = return_vector_representation
-        self.activation = activation
 
         # initialize embeddings
         if nuclear_embedding is None:
@@ -155,9 +152,8 @@ class SO3net(nn.Module):
             inputs (dict of torch.Tensor): SchNetPack dictionary of input tensors.
 
         Returns:
-            torch.Tensor: atom-wise representation.
-            list of torch.Tensor: intermediate atom-wise representations, if
-            return_intermediate=True was used.
+            inputs, with the scalar (and, if asked for, multipole) representation
+            added.
         """
         # get tensors from input dictionary
         atomic_numbers = inputs[properties.Z]

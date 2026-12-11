@@ -25,43 +25,15 @@ class AtomisticModel(nn.Module):
     `input = self.postprocess(input)` at the end of its `forward`. The post processors
     will only be applied if `do_postprocessing=True`.
 
-    Example::
-
-        class SimpleModel(AtomisticModel):
-            def __init__(
-                self,
-                representation: nn.Module,
-                output_module: nn.Module,
-                postprocessors: Optional[List[Transform]] = None,
-                input_dtype_str: str = "float32",
-                do_postprocessing: bool = True,
-            ):
-                super().__init__(
-                    input_dtype_str=input_dtype_str,
-                    postprocessors=postprocessors,
-                    do_postprocessing=do_postprocessing,
-                )
-                self.representation = representation
-                self.output_modules = output_modules
-
-                self.collect_derivatives()
-
-            def forward(self, inputs: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
-                inputs = self.initialize_derivatives(inputs)
-
-                inputs = self.representation(inputs)
-                inputs = self.output_module(inputs)
-
-                # apply postprocessing (if enabled)
-                inputs = self.postprocess(inputs)
-                return inputs
-
+    :class:`NeuralNetworkPotential` below is the reference subclass: it calls
+    ``collect_derivatives()`` and ``collect_outputs()`` in ``__init__``, and
+    ``initialize_derivatives``, ``postprocess`` and ``extract_outputs`` in
+    ``forward``.
     """
 
     def __init__(
         self,
         postprocessors: list[Transform] | None = None,
-        input_dtype_str: str = "float32",
         do_postprocessing: bool = True,
     ):
         """
@@ -70,18 +42,16 @@ class AtomisticModel(nn.Module):
                 initialized with training statistics (via
                 `initialize_transforms`), but are not applied during
                 training.
-            input_dtype: The dtype of real inputs as string.
             do_postprocessing: If true, post-processing is activated.
         """
         super().__init__()
-        self.input_dtype_str = input_dtype_str
         self.do_postprocessing = do_postprocessing
         self.postprocessors = nn.ModuleList(postprocessors)
         self.required_derivatives: list[str] | None = None
         self.model_outputs: list[str] | None = None
         self.spk_version = spk.__version__
 
-    def collect_derivatives(self) -> list[str]:
+    def collect_derivatives(self) -> None:
         self.required_derivatives = None
         required_derivatives = set()
         for m in self.modules():
@@ -93,7 +63,7 @@ class AtomisticModel(nn.Module):
         required_derivatives: list[str] = list(required_derivatives)
         self.required_derivatives = required_derivatives
 
-    def collect_outputs(self) -> list[str]:
+    def collect_outputs(self) -> None:
         self.model_outputs = None
         model_outputs = set()
         for m in self.modules():
@@ -149,7 +119,6 @@ class NeuralNetworkPotential(AtomisticModel):
         input_modules: list[nn.Module] | None = None,
         output_modules: list[nn.Module] | None = None,
         postprocessors: list[Transform] | None = None,
-        input_dtype_str: str = "float32",
         do_postprocessing: bool = True,
     ):
         """
@@ -162,11 +131,9 @@ class NeuralNetworkPotential(AtomisticModel):
             postprocessors: Post-processing transforms that may be initialized with
                 training statistics (via `initialize_transforms`), but are not
                 applied during training.
-            input_dtype_str: The dtype of real inputs.
             do_postprocessing: If true, post-processing is activated.
         """
         super().__init__(
-            input_dtype_str=input_dtype_str,
             postprocessors=postprocessors,
             do_postprocessing=do_postprocessing,
         )

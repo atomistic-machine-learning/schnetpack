@@ -101,9 +101,10 @@ class PredictionWriter(BasePredictionWriter):
 
 class ModelCheckpoint(BaseModelCheckpoint):
     """
-    Like the PyTorch Lightning ModelCheckpoint callback,
-    but also saves the best inference model with activated post-processing,
-    to the model folder ``model_path`` (`schnetpack.save_model`).
+    Like the PyTorch Lightning ModelCheckpoint callback, but also saves the best
+    inference model to the model folder ``model_path`` (`schnetpack.save_model`),
+    with post-processing on unless ``do_postprocessing=False``. The final export
+    of ``spk train`` keeps post-processing on either way.
     """
 
     def __init__(self, model_path: str, do_postprocessing=True, *args, **kwargs):
@@ -125,6 +126,33 @@ class ModelCheckpoint(BaseModelCheckpoint):
         super().on_validation_end(trainer, pl_module)
         if not skip and not self._should_save_on_train_epoch_end(trainer):
             self._ensure_last_checkpoint(trainer)
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        # A run folder that moved (a job chain on node-local scratch): Lightning
+        # would drop the best score and the paths, so the next validation
+        # overwrites best_model and last.ckpt becomes last-v1.ckpt. Move the
+        # saved paths into the new folder instead.
+        old = state_dict.get("dirpath")
+        if old is not None and self.dirpath is not None and old != self.dirpath:
+
+            def moved(path):
+                return (
+                    os.path.join(self.dirpath, os.path.relpath(path, old))
+                    if path
+                    else path
+                )
+
+            state_dict = {
+                **state_dict,
+                "dirpath": self.dirpath,
+                "best_model_path": moved(state_dict["best_model_path"]),
+                "kth_best_model_path": moved(state_dict.get("kth_best_model_path")),
+                "last_model_path": moved(state_dict.get("last_model_path")),
+                "best_k_models": {
+                    moved(p): v for p, v in state_dict.get("best_k_models", {}).items()
+                },
+            }
+        super().load_state_dict(state_dict)
 
     def _save_last_checkpoint(self, trainer, monitor_candidates: dict[str, Any]):
         super()._save_last_checkpoint(trainer, monitor_candidates)
@@ -151,7 +179,9 @@ class ModelCheckpoint(BaseModelCheckpoint):
 
         if current == self.best_model_score:
             if self.trainer.strategy.local_rank == 0:
-                self.task.save_model(self.model_path, do_postprocessing=True)
+                self.task.save_model(
+                    self.model_path, do_postprocessing=self.do_postprocessing
+                )
 
 
 class ExponentialMovingAverage(Callback):
@@ -160,6 +190,8 @@ class ExponentialMovingAverage(Callback):
 
     Validation, and thereby checkpoints and the best model, use the EMA average,
     while training continues on the raw weights.
+    Outside a fit (trainer.validate, trainer.test) the callback does nothing:
+    checkpoints written at validation hold the average in their state_dict.
     """
 
     def __init__(self, decay, *args, **kwargs):
@@ -196,6 +228,10 @@ class ExponentialMovingAverage(Callback):
     def on_validation_epoch_start(
         self, trainer: "pl.Trainer", pl_module: AtomisticTask, *args, **kwargs
     ):
+        # trainer.validate without a fit: validate the weights as loaded;
+        # checkpoints saved at validation already hold the average
+        if self.ema is None:
+            return
         # The average is already loaded during the sanity check and when no
         # training step ran since the last validation. Storing again would
         # overwrite the raw weights with the average.
@@ -416,14 +452,10 @@ class AdaptTimes(LossPerTime):
     x_t, sigma / sqrt(a^2 sigma_data^2 + sigma^2), with the spread of the data
     measured on the validation structures (:meth:`noise_share`):
 
-    - ``"gap"``: w (B - L): where the network is ahead of the linear model;
+    - ``"gap"`` (the default): w (B - L): where the network is ahead of the linear
+      model;
     - ``"sym"``: w abs(B - L): where it is ahead of the linear model or behind it
-      (behind: an error that can certainly be removed);
-    - ``"half"``: w L (1 - L / B): where it is ahead of the linear model and still
-      has an error;
-    - ``"loss"``: L: the loss itself (the entropy rate of the path);
-    - ``"progress"``: w times the decrease of L per factor e of training, the slope
-      of L against ln(pass) over the last half of the validation passes.
+      (behind: an error that can certainly be removed).
 
     Each is divided by P, cut at 0 and summed over the outputs. ``fit="normal"``
     replaces the rule's density by the normal density on the axis with its mean
@@ -444,7 +476,7 @@ class AdaptTimes(LossPerTime):
 
     def __init__(
         self,
-        rule: str = "sym",
+        rule: str = "gap",
         floor: float = 0.1,
         fit: str | None = None,
         log_file: str | None = "time_sampler.jsonl",
@@ -452,7 +484,7 @@ class AdaptTimes(LossPerTime):
     ):
         """
         Args:
-            rule: "gap", "sym", "half", "loss" or "progress"
+            rule: "gap" or "sym"
             floor: share of the probability spread evenly over the axis
             fit: "normal": the normal density with the rule's mean and spread;
                 None: the rule's density per bin
@@ -460,7 +492,7 @@ class AdaptTimes(LossPerTime):
                 directory (spk train's run folder); None: none
             plot: log the figure of :class:`LossPerTime` per pass
         """
-        if rule not in ("gap", "sym", "half", "loss", "progress"):
+        if rule not in ("gap", "sym"):
             raise ValueError(f"unknown rule {rule!r}")
         if fit not in (None, "normal"):
             raise ValueError(f"fit must be 'normal' or None, not {fit!r}")
@@ -468,7 +500,6 @@ class AdaptTimes(LossPerTime):
             raise ValueError(f"floor must be a share, got {floor}")
         super().__init__(even_times=True, log_file=log_file, plot=plot)
         self.rule, self.floor, self.fit = rule, floor, fit
-        self._passes: list[torch.Tensor] = []  # "progress": the loss of every pass
         self._to_load: dict | None = None
 
     def _axis(self, diffuse):
@@ -479,7 +510,6 @@ class AdaptTimes(LossPerTime):
     def on_fit_start(self, trainer, pl_module):
         if self._to_load is not None:  # Lightning restores callbacks before this
             self.axis.set_probs(self._to_load["probs"])
-            self._passes = list(self._to_load.get("passes", []))
             self._to_load = None
 
     def noise_share(self, spread: torch.Tensor) -> torch.Tensor:
@@ -510,20 +540,8 @@ class AdaptTimes(LossPerTime):
         weight = self.noise_share(measured["spread"]).sqrt()
         if self.rule == "gap":
             density = weight * (baseline - loss)
-        elif self.rule == "sym":
-            # an error above the label's power counts as the power
+        else:  # "sym": an error above the label's power counts as the power
             density = weight * (baseline - loss).abs().clamp(max=power)
-        elif self.rule == "half":
-            density = weight * loss * (1.0 - loss / baseline.clamp(min=1e-30))
-        elif self.rule == "loss":
-            density = loss
-        else:
-            self._passes.append(loss)
-            n = len(self._passes)
-            recent = torch.stack(self._passes[(n - 1) // 2 :])
-            x = torch.arange((n - 1) // 2 + 1, n + 1, dtype=loss.dtype).log()
-            x = (x - x.mean())[:, None, None]
-            density = -weight * (x * recent).sum(0) / (x * x).sum().clamp(min=1e-30)
         # over the outputs, in the bins that have rows
         density = ((density / power).clamp(min=0.0) * seen).sum(0)
         n, total = density.shape[0], float(density.sum())
@@ -547,10 +565,7 @@ class AdaptTimes(LossPerTime):
     def state_dict(self):
         if self.axis is None:
             return {}
-        state = {"probs": self.axis.probs}
-        if self._passes:
-            state["passes"] = torch.stack(self._passes)
-        return state
+        return {"probs": self.axis.probs}
 
     def load_state_dict(self, state_dict):
         self._to_load = state_dict if "probs" in state_dict else None

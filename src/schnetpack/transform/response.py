@@ -13,9 +13,6 @@ class SplitShielding(Transform):
     Transform for splitting shielding tensors by atom types.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def __init__(
         self,
         shielding_key: str,

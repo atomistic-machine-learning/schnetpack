@@ -36,7 +36,6 @@ globals:
 
 data:
   dataset:
-    apikey: null  # the db exists: nothing to download
     load_properties:
       - ${globals.property}
     transforms:

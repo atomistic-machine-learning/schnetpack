@@ -31,7 +31,7 @@ from schnetpack.objectives import (
 )
 from schnetpack.units import *
 
-__version__ = "3.0.0"
+__version__ = "3.0.0rc1"
 
 
 def __getattr__(name):

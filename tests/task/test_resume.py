@@ -41,7 +41,15 @@ def make_task():
     return AtomisticTask(model=model, outputs=[output], optimizer_args={"lr": 1e-3})
 
 
-def fit(run_dir, max_epochs, ckpt_path=None, ema=False, cached=False):
+def fit(
+    run_dir,
+    max_epochs,
+    ckpt_path=None,
+    ema=False,
+    cached=False,
+    batch_size=2,
+    num_train=12,
+):
     """One spk train-like process: seed, build everything, fit (or resume)."""
     pl.seed_everything(SEED, workers=True)
     # with cache=True, the training order comes from a generator of its own
@@ -51,8 +59,8 @@ def fit(run_dir, max_epochs, ckpt_path=None, ema=False, cached=False):
             load_properties=["energy_U0"],
             transforms=[trn.ASENeighborList(cutoff=5.0)],
         ),
-        batch_size=2,
-        num_train=12,
+        batch_size=batch_size,
+        num_train=num_train,
         num_val=4,
         split_file=str(run_dir / "split.npz"),
         batch_transforms=[trn.CastTo32()],
@@ -85,8 +93,10 @@ def fit(run_dir, max_epochs, ckpt_path=None, ema=False, cached=False):
     return task, checkpoint
 
 
-@pytest.mark.parametrize("cached", [False, True], ids=["uncached", "cached"])
-@pytest.mark.parametrize("ema", [False, True], ids=["plain", "ema"])
+# EMA and the cache's shuffling resume apart: one case without either, one with both
+@pytest.mark.parametrize(
+    "ema, cached", [(False, False), (True, True)], ids=["plain", "ema-cached"]
+)
 def test_resumed_training_matches_uninterrupted(tmp_path, ema, cached):
     """Stopping after 2 epochs and resuming from last.ckpt (loaded weights-only)
     in a new, re-seeded process must give the same weights as training 4 epochs
@@ -103,7 +113,18 @@ def test_resumed_training_matches_uninterrupted(tmp_path, ema, cached):
         assert torch.equal(value, resumed.state_dict()[name]), name
 
 
-def test_checkpoint_loads_weights_only_into_a_task_built_from_code(tmp_path):
+def test_a_resumed_cached_run_keeps_the_epoch_length(tmp_path):
+    """The order seed of the cached route is drawn after the split, which draws
+    from the global generator only when it writes the split file: the resumed
+    run, which finds the file, must still pack the epochs of the first."""
+    kwargs = dict(cached=True, batch_size=5, num_train=10)
+    reference, _ = fit(tmp_path / "uninterrupted", 4, **kwargs)
+    _, first = fit(tmp_path / "resumed", 2, **kwargs)
+    resumed, _ = fit(tmp_path / "resumed", 4, first.last_model_path, **kwargs)
+    assert resumed.global_step == reference.global_step
+    for name, value in reference.state_dict().items():
+        assert torch.equal(value, resumed.state_dict()[name]), name
+
     """No pickled model or hyperparameters in the checkpoint: the task is built
     again and takes the checkpoint's state, with the RNG left alone."""
     trained, checkpoint = fit(tmp_path, max_epochs=1)

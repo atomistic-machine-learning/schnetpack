@@ -4,4 +4,6 @@ time_step: 0.2  # fs
 thermostat: ${dynamics.thermostat}
 barostat: ${dynamics.barostat}
 n_beads: ${system.n_replicas}
-bead_temperature: 300.0  # K: sets the springs between the beads
+# K, sets the springs between the beads; default: the thermostat's
+# temperature_bath; give it for a run without a thermostat
+bead_temperature: null

@@ -20,13 +20,16 @@ the PyTorch Lightning Trainer.
 """
 
 from collections.abc import Collection
+from typing import TYPE_CHECKING
 
 import torch
 from torch import nn as nn
-from torchmetrics import Metric
 
 from schnetpack import properties
 from schnetpack.model.base import AtomisticModel
+
+if TYPE_CHECKING:  # torchmetrics loads matplotlib; keep it out of `import schnetpack`
+    from torchmetrics import Metric
 
 __all__ = [
     "ModelOutput",
@@ -123,7 +126,7 @@ class ModelOutput(nn.Module):
         name: str,
         loss_fn: nn.Module | None = None,
         loss_weight: float = 1.0,
-        metrics: dict[str, Metric] | None = None,
+        metrics: dict[str, "Metric"] | None = None,
         masks: list[LossMask] | None = None,
         target_property: str | None = None,
     ):

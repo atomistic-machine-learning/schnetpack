@@ -10,11 +10,20 @@ import torch
 from torch.utils.data import BatchSampler
 
 from schnetpack.data.atoms import ASEAtomsData
-from schnetpack.data.cache import ArrayStats, AtomsCache
+from schnetpack.data.cache import AtomsCache
 from schnetpack.data.loader import AtomsLoader
-from schnetpack.data.provider import StatsAtomrefProvider, train_partition_fingerprint
+from schnetpack.data.provider import (
+    ArrayStats,
+    StatsAtomrefProvider,
+    train_partition_fingerprint,
+)
 from schnetpack.data.sampler import BudgetBatches
-from schnetpack.data.splitting import RandomSplit, SplittingStrategy, splitting_lock
+from schnetpack.data.splitting import (
+    RandomSplit,
+    SplittingStrategy,
+    absolute_split_sizes,
+    splitting_lock,
+)
 from schnetpack.transform.base import Transform
 
 __all__ = ["AtomsDataModule"]
@@ -226,7 +235,7 @@ class AtomsDataModule(pl.LightningDataModule):
         # Statistics are a pure function of (dataset, train partition); the
         # fingerprint identifies that partition, e.g. for persisted stats.
         self.train_fingerprint = train_partition_fingerprint(
-            len(self.dataset), self.train_idx
+            self.dataset, self.train_idx
         )
 
         # The split label activates the per-split transform selection of
@@ -272,7 +281,8 @@ class AtomsDataModule(pl.LightningDataModule):
             return AtomsCache.from_dataset(ds, self.num_workers)
         # under a file lock: of several processes (DDP) one makes the cache
         cache_dir = os.fspath(self.cache_dir).rstrip("/")
-        with fasteners.InterProcessLock(cache_dir + ".lock"):
+        folder, name = os.path.split(cache_dir)
+        with fasteners.InterProcessLock(os.path.join(folder, f".{name}.lock")):
             if os.path.exists(os.path.join(cache_dir, "meta.json")):
                 cache = AtomsCache.load(cache_dir)
                 if len(cache) != len(ds):
@@ -333,11 +343,17 @@ class AtomsDataModule(pl.LightningDataModule):
 
     def state_dict(self) -> dict[str, Any]:
         # With cache=True, the training order comes from a generator of its own
-        # (BudgetBatches), which a resumed run has to continue. Without a cache,
-        # the order comes from torch's global generator, which the task restores.
+        # (BudgetBatches), which a resumed run has to continue, with the number
+        # of batches per epoch: its seed is drawn after the split, which draws
+        # from the global generator only when it writes the split file. Without
+        # a cache, the order comes from torch's global generator, which the task
+        # restores.
         batches = getattr(self.loaders.get("train"), "batch_sampler", None)
         if isinstance(batches, BudgetBatches):
-            return {"train_order": batches.rng.bit_generator.state}
+            return {
+                "train_order": batches.rng.bit_generator.state,
+                "n_batches": batches.n_batches,
+            }
         return {}
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
@@ -345,6 +361,8 @@ class AtomsDataModule(pl.LightningDataModule):
         if "train_order" in state_dict:
             batches = self.loaders["train"].batch_sampler
             batches.rng.bit_generator.state = state_dict["train_order"]
+            # a checkpoint from before it was stored keeps this run's length
+            batches.n_batches = state_dict.get("n_batches", batches.n_batches)
 
     def teardown(self, stage: str | None = None) -> None:
         # Transforms with external resources (e.g. cached neighbor lists)
@@ -386,22 +404,9 @@ class AtomsDataModule(pl.LightningDataModule):
         )
 
         with lock:
-            total_size = len(self.dataset)
-
-            def _to_abs(x: int | float | None) -> int | None:
-                if x is None:
-                    return None
-                if isinstance(x, float) and x <= 1.0:
-                    return int(x * total_size)
-                return int(x)
-
-            num_train = _to_abs(self.num_train)
-            num_val = _to_abs(self.num_val)
-            num_test = _to_abs(self.num_test)
-
-            self.num_train = num_train
-            self.num_val = num_val
-            self.num_test = num_test
+            # the sizes go to the strategy as given: it decides what a fraction
+            # counts (GroupSplit: groups)
+            requested = (self.num_train, self.num_val, self.num_test)
 
             if self.split_file is not None and os.path.exists(self.split_file):
                 log.info(f"Loading existing split from {self.split_file}")
@@ -412,28 +417,31 @@ class AtomsDataModule(pl.LightningDataModule):
 
                 # Validate a pre-existing split file against the requested
                 # sizes; a stale split.npz would otherwise be used silently.
-                if num_train and num_train != len(self.train_idx):
-                    raise ValueError(
-                        f"Split file was given, but `num_train ({num_train})"
-                        f" != len(train_idx)` ({len(self.train_idx)})!"
-                    )
-                if num_val and num_val != len(self.val_idx):
-                    raise ValueError(
-                        f"Split file was given, but `num_val ({num_val})"
-                        f" != len(val_idx)` ({len(self.val_idx)})!"
-                    )
-                if num_test and num_test != len(self.test_idx):
-                    raise ValueError(
-                        f"Split file was given, but `num_test ({num_test})"
-                        f" != len(test_idx)` ({len(self.test_idx)})!"
-                    )
+                # Files without the sizes they were made with are checked
+                # against their lengths.
+                saved = (
+                    split_data["sizes"].tolist()
+                    if "sizes" in split_data
+                    else [None] * 3
+                )
+                parts = (self.train_idx, self.val_idx, self.test_idx)
+                for name, x, s, idx in zip(
+                    ("num_train", "num_val", "num_test"), requested, saved, parts
+                ):
+                    if x is None or x < 0 or x == s:
+                        continue
+                    if absolute_split_sizes(len(self.dataset), [x])[0] != len(idx):
+                        raise ValueError(
+                            f"Split file was given, but `{name}` ({x}) does not match "
+                            f"the {len(idx)} structures in it!"
+                        )
                 return
 
-            if num_train is None or num_val is None:
+            if self.num_train is None or self.num_val is None:
                 raise ValueError("num_train and num_val must be set if no split file.")
 
             train_idx, val_idx, test_idx = self.splitting.split(
-                self.dataset, num_train, num_val, num_test
+                self.dataset, *requested
             )
 
             self.train_idx = train_idx
@@ -447,6 +455,9 @@ class AtomsDataModule(pl.LightningDataModule):
                     train_idx=train_idx,
                     val_idx=val_idx,
                     test_idx=test_idx,
+                    sizes=np.array(
+                        [np.nan if x is None else x for x in requested], dtype=float
+                    ),
                 )
 
     def _setup_sampler(self, sampler_cls, sampler_args, dataset):

@@ -1,5 +1,6 @@
 """spk sample: sample structures with a generative model (``configs/sample.yaml``)."""
 
+import inspect
 import logging
 import os
 import shutil
@@ -181,9 +182,25 @@ def build_sampler(model, generative: dict, sample, dataset, device):
     condition = {key: float("nan") for key in condition_keys}
     condition.update(sample.condition or {})
 
-    grid = hydra.utils.instantiate(sample.grid)
+    # a grid that sets no t_start starts at the smallest t_max of its variables,
+    # as the Sampler's own default grid: a schedule may not be defined at t = 1
+    # (an unknown name is the Sampler's to report; a grid without t_start, such
+    # as ListGrid, keeps its own times)
+    def grid_of(config, names):
+        if (
+            config is None
+            or "t_start" in config
+            or not set(names) <= variables.keys()
+            or "t_start"
+            not in inspect.signature(hydra.utils.get_class(config._target_)).parameters
+        ):
+            return hydra.utils.instantiate(config)
+        t_max = min(variables[name].noising.schedule.t_max for name in names)
+        return hydra.utils.instantiate(config, t_start=t_max)
+
+    grid = grid_of(sample.grid, list(sample.updates))
     if sample.get("grids") is not None:
-        grid = hydra.utils.instantiate(sample.grids, _convert_="all")
+        grid = {name: grid_of(config, [name]) for name, config in sample.grids.items()}
 
     def write_condition(batch):
         n_structures = batch[properties.n_atoms].shape[0]

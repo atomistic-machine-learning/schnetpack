@@ -6,7 +6,7 @@ A calculator runs a model for one family of drivers:
 - :class:`ForceCalculator` hands the time-free drivers a force at the
   current structures. Its ``kind`` says which: a *physical* force, the
   negative gradient of an energy, in eV/Angstrom; or a *pseudo* force, a
-  displacement such as GPFF's 2 (x0 - x), in Angstrom, with no energy
+  displacement x0 - x, in Angstrom, with no energy
   behind it. It adds its :mod:`~schnetpack.dynamics.guidance` terms to the
   forces, so a driver sees only the guided force.
 - :class:`FieldCalculator` hands the
@@ -43,6 +43,7 @@ from schnetpack.model.ensemble import NNEnsemble
 from schnetpack.model.utils import activate_model_stress
 from schnetpack.uncertainty import AbsoluteUncertainty, Uncertainty
 from schnetpack.units import convert_units
+from schnetpack.utils import as_dtype
 
 __all__ = [
     "Calculator",
@@ -81,7 +82,7 @@ class Calculator:
         model: str | Callable[[dict[str, torch.Tensor]], dict[str, torch.Tensor]],
         neighbor_list: Callable[[dict], dict] | None = None,
         device: torch.device | None = None,
-        dtype: torch.dtype | None = None,
+        dtype: torch.dtype | str | None = None,
         enable_grad: bool = False,
         cache_last: bool = False,
         compile: bool = False,
@@ -95,10 +96,14 @@ class Calculator:
                 neighbor list of the current structures. Without one, the
                 batch's own neighbor keys are used as they are, which is
                 stale for a cutoff list once the structures move.
-            device: device to run on; the model and every batch are moved
-                there (default: leave both where they are)
-            dtype: floating dtype to run in; the model and the floating
-                tensors of every batch are cast to it (default: unchanged)
+            device: device to run on; the model is moved there at
+                construction, and a batch by :meth:`prepare`, which every
+                driver calls once per run. A direct call, ``forces()`` or
+                ``energy()`` uses the batch as given, so call :meth:`prepare`
+                first (default: leave both where they are)
+            dtype: floating dtype to run in, or its name ("float64"); the
+                model is cast at construction, the floating tensors of a batch
+                by :meth:`prepare`, as for ``device`` (default: unchanged)
             enable_grad: run the model with autograd enabled, for models that
                 differentiate their outputs (forces from an energy)
             cache_last: remember the outputs of the last call and return them
@@ -110,6 +115,8 @@ class Calculator:
         """
         if isinstance(model, str):
             model = _load_model(model)
+        if dtype is not None:
+            dtype = as_dtype(dtype)
         if isinstance(model, nn.Module) and (device is not None or dtype is not None):
             model = model.to(device=device, dtype=dtype)
         if compile:
@@ -208,8 +215,8 @@ class ForceCalculator(Calculator):
       is reported rather than run on. Runs with autograd enabled by default,
       for models that differentiate their energy.
     - ``"pseudo"``: a displacement toward the data with no energy behind it,
-      such as GPFF's F = 2 (x0 - x). It is a length, so it comes back in
-      Angstrom. The model sees the path time 0 under ``time_key``: a
+      F = x0 - x (half of GPFF's 2 (x0 - x)). It is a length, so it comes
+      back in Angstrom. The model sees the path time 0 under ``time_key``: a
       time-free driver has no noise level to report.
 
     :meth:`forces` adds the guidance terms — restraints such as
@@ -218,19 +225,20 @@ class ForceCalculator(Calculator):
     the energies of the terms that have one; the outputs of a plain call are
     the model's alone. On a physical force the weight is a plain
     factor. A pseudo-force is minus the gradient of the pseudo-energy
-    ||x - x0||^2, in Angstrom^2, and a term of energy E enters it as w E: the
+    ||x - x0||^2 / 2, in Angstrom^2, and a term of energy E enters it as w E: the
     weight converts eV to Angstrom^2, so it is in Angstrom^2/eV, and the
     weighted term w F is in Angstrom like the pseudo-force.
 
-    The positions and the cell are converted to the model's units on the copy
-    the model is handed — before the neighbor list, whose cutoff is in the
-    model's units — and the energy, forces and stress back from them. Any
+    The positions, the cell and the offsets of a neighbor list the batch
+    carries are converted to the model's units on the copy the model is handed
+    — before the neighbor list, whose cutoff is in the model's units — and the
+    energy, forces and stress back from them. Any
     other output is returned as the model reported it. With the default
     ``position_unit`` of Angstrom nothing is converted, which is also how a
     pseudo-force model trained on data in Angstrom runs.
 
     The drivers read ``kind`` for the defaults that depend on it: the L-BFGS
-    starting curvature (70 eV/Angstrom^2 or 2) and the unit of the stop
+    starting curvature (70 eV/Angstrom^2 or 1) and the unit of the stop
     tolerance (eV/Angstrom or Angstrom).
     """
 
@@ -358,7 +366,7 @@ class ForceCalculator(Calculator):
                 **batch,
                 **{
                     key: batch[key] / self.position_conversion
-                    for key in (properties.R, properties.cell)
+                    for key in (properties.R, properties.cell, properties.offsets)
                     if key in batch
                 },
             }
@@ -535,7 +543,8 @@ class EnsembleCalculator(ForceCalculator):
                 returned unconverted
 
         Remaining keyword arguments are ``guidance`` and those of
-        :class:`Calculator`.
+        :class:`Calculator`, except ``compile``: a compiled potential takes one
+        :class:`~schnetpack.model.AtomisticModel`, not an ensemble.
         """
         loaded = nn.ModuleList(
             [
@@ -578,12 +587,17 @@ class EnsembleCalculator(ForceCalculator):
 
     @staticmethod
     def _resolve(models) -> list:
-        """A directory of trained models is expanded; anything else is a list."""
+        """A directory of trained models is expanded to the best_model of each
+        run folder in it (other entries are skipped); anything else is a list."""
         if isinstance(models, str):
-            return [
+            paths = [
                 os.path.join(models, run, "best_model")
                 for run in sorted(os.listdir(models))
+                if os.path.exists(os.path.join(models, run, "best_model"))
             ]
+            if not paths:
+                raise ValueError(f"{models} holds no <run>/best_model")
+            return paths
         return list(models)
 
     def _evaluate(self, batch: Mapping[str, Any]) -> dict[str, torch.Tensor]:

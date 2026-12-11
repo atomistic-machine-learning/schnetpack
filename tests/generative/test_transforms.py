@@ -13,14 +13,14 @@ from schnetpack.generative import (
     GaussianPrior,
     Interpolant,
     KeyView,
-    PermutationCoupling,
+    PseudoForceParametrization,
     ScoreParametrization,
     Variable,
-    VELinear,
     VelocityParametrization,
     X0Parametrization,
     expand_t,
 )
+from tests.generative.test_variables import cell_like
 
 
 def structure(n_atoms=7):
@@ -45,28 +45,6 @@ def positions(process, parametrization=None, name="positions"):
     )
 
 
-def cell_like(view="y"):
-    """A per-structure variable of width 6 on VP, like the cell's parameters."""
-    return Variable(
-        name="cell",
-        view=view,
-        per="structure",
-        noising=GaussianInterpolant(
-            VP(),
-            prior=GaussianPrior(
-                std=1.0, centered=False, key="y", per="structure", dim=6
-            ),
-        ),
-        parametrization=EpsParametrization(),
-        output_key="eps_cell",
-    )
-
-
-@pytest.fixture
-def vp():
-    return GaussianInterpolant(VP())
-
-
 # --- what it writes ------------------------------------------------------- #
 
 
@@ -83,23 +61,6 @@ def test_writes_x_t_label_weight_and_times(vp):
     assert torch.equal(out["weight_positions"], torch.ones(7))
     assert out["t"].shape == (7,)  # per atom, for conditioning
     assert out["t_structure"].shape == (1,)  # per structure, for a time head
-
-
-def test_times_agree_across_granularities(vp):
-    torch.manual_seed(0)
-    out = Diffuse([positions(vp)])(structure(5))
-    # one time per structure, broadcast — not five independent draws
-    assert torch.allclose(out["t"], out["t_structure"].expand(5))
-    assert out["t"].unique().numel() == 1
-
-
-def test_time_lands_in_the_processs_usable_range(vp):
-    torch.manual_seed(0)
-    transform = Diffuse([positions(vp)])
-    times = [transform(structure())["t_structure"].item() for _ in range(200)]
-    assert min(times) >= vp.schedule.t_min
-    assert max(times) <= vp.schedule.t_max
-    assert min(times) < 0.2 and max(times) > 0.8  # covers the range
 
 
 def test_keeps_the_clean_structure_when_asked(vp):
@@ -137,89 +98,28 @@ def test_untouched_properties_survive(vp):
     ],
     ids=lambda c: c.__name__,
 )
-@pytest.mark.parametrize("process_cls", [VP, VE, VELinear], ids=lambda c: c.__name__)
-def test_label_matches_the_parametrizations_target(process_cls, param_cls):
+def test_label_matches_the_parametrizations_target(vp, param_cls):
     # The whole point of "arbitrary label": swapping the parametrization must
-    # swap the target with no other change.
+    # swap the target with no other change. The targets themselves are checked
+    # per schedule in test_parametrizations.
     torch.manual_seed(0)
-    schedule = VE(2e-4, 1.0) if process_cls is VE else process_cls()
-    process = GaussianInterpolant(schedule)
     parametrization = param_cls()
     inputs = structure(6)
     x0 = inputs[properties.R].clone()
 
-    out = Diffuse([positions(process, parametrization)])(inputs)
+    out = Diffuse([positions(vp, parametrization)])(inputs)
 
     # recover the noise the transform drew, then rebuild the target by hand
     t = out["t"]
-    a = expand_t(process.schedule.a(t), x0)
-    b = expand_t(process.schedule.b(t), x0)
+    a = expand_t(vp.schedule.a(t), x0)
+    b = expand_t(vp.schedule.b(t), x0)
     x1 = (out[properties.R] - a * x0) / b
 
-    expected = parametrization.target(process.schedule, x0, x1, t)
+    expected = parametrization.target(vp.schedule, x0, x1, t)
     assert torch.allclose(out["label_positions"], expected, rtol=1e-4, atol=1e-5)
 
 
-def test_eps_label_is_the_noise_that_made_x_t(vp):
-    # The concrete case: label == (x_t - a x0)/b.
-    torch.manual_seed(0)
-    inputs = structure(6)
-    x0 = inputs[properties.R].clone()
-    out = Diffuse([positions(vp)])(inputs)
-
-    t = out["t"]
-    a = expand_t(vp.schedule.a(t), x0)
-    b = expand_t(vp.schedule.b(t), x0)
-    reconstructed = a * x0 + b * out["label_positions"]
-    assert torch.allclose(reconstructed, out[properties.R], rtol=1e-5, atol=1e-6)
-
-
-def test_x0_label_is_the_clean_structure(vp):
-    torch.manual_seed(0)
-    inputs = structure()
-    x0 = inputs[properties.R].clone()
-    out = Diffuse([positions(vp, X0Parametrization())])(inputs)
-    assert torch.allclose(out["label_positions"], x0)
-
-
 # --- the axes stay swappable ---------------------------------------------- #
-
-
-@pytest.mark.parametrize(
-    "schedule", [VP(), VE(2e-4, 1.0), VELinear()], ids=lambda s: type(s).__name__
-)
-def test_any_schedule_works(schedule):
-    torch.manual_seed(0)
-    out = Diffuse([positions(GaussianInterpolant(schedule))])(structure())
-    assert torch.isfinite(out[properties.R]).all()
-    assert torch.isfinite(out["label_positions"]).all()
-
-
-def test_prior_decides_the_noise():
-    # The extension point for constrained noise is the prior, not the
-    # transform: a prior that projects out the mean must give a mean-free
-    # label and a mean-free displacement, with no change to the transform.
-    class MeanFreePrior(GaussianPrior):
-        def __call__(self, batch):
-            z = super().__call__(batch)[properties.R]
-            return {**batch, properties.R: z - z.mean(0, keepdim=True)}
-
-    torch.manual_seed(0)
-    process = Interpolant(FlowMatching(), prior=MeanFreePrior())
-    v = positions(process, VelocityParametrization())
-    out = Diffuse([v], keep_clean=True)(structure(8))
-
-    # flow-matching velocity target is x1 - x0, and x1 is mean-free
-    x1 = out["label_positions"] + out["clean_positions"]
-    assert x1.mean(0).abs().max() < 1e-6
-
-
-def test_reconfigured_process_flows_through_the_transform():
-    # A re-paired assembly diffuses just as the plain one does, as long as its
-    # parametrization is valid; the coupling gets the atoms' groups.
-    process = Interpolant(VE(2e-4, 1.0), coupling=PermutationCoupling())
-    out = Diffuse([positions(process, VelocityParametrization())])(structure(8))
-    assert torch.isfinite(out["label_positions"]).all()
 
 
 def test_time_sampler_hook_is_used(vp):
@@ -319,6 +219,7 @@ def test_draws_times_on_the_shared_range():
     assert (transform.t_min, transform.t_max) == (0.2, 0.9)
     t = transform.sample_t(1000)
     assert t.min() >= 0.2 and t.max() <= 0.9
+    assert t.min() < 0.3 and t.max() > 0.8  # covers the range
 
 
 def test_refuses_duplicate_names_disjoint_ranges_and_no_variables(vp):
@@ -345,10 +246,8 @@ def test_time_matches_the_property_dtype(vp):
     assert out[properties.R].dtype == torch.float64
 
 
-def test_is_a_preprocessor(vp):
+def test_diffuse_holds_the_variables_noising(vp):
     d = Diffuse([positions(vp)])
-    assert d.is_preprocessor
-    assert not d.is_postprocessor
     assert d.variables[0].noising is vp
 
 
@@ -405,3 +304,27 @@ def test_diffuse_without_a_context_mask_noises_every_atom():
     out = Diffuse([v], context_key="context")(inp)  # key absent from the batch
     assert not torch.allclose(out[properties.R], clean)
     assert (out[v.weight_key] > 0).all()
+
+
+def test_a_forward_noising_with_a_schedule_trains_an_x0_and_a_pseudo_force_head():
+    # The general level: a noising that returns no endpoint x1 trains an x0
+    # and a pseudo-force head; Diffuse takes the time range from its schedule.
+    from schnetpack.generative.noising import ForwardNoising
+
+    class Jitter(ForwardNoising):
+        schedule = FlowMatching()
+
+        def perturb(self, x0, t, batch=None, groups=None):
+            return x0 + 0.2 * torch.randn_like(x0), x0, None, t
+
+    torch.manual_seed(0)
+    inputs = structure()
+    x0 = inputs[properties.R].clone()
+    out = Diffuse([positions(Jitter(), X0Parametrization())])(inputs)
+    assert torch.equal(out["label_positions"], x0)
+    assert not torch.equal(out[properties.R], x0)
+    # and the pseudo force x0 - x_t
+    inputs = structure()
+    x0 = inputs[properties.R].clone()
+    out = Diffuse([positions(Jitter(), PseudoForceParametrization())])(inputs)
+    assert torch.allclose(out["label_positions"], x0 - out[properties.R])

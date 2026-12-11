@@ -6,5 +6,5 @@ loss_per_time:
   _target_: schnetpack.lightning.LossPerTime
   n_bins: 32
   t_min: 1e-3
-  t_max: 1.0
+  t_max: null  # the schedule's own; below 1 (e.g. 0.999) where a(1) = 0 (VPCosine, VPFlowMatching)
   even_times: false  # true: validation draws its times in equal steps of the axis

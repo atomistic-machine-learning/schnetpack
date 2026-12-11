@@ -145,7 +145,7 @@ electron_config = np.array([
   [ 89, 2, 2, 6, 2, 6, 2, 10, 6, 2, 10, 6, 2, 14, 10, 6, 2, 0, 1,  2, 0,  1,  0], # Ac
   [ 90, 2, 2, 6, 2, 6, 2, 10, 6, 2, 10, 6, 2, 14, 10, 6, 2, 0, 2,  2, 0,  2,  0], # Th
   [ 91, 2, 2, 6, 2, 6, 2, 10, 6, 2, 10, 6, 2, 14, 10, 6, 2, 2, 1,  2, 0,  1,  2], # Pa
-  [ 92, 2, 2, 6, 2, 6, 2, 10, 6, 2, 10, 6, 2, 14, 10, 6, 2, 3, 1,  2, 0,  3,  1], # U
+  [ 92, 2, 2, 6, 2, 6, 2, 10, 6, 2, 10, 6, 2, 14, 10, 6, 2, 3, 1,  2, 0,  1,  3], # U
   [ 93, 2, 2, 6, 2, 6, 2, 10, 6, 2, 10, 6, 2, 14, 10, 6, 2, 4, 1,  2, 0,  1,  4], # Np
   [ 94, 2, 2, 6, 2, 6, 2, 10, 6, 2, 10, 6, 2, 14, 10, 6, 2, 6, 0,  2, 0,  0,  6], # Pu
   [ 95, 2, 2, 6, 2, 6, 2, 10, 6, 2, 10, 6, 2, 14, 10, 6, 2, 7, 0,  2, 0,  0,  7], # Am
@@ -181,15 +181,19 @@ class NuclearEmbedding(nn.Module):
         """
         Args:
             num_features: Dimensions of feature space.
-            max_z: Maximum nuclear charge of atoms. The default is 100, so all
-                elements up to Fermium (Fm) (Z=100) are supported.
-                Can be kept at the default value (has minimal memory impact).
+            max_z: number of rows, for the atomic numbers 0 to max_z - 1; at most
+                101, for elements up to Fermium (Z=100)
             zero_init: If True, initialize the embedding with zeros. Otherwise, use
                 uniform initialization.
         """
         super().__init__()
+        if max_z > len(electron_config):
+            raise ValueError(
+                f"max_z is at most {len(electron_config)}: the electron "
+                f"configurations go up to Z = {len(electron_config) - 1}"
+            )
         self.num_features = num_features
-        self.register_buffer("electron_config", torch.tensor(electron_config))
+        self.register_buffer("electron_config", torch.tensor(electron_config[:max_z]))
         self.register_parameter(
             "element_embedding", nn.Parameter(torch.Tensor(max_z, self.num_features))
         )

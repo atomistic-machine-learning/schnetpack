@@ -164,8 +164,9 @@ class EnergyEwaldError(Exception):
 @register
 class EnergyEwald(torch.nn.Module):
     """
-    Compute the Coulomb energy of a set of point charges inside a periodic box.
-    Only works for periodic boundary conditions in all three spatial directions and orthorhombic boxes.
+    Compute the Coulomb energy of a set of point charges inside a periodic box,
+    periodic in all three directions; k_max counts the reciprocal lattice vectors
+    per direction.
 
     Args:
         alpha (float): Ewald alpha.

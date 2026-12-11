@@ -10,6 +10,7 @@ from schnetpack.dynamics import (
     FreezeScaffold,
     GradientDescent,
     Hook,
+    MolecularDynamics,
     UniformGrid,
 )
 from schnetpack.generative import VE, VP, GaussianInterpolant
@@ -143,6 +144,51 @@ def test_optimizer_hooks_end_also_after_an_early_stop():
     assert torch.equal(bracket.log[-1][2], out[properties.R])
 
 
+class FailsAtStep(Hook):
+    """Raises ``error`` in after_step at ``step``."""
+
+    def __init__(self, step, error=RuntimeError):
+        self.step, self.error = step, error
+
+    def after_step(self, batch, step, n_steps):
+        if step == self.step:
+            raise self.error(f"step {step}")
+        return batch
+
+
+def zero_energy_model(batch):
+    """F = -x, energy zero."""
+    return {"energy": torch.zeros(1), "forces": -batch[properties.R]}
+
+
+@pytest.mark.parametrize("driver", ["molecular_dynamics", "optimizer", "sampler"])
+def test_hooks_end_also_after_an_exception(driver):
+    bracket = Bracket()
+    hooks = [bracket, FailsAtStep(2)]
+    batch = {**toy_batch((3, 3)), properties.R: torch.ones(3, 3)}
+    if driver == "molecular_dynamics":
+        batch[properties.Z] = torch.ones(3, dtype=torch.long)
+        dynamics = MolecularDynamics(zero_energy_model, 0.5, hooks=hooks)
+    elif driver == "optimizer":
+        dynamics = GradientDescent(
+            ForceCalculator(zero_energy_model), step_size=0.1, hooks=hooks
+        )
+    else:
+        vp = GaussianInterpolant(VP())
+        dynamics = sde_sampler(batch_model(lambda x, t: -x), vp, hooks=hooks)
+        batch = vp.prior(toy_batch((3, 1)))
+
+    with pytest.raises(RuntimeError, match="step 2"):
+        dynamics.run(batch, 5)
+
+    assert [entry[:2] for entry in bracket.log] == [
+        ("start", dynamics),
+        ("after", 1),
+        ("after", 2),
+        ("end", dynamics),
+    ]
+
+
 # --- scaffold ------------------------------------------------------------- #
 
 
@@ -161,7 +207,7 @@ def test_scaffold_direct_denoising_model_sees_clean_scaffold():
 
     def model(x, t):
         seen.append(x[mask].clone())
-        return -x  # pseudo force pulling everything to the origin
+        return 1.0 - x  # pseudo force pulling everything to (1, 1)
 
     sampler = direct_denoising(model, hooks=[FreezeScaffold()])
     out = sampler.run(sampler.prior(scaffold_batch(mask, reference)), 6)
@@ -170,7 +216,8 @@ def test_scaffold_direct_denoising_model_sees_clean_scaffold():
     # the scaffold atoms are fixed: held and overwritten
     assert all(torch.equal(s, reference[mask]) for s in seen)
     assert torch.equal(x[mask], reference[mask])
-    assert not torch.allclose(x[~mask], torch.zeros(2, 2))  # still moved
+    # the free atoms jumped to the model's x0, not to the reference's zeros
+    torch.testing.assert_close(x[~mask], torch.ones(2, 2))
 
 
 def test_scaffold_sampler_model_sees_clean_scaffold():
@@ -222,6 +269,45 @@ def test_scaffold_non_generative_dynamics_overwrites():
     assert all(torch.equal(s, reference[mask]) for s in seen)
     assert torch.equal(x[mask], reference[mask])
     assert torch.allclose(x[~mask], torch.full((1, 2), 0.5**4))
+
+
+@pytest.mark.parametrize(
+    "optimizer, options",
+    [("GradientDescent", {"step_size": 0.1}), ("LBFGS", {})],
+    ids=["GradientDescent", "LBFGS"],
+)
+def test_freeze_scaffold_costs_one_model_call_per_step(optimizer, options):
+    # the hook's before_step keeps the batch its after_step froze, so the
+    # calculator's cache holds for the step after the convergence test
+    import schnetpack.dynamics as dynamics
+
+    calls = []
+
+    def model(batch):
+        calls.append(1)
+        x = batch[properties.R]
+        return {"energy": 0.5 * x.pow(2).sum().view(1), "forces": -x}
+
+    mask = torch.tensor([True, False, False])
+    reference = torch.tensor([[1.0, 2.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    batch = scaffold_batch(mask, reference)
+    batch.update(
+        {
+            properties.R: torch.ones(3, 3),
+            properties.idx_m: torch.zeros(3, dtype=torch.long),
+            properties.n_atoms: torch.tensor([3]),
+        }
+    )
+    run = getattr(dynamics, optimizer)(
+        dynamics.ForceCalculator(model),
+        fmax=1e-9,
+        hooks=[FreezeScaffold()],
+        **options,
+    )
+    out = run.run(batch, 10)
+    # one call per step, plus the convergence test at the final batch
+    assert len(calls) <= 12
+    assert torch.equal(out[properties.R][mask], reference[mask])
 
 
 def test_sample_without_structures_raises():

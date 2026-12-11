@@ -101,3 +101,34 @@ def test_training_continues_on_the_raw_weights(trainer_kwargs):
     assert probe.validations
     for weights, average in probe.validations:
         torch.testing.assert_close(weights, average, rtol=0, atol=0)
+
+
+def test_validate_without_a_fit(tmp_path):
+    torch.manual_seed(0)
+    x = torch.randn(8, 1)
+    loader = DataLoader(TensorDataset(x, 3 * x + 5), batch_size=2)
+    quiet = dict(
+        accelerator="cpu",
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    best = pl.callbacks.ModelCheckpoint(dirpath=tmp_path, monitor="val_loss")
+    ema = ExponentialMovingAverage(0.9)
+    trainer = pl.Trainer(
+        max_epochs=2, callbacks=[ema, best], num_sanity_val_steps=0, **quiet
+    )
+    trainer.fit(LinearFit(), loader, loader)
+    # saved at validation: the state_dict holds the average
+    state = torch.load(best.best_model_path, weights_only=False)
+    shadow = state["callbacks"]["ExponentialMovingAverage"]["ema"]["shadow_params"]
+    assert all(torch.equal(s, w) for s, w in zip(shadow, state["state_dict"].values()))
+
+    # a validation without a fit scores the checkpoint's weights and keeps them
+    module = LinearFit()
+    validate = pl.Trainer(callbacks=[ExponentialMovingAverage(0.9)], **quiet).validate
+    result = validate(module, loader, ckpt_path=best.best_model_path)
+    assert result[0]["val_loss"] == pytest.approx(float(best.best_model_score))
+    for name, value in module.state_dict().items():
+        assert torch.equal(value, state["state_dict"][name])
+    validate(LinearFit(), loader)  # and without a checkpoint

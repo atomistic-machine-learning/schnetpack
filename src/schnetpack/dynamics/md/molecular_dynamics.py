@@ -244,12 +244,14 @@ class MolecularDynamics(Dynamics):
         batch = self._hold(self.evaluate(batch))
 
         self.start_run(batch)
-        for i in trange(n_steps) if self.progress else range(n_steps):
-            batch = self.before_step(batch, i, n_steps)
-            batch = self.step(batch)
-            batch = self.after_step(batch, i + 1, n_steps)
-        batch = {**batch, self.rng_key: self.generator.get_state()}
-        self.end_run(batch)
+        try:
+            for i in trange(n_steps) if self.progress else range(n_steps):
+                batch = self.before_step(batch, i, n_steps)
+                batch = self.step(batch)
+                batch = self.after_step(batch, i + 1, n_steps)
+            batch = {**batch, self.rng_key: self.generator.get_state()}
+        finally:
+            self.end_run(batch)
         return batch
 
     def _check_beads(self, batch: Mapping[str, Any]) -> None:
@@ -607,12 +609,20 @@ class RemoveCOMMotion(Hook):
         masses = batch[properties.masses][: len(momenta)]
         idx_m = batch[properties.idx_m][: len(momenta)]
         n_structures = len(batch[properties.n_atoms]) // n
+        # the motion of the free atoms; fixed atoms stay at rest
+        fixed = batch.get(properties.fixed_atoms)
+        if fixed is not None:
+            fixed = fixed[: len(momenta), None]
+            masses = masses.masked_fill(fixed[:, 0], 0.0)
         removed = observables.remove_translation(momenta, masses, idx_m, n_structures)
         if self.remove_rotation:
             removed = observables.remove_rotation(
                 positions, removed, masses, idx_m, n_structures
             )
-        change = (removed - momenta).repeat(n, 1)
+        change = removed - momenta
+        if fixed is not None:
+            change = change.masked_fill(fixed, 0.0)
+        change = change.repeat(n, 1)
         return {**batch, properties.momenta: batch[properties.momenta] + change}
 
 

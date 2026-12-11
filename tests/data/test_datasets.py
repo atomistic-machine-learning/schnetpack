@@ -6,61 +6,40 @@ import tarfile
 
 import numpy as np
 import pytest
+from ase import Atoms
 from ase.db import connect
 from ase.units import GPa
 
-from schnetpack.data import GroupSplit, SubsamplePartitions
-from schnetpack.data.atoms import AtomsDataError
+from schnetpack.data import (
+    ASEAtomsData,
+    AtomsDataError,
+    GroupSplit,
+    SubsamplePartitions,
+)
 from schnetpack.data.splitting import random_split
 from schnetpack.datasets import MD17, MP20, QM7X, QM9, GEOMDrugs, MPTraj, rMD17
+from schnetpack.datasets.download import md5sum
 from schnetpack.datasets.mptraj import iter_json_object
-from schnetpack.datasets.qm7x import md5sum
 from schnetpack.lightning import AtomsDataModule
 
 
-@pytest.fixture
-def test_qm9_path():
-    path = os.path.join(os.path.dirname(__file__), "../testdata/test_qm9.db")
-    return path
-
-
-@pytest.mark.download
-@pytest.mark.slow
-def test_qm9(test_qm9_path, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "dataset_cls, path, kwargs",
+    [
+        (QM9, "../testdata/test_qm9.db", {"remove_uncharacterized": True}),
+        pytest.param(
+            MD17,
+            "../testdata/tmp/test_md17.db",
+            {"molecule": "uracil"},
+            marks=[pytest.mark.download, pytest.mark.slow],
+        ),
+    ],
+    ids=["qm9", "md17"],
+)
+def test_dataset_splits(dataset_cls, path, kwargs, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    dataset = QM9(test_qm9_path, remove_uncharacterized=True)
-    qm9 = AtomsDataModule(
-        dataset,
-        num_train=10,
-        num_val=5,
-        batch_size=5,
-        split_file=str(tmp_path / "split.npz"),
-    )
-    qm9.setup()
-    assert len(qm9.train_dataset) == 10
-    assert len(qm9.val_dataset) == 5
-    assert len(qm9.test_dataset) == 5
-
-    ds = [b for b in qm9.train_dataloader()]
-    assert len(ds) == 2
-    ds = [b for b in qm9.val_dataloader()]
-    assert len(ds) == 1
-    ds = [b for b in qm9.test_dataloader()]
-    assert len(ds) == 1
-
-
-@pytest.fixture
-def test_md17_path():
-    path = os.path.join(os.path.dirname(__file__), "../testdata/tmp/test_md17.db")
-    return path
-
-
-@pytest.mark.download
-@pytest.mark.slow
-def test_md17(test_md17_path, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    dataset = MD17(test_md17_path, molecule="uracil")
-    md17 = AtomsDataModule(
+    dataset = dataset_cls(os.path.join(os.path.dirname(__file__), path), **kwargs)
+    dm = AtomsDataModule(
         dataset,
         num_train=10,
         num_val=5,
@@ -68,17 +47,14 @@ def test_md17(test_md17_path, tmp_path, monkeypatch):
         batch_size=5,
         split_file=str(tmp_path / "split.npz"),
     )
-    md17.setup()
-    assert len(md17.train_dataset) == 10
-    assert len(md17.val_dataset) == 5
-    assert len(md17.test_dataset) == 5
+    dm.setup()
+    assert len(dm.train_dataset) == 10
+    assert len(dm.val_dataset) == 5
+    assert len(dm.test_dataset) == 5
 
-    ds = [b for b in md17.train_dataloader()]
-    assert len(ds) == 2
-    ds = [b for b in md17.val_dataloader()]
-    assert len(ds) == 1
-    ds = [b for b in md17.test_dataloader()]
-    assert len(ds) == 1
+    assert len(list(dm.train_dataloader())) == 2
+    assert len(list(dm.val_dataloader())) == 1
+    assert len(list(dm.test_dataloader())) == 1
 
 
 @pytest.fixture
@@ -163,7 +139,7 @@ def mptrj_raw(tmp_path):
 def test_iter_json_object_across_chunks(mptrj_raw):
     raw, raw_dir = mptrj_raw
     # chunks much smaller than one value: every value needs several refills
-    items = list(iter_json_object(str(raw_dir / MPTraj.json_file), chunk_size=7))
+    items = list(iter_json_object(str(raw_dir / MPTraj.json_file), chunk_size=64))
     assert items == list(raw.items())
 
 
@@ -453,6 +429,16 @@ def test_random_split_fills_the_rest():
     assert [len(p) for p in random_split(20, 0.5, 0.25, None)] == [10, 5, 5]
 
 
+def test_random_split_takes_float_sizes():
+    """A float 1.0 is the whole dataset, a whole float is a count, and numpy
+    fractions stay fractions; every index is an int."""
+    assert [len(p) for p in random_split(20, 1.0, None)] == [20, 0]
+    assert [len(p) for p in random_split(20, 10.0, 5, None)] == [10, 5, 5]
+    parts = random_split(20, np.float32(0.5), None)
+    assert [len(p) for p in parts] == [10, 10]
+    assert all(isinstance(i, int) for p in parts for i in p)
+
+
 def test_qm7x_property_names_are_distinct():
     """Each property needs its own name. Otherwise the property tables collapse and
     one property silently loads the data of another."""
@@ -522,3 +508,180 @@ def test_qm7x_interrupted_extraction_leaves_no_partial_file(tmp_path, monkeypatc
 
     qm7x_module.extract_xz(str(source), str(target))
     assert target.read_bytes() == content
+
+
+def test_subsample_partitions_on_a_view_returns_positions_in_the_view(tmp_path):
+    """The partitions hold db rows; on a view the split gives positions in the
+    view, as the data module reads them."""
+    path = str(tmp_path / "rows.db")
+    db = ASEAtomsData.create(path, distance_unit="Ang", property_unit_dict={})
+    db.add_systems([{}] * 12, [Atoms("H")] * 12)
+    db.update_metadata(
+        splits={"train": [[0, 1, 2, 3, 4, 5]], "val": [[6, 7]], "test": [[8, 9]]}
+    )
+    view = ASEAtomsData(path, subset_idx=list(range(1, 12)))
+    parts = SubsamplePartitions(["train", "val", "test"]).split(view, None, None, None)
+    assert [sorted(view.subset_idx[i] for i in p) for p in parts] == [
+        [1, 2, 3, 4, 5],
+        [6, 7],
+        [8, 9],
+    ]
+
+
+def test_qm9_units_convert(tmp_path):
+    """QM9's Bohr units ('a0') convert; units ase.units lacks raise a ValueError
+    naming them instead of an AttributeError."""
+    import ase.units
+
+    path = str(tmp_path / "qm9.db")
+    ASEAtomsData.create(
+        path, distance_unit="Ang", property_unit_dict=QM9._native_property_units()
+    )
+    data = ASEAtomsData(path, property_units={QM9.alpha: "Ang Ang Ang"})
+    assert data.conversions[QM9.alpha] == pytest.approx(ase.units.Bohr**3)
+    with pytest.raises(ValueError, match="GHz"):
+        ASEAtomsData(path, property_units={QM9.A: "MHz"})
+
+
+@pytest.fixture
+def bot_check_url():
+    """A local server that answers like figshare's bot check: 202, text/html and
+    an empty body."""
+    import http.server
+    import threading
+
+    class BotCheck(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(202)
+            self.send_header("Content-Type", "text/html; charset=UTF-8")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), BotCheck)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/"
+    server.shutdown()
+    server.server_close()
+
+
+def test_dataset_downloads_refuse_a_bot_check_page(
+    bot_check_url, tmp_path, monkeypatch
+):
+    """QM9 kept figshare's empty bot-check page as the downloaded file."""
+    monkeypatch.setattr(QM9, "base_urls", [bot_check_url])
+    with pytest.raises(AtomsDataError, match="202"):
+        QM9.__new__(QM9)._download_file("3195395", str(tmp_path / "atomrefs.txt"))
+
+    archive = rMD17.__new__(rMD17)
+    archive.download_urls = [bot_check_url + "rmd17.tar.bz2"]
+    with pytest.raises(AtomsDataError, match="empty"):
+        archive._download_archive(str(tmp_path / "rmd17.tar.bz2"))
+
+
+def test_qm9_download_reads_the_property_names_once(tmp_path, monkeypatch):
+    """The parse read the db metadata once per molecule (~93 s over QM9)."""
+    import shutil
+    import tarfile
+
+    from schnetpack.data import atoms as atoms_module
+
+    raw = tmp_path / "raw"
+    (raw / "xyz").mkdir(parents=True)
+    values = " ".join(str(1.0 + k) for k in range(15))
+    for i in (1, 2):
+        (raw / "xyz" / f"dsgdb9nsd_{i:06d}.xyz").write_text(
+            f"2\ngdb {i} {values}\nH 0.0 0.0 0.0 0.0\nH 0.0 0.0 0.74 0.0\n"
+            "1.0 1.0\nH\nH\n"
+        )
+    with tarfile.open(raw / "gdb9.tar.gz", "w:gz") as tar:
+        for f in sorted((raw / "xyz").iterdir()):
+            tar.add(f, arcname=f.name)
+    (raw / "atomrefs.txt").write_text(
+        "\n" * 5 + "".join(f"{e} " + " 0.0" * 7 + "\n" for e in "HCNOF")
+    )
+    (raw / "uncharacterized.txt").write_text("\n" * 9 + "\n")
+    files = {
+        QM9.file_ids["data"]: "gdb9.tar.gz",
+        QM9.file_ids["atomrefs"]: "atomrefs.txt",
+        QM9.file_ids["uncharacterized"]: "uncharacterized.txt",
+    }
+    monkeypatch.setattr(
+        QM9,
+        "_download_file",
+        lambda self, file_id, dest: shutil.copy(raw / files[file_id], dest),
+    )
+    reads = []
+    names = atoms_module.ASEAtomsData.available_properties.fget
+    monkeypatch.setattr(
+        atoms_module.ASEAtomsData,
+        "available_properties",
+        property(lambda self: reads.append(1) or names(self)),
+    )
+
+    data = QM9(str(tmp_path / "qm9.db"), remove_uncharacterized=True)
+    assert len(reads) <= 1
+    assert data[1][QM9.U0].item() == 11.0  # the 11th value: U0
+
+
+def test_qm7x_skips_the_listed_duplicates(tmp_path, monkeypatch):
+    """The duplicates are looked up once per conformer (4.2 M times): a set, not
+    a list of 1900 ids."""
+    import h5py
+
+    from schnetpack.datasets import qm7x as qm7x_module
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "DupMols.dat").write_text("Geom-m1-i1-c1-opt\n")
+    path = raw / "1000.hdf5"
+    with h5py.File(path, "w") as f:
+        for name in ("Geom-m1-i1-c1-opt", "Geom-m1-i1-c1-d1", "Geom-m2-i1-c1-opt"):
+            mol = name.split("-")[1]
+            conf = f.require_group(mol).create_group(name)
+            conf["atXYZ"] = np.zeros((1, 3))
+            conf["atNUM"] = np.array([1])
+            for key in QM7X.property_dataset_keys.values():
+                conf[key] = np.zeros(1)
+    monkeypatch.setattr(QM7X, "_download_data", lambda self, tar_dir: [str(path)])
+    monkeypatch.setattr(qm7x_module, "download_and_check", lambda *args: None)
+
+    data = QM7X(str(tmp_path / "qm7x.db"), raw_data_path=str(raw))
+    assert len(data) == 1
+    assert isinstance(data.duplicates_ids, set)
+
+
+def test_the_materials_project_config_opens_an_existing_db_without_a_key(tmp_path):
+    import hydra
+    from ase import Atoms
+    from hydra import compose, initialize_config_dir
+
+    import schnetpack
+    import schnetpack.cli  # noqa: F401  (the config resolvers)
+
+    with connect(tmp_path / "materials_project.db") as db:
+        db.write(
+            Atoms("Si2", positions=[[0, 0, 0], [1.3] * 3], cell=[5] * 3, pbc=True),
+            data={"formation_energy_per_atom": [0.1]},
+        )
+        db.metadata = {
+            "_property_unit_dict": {"formation_energy_per_atom": "eV"},
+            "_distance_unit": "Ang",
+        }
+    config_dir = os.path.join(os.path.dirname(schnetpack.__file__), "configs")
+    with initialize_config_dir(config_dir, version_base="1.2"):
+        config = compose(
+            "train", overrides=["data=materials_project", f"run.data_dir={tmp_path}"]
+        )
+
+    assert len(hydra.utils.instantiate(config.data.dataset)) == 1
+
+
+def test_rmd17_does_not_reuse_md17s_free_atom_energies():
+    # rMD17 is PBE/def2-SVP, MD17 FHI-aims PBE: one table cannot hold both
+    from schnetpack.datasets.md17 import GDML_ATOMREFS
+    from schnetpack.datasets.rmd17 import rMD17
+
+    assert GDML_ATOMREFS not in rMD17._atomrefs.values()

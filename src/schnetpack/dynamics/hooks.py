@@ -79,6 +79,8 @@ class FreezeScaffold(Hook):
         self.key = key
         self.mask_key = mask_key
         self.reference_key = reference_key
+        # the values after_step froze, and their version
+        self._frozen = None
 
     def _freeze(self, batch):
         x = batch[self.key]
@@ -97,11 +99,24 @@ class FreezeScaffold(Hook):
         x = torch.where(mask.view(-1, *[1] * (x.dim() - 1)), reference, x)
         return {**batch, self.key: x}
 
+    def start(self, dynamics, batch):
+        self._frozen = None
+
     def before_step(self, batch, step, n_steps):
+        # untouched since after_step froze it: keep the very tensor, so a
+        # calculator cache keyed on it holds and the model is not called again
+        x = batch[self.key]
+        if self._frozen is not None:
+            frozen, version = self._frozen
+            if x is frozen and x._version == version:
+                return batch
         return self._freeze(batch)
 
     def after_step(self, batch, step, n_steps):
-        return self._freeze(batch)
+        batch = self._freeze(batch)
+        x = batch[self.key]
+        self._frozen = (x, x._version)
+        return batch
 
 
 class WrapPositions(Hook):

@@ -1,3 +1,4 @@
+import copy
 import logging
 import os
 import shutil
@@ -46,9 +47,6 @@ class NeighborListTransform(Transform):
     Base class for neighbor lists.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def __init__(
         self,
         cutoff: float,
@@ -67,7 +65,7 @@ class NeighborListTransform(Transform):
         Z = inputs[properties.Z]
         R = inputs[properties.R]
         cell = inputs[properties.cell].view(3, 3)
-        pbc = inputs[properties.pbc]
+        pbc = inputs[properties.pbc].view(3)
 
         idx_i, idx_j, offset = self._build_neighbor_list(Z, R, cell, pbc, self._cutoff)
         inputs[properties.idx_i] = idx_i.detach()
@@ -91,9 +89,7 @@ class NeighborListTransform(Transform):
         pos_np = positions.detach().cpu().numpy()
         cell_np = cell.detach().cpu().numpy()
         pbc_np_bool = pbc.detach().cpu().numpy()
-        pbc_np_int = pbc_np_bool.astype(int)
-
-        return Z_np, pos_np, cell_np, pbc_np_bool, pbc_np_int
+        return Z_np, pos_np, cell_np, pbc_np_bool
 
 
 @register
@@ -103,7 +99,7 @@ class ASENeighborList(NeighborListTransform):
     """
 
     def _build_neighbor_list(self, Z, positions, cell, pbc, cutoff):
-        Z_np, pos_np, cell_np, pbc_np_bool, _ = self._convert_inputs_to_numpy(
+        Z_np, pos_np, cell_np, pbc_np_bool = self._convert_inputs_to_numpy(
             Z, positions, cell, pbc
         )
         at = Atoms(numbers=Z_np, positions=pos_np, cell=cell_np, pbc=pbc_np_bool)
@@ -123,21 +119,15 @@ class VesinNeighborList(NeighborListTransform):
     """
 
     def _build_neighbor_list(self, Z, positions, cell, pbc, cutoff):
-        _, pos_np, cell_np, pbc_np_bool, _ = self._convert_inputs_to_numpy(
+        _, pos_np, cell_np, pbc_np_bool = self._convert_inputs_to_numpy(
             Z, positions, cell, pbc
         )
 
         device = positions.device
         dtype = positions.dtype
 
-        if pbc_np_bool.all():
-            periodic = True
-        elif (~pbc_np_bool).all():
-            periodic = False
-        else:
-            raise ValueError("vesin neighbor list does not support mixed PBC settings.")
         results = vesin_nl(cutoff=float(cutoff), full_list=True).compute(
-            points=pos_np, box=cell_np, periodic=periodic, quantities="ijS"
+            points=pos_np, box=cell_np, periodic=pbc_np_bool, quantities="ijS"
         )
         idx_i = torch.from_numpy(results[0]).to(device).to(torch.long)
         idx_j = torch.from_numpy(results[1]).to(device).to(torch.long)
@@ -158,7 +148,7 @@ class MatScipyNeighborList(NeighborListTransform):
     def _build_neighbor_list(
         self, Z, positions, cell, pbc, cutoff, eps=1e-6, buffer=1.0
     ):
-        Z_np, pos_np, cell_np, pbc_np_bool, _ = self._convert_inputs_to_numpy(
+        Z_np, pos_np, cell_np, pbc_np_bool = self._convert_inputs_to_numpy(
             Z, positions, cell, pbc
         )
         at = Atoms(numbers=Z_np, positions=pos_np, cell=cell_np, pbc=pbc_np_bool)
@@ -273,7 +263,7 @@ class TorchNeighborList(NeighborListTransform):
         in_cutoff = torch.nonzero(distances < cutoff, as_tuple=False)
 
         # 6) Reduce tensors to relevant components
-        pair_index = in_cutoff.squeeze()
+        pair_index = in_cutoff.view(-1)
         atom_index_i = pi_all[pair_index]
         atom_index_j = pj_all[pair_index]
         offsets = shifts_all[pair_index]
@@ -299,9 +289,7 @@ class TorchNeighborList(NeighborListTransform):
         inverse_lengths = torch.norm(reciprocal_cell, dim=1)
 
         num_repeats = torch.ceil(cutoff * inverse_lengths).long()
-        num_repeats = torch.where(
-            pbc, num_repeats, torch.Tensor([0], device=cell.device).long()
-        )
+        num_repeats = torch.where(pbc, num_repeats, 0)
 
         r1 = torch.arange(1, int(num_repeats[0]) + 1, device=cell.device)
         r2 = torch.arange(1, int(num_repeats[1]) + 1, device=cell.device)
@@ -345,11 +333,9 @@ class AllToAllNeighborList(Transform):
 
     On a collated batch (with ``idx_m``) it builds the pairs within every
     structure at once, on the batch's device, in the order and with the keys
-    that collating per-structure lists gives.
+    that collating per-structure lists gives. The padding structure of a padded
+    batch (``properties.structure_mask``) gets no pairs.
     """
-
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
 
     def forward(
         self,
@@ -371,7 +357,10 @@ class AllToAllNeighborList(Transform):
 
     @staticmethod
     def _batch(inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        n = inputs[properties.n_atoms]
+        n_atoms = inputs[properties.n_atoms]
+        n = n_atoms
+        if properties.structure_mask in inputs:  # no pairs in the padding structure
+            n = n * (inputs[properties.structure_mask] > 0).to(n.dtype)
         pairs = n * (n - 1)
         # the structure of every pair, and its place among the structure's pairs
         s = torch.repeat_interleave(torch.arange(n.shape[0], device=n.device), pairs)
@@ -381,7 +370,7 @@ class AllToAllNeighborList(Transform):
         i = torch.div(k, n[s] - 1, rounding_mode="floor")
         j = k - i * (n[s] - 1)
         j = j + (j >= i).to(j.dtype)
-        first = (n.cumsum(0) - n)[s]
+        first = (n_atoms.cumsum(0) - n_atoms)[s]
         inputs[properties.idx_i] = first + i
         inputs[properties.idx_j] = first + j
         inputs[properties.lidx_i] = i
@@ -406,7 +395,8 @@ class BatchCutoffNeighborList(Transform):
     Brute force: for every structure all atom pairs over the lattice shifts
     n in [-r, r]^3, with r = ceil(cutoff / plane spacing) from its cell (0 in
     directions without periodic boundary conditions), then the pairs within the
-    cutoff. The work grows with atoms^2 times shifts per structure, which suits
+    cutoff. The search runs on the positions wrapped into the cell, so atoms
+    outside it are found too. The work grows with atoms^2 times shifts per structure, which suits
     the small cells of crystal datasets (MP-20: 1.2 ms per batch of 100 on an
     H200) and molecules; it is not meant for cells of thousands of atoms. Two
     host synchronizations per call (the numbers of candidates and of pairs), so
@@ -419,9 +409,6 @@ class BatchCutoffNeighborList(Transform):
     such batch, in steps of 256, grown (and logged) when a batch has more. The
     padding pairs join the first padding atom with itself beyond the cutoff.
     """
-
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
 
     def __init__(
         self,
@@ -469,18 +456,40 @@ class BatchCutoffNeighborList(Transform):
             ],
             dim=1,
         )
-        volume = (a * faces[:, 0]).sum(1).abs()
+        signed_volume = (a * faces[:, 0]).sum(1)
+        volume = signed_volume.abs()
+        flat = pbc.any(1) & (volume < 1e-6) & (n > 0)
+        # the shifts below reach far enough for positions inside the cell: search
+        # from the positions wrapped into it along the periodic directions, and
+        # fold the wrap into the offsets
+        m = torch.repeat_interleave(
+            torch.arange(n_atoms.shape[0], device=device),
+            n_atoms,
+            output_size=R.shape[0],
+        )
+        with torch.no_grad():  # whole cells: no gradient, and none from a zero cell
+            frac = (R[:, None, :] * faces[m]).sum(-1) / signed_volume[m, None]
+            wrap = torch.where(pbc[m], torch.floor(frac), torch.zeros_like(frac))
         spacing = volume[:, None] / faces.norm(dim=2).clamp(min=1e-12)
         reps = torch.ceil(self._cutoff / spacing.clamp(min=1e-12))
         reps = torch.where(pbc, reps, torch.zeros_like(reps)).long()
         widths = 2 * reps + 1
         candidates = n * n * widths.prod(1)
-        total = int(candidates.sum())  # host sync: the size of the candidate arrays
-        if total > self.max_candidates:
+        # host sync: the size of the candidate arrays, checked in float, where a
+        # nearly flat cell cannot overflow the count
+        estimate = (n.double() ** 2 * widths.double().prod(1)).sum()
+        n_flat, estimate = torch.stack([flat.sum().double(), estimate]).tolist()
+        if n_flat:
+            raise ValueError(
+                "BatchCutoffNeighborList needs a cell with non-zero volume for a "
+                "periodic structure"
+            )
+        if estimate > self.max_candidates:
             raise RuntimeError(
-                f"{total} candidate pairs in one batch (max_candidates = "
+                f"{estimate:.3g} candidate pairs in one batch (max_candidates = "
                 f"{self.max_candidates}): a cell is nearly flat or the batch too large"
             )
+        total = int(estimate)
         # candidate k of structure s: lattice shift q, atoms i and j
         s = torch.repeat_interleave(
             torch.arange(n.shape[0], device=device), candidates, output_size=total
@@ -501,7 +510,8 @@ class BatchCutoffNeighborList(Transform):
         shift = torch.stack([q0, q1, q12 - q1 * w[:, 2]], dim=1) - reps[s]
         first = (torch.cumsum(n_atoms, 0) - n_atoms)[s]
         idx_i, idx_j = first + i, first + j
-        offsets = (shift.to(R.dtype)[:, None, :] @ cell[s]).squeeze(1)
+        shift = shift.to(R.dtype) + wrap[idx_i] - wrap[idx_j]
+        offsets = (shift[:, None, :] @ cell[s]).squeeze(1)
         Rij = R[idx_j] - R[idx_i] + offsets
         within = (Rij * Rij).sum(1) < self._cutoff**2
         kept = (within & ((i != j) | (shift != 0).any(1))).nonzero().squeeze(1)
@@ -547,9 +557,6 @@ class NeighborListWrapper(Transform):
     Base class for transforms that wrap a neighbor list and decide when to (re)build
     it, e.g. by caching it on disk or reusing it while atoms move.
     """
-
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
 
     def __init__(
         self,
@@ -610,16 +617,17 @@ class CachedNeighborList(NeighborListWrapper):
             cache_path: Path of caching directory.
             neighbor_list: the neighbor list to use
             nbh_transforms: transforms for manipulating the neighbor lists
-                provided by neighbor_list
-            keep_cache: Keep cache at `cache_location` at the end of training, or copy
+                provided by neighbor_list; they run on every read, since the cache
+                holds the pairs only
+            keep_cache: Keep cache at `cache_path` at the end of training, or copy
                 built/updated cache there from `cache_workdir` (if set). A pre-existing
-                cache at `cache_location` will not be deleted, while a temporary cache
+                cache at `cache_path` will not be deleted, while a temporary cache
                 at `cache_workdir` will always be removed.
             cache_workdir: If this is set, the cache will be build here, e.g. a cluster
                 scratch space for faster performance. An existing cache at
-                `cache_location` is copied here at the beginning of training, and
-                afterwards (if `keep_cache=True`) the final cache is copied to
-                `cache_workdir`.
+                `cache_path` is copied here at the beginning of training, and
+                afterwards (if `keep_cache=True`) the final cache is copied back to
+                `cache_path`.
         """
         super().__init__(neighbor_list, nbh_transforms)
         self.keep_cache = keep_cache
@@ -679,7 +687,7 @@ class CachedNeighborList(NeighborListWrapper):
 
                 if data is None:
                     # now it is safe to calculate and cache
-                    inputs = self._build_neighbors(inputs)
+                    inputs = self.neighbor_list(inputs)
                     data = {
                         properties.idx_i: inputs[properties.idx_i],
                         properties.idx_j: inputs[properties.idx_j],
@@ -690,9 +698,10 @@ class CachedNeighborList(NeighborListWrapper):
                     tmp_file = cache_file + ".tmp"
                     torch.save(data, tmp_file)
                     os.replace(tmp_file, cache_file)
-                    return inputs
 
         inputs.update(data)
+        for nbh_transform in self.nbh_transforms:
+            inputs = nbh_transform(inputs)
         return inputs
 
     def teardown(self):
@@ -752,6 +761,8 @@ class SkinNeighborList(NeighborListWrapper):
                 This will save some expensive rebuilds of the list.
         """
 
+        # widen a copy: the list given may serve elsewhere at its own cutoff
+        neighbor_list = copy.deepcopy(neighbor_list)
         super().__init__(neighbor_list, nbh_transforms)
 
         self.cutoff = neighbor_list._cutoff
@@ -840,9 +851,11 @@ class SkinNeighborList(NeighborListWrapper):
     def _build(self, inputs):
         inputs = self._build_neighbors(inputs)
         sample_idx = inputs[properties.idx].item()
+        # copies: a caller that moves the atoms in place (as integrators do) would
+        # move the reference too, and the list would never be rebuilt
         stored_inputs = {
-            properties.R: inputs[properties.R],
-            properties.cell: inputs[properties.cell],
+            properties.R: inputs[properties.R].detach().clone(),
+            properties.cell: inputs[properties.cell].detach().clone(),
             properties.pbc: inputs[properties.pbc],
             properties.idx_i: inputs[properties.idx_i],
             properties.idx_j: inputs[properties.idx_j],
@@ -861,8 +874,8 @@ class DistillationNeighborList(NeighborListWrapper):
     Wraps the student's neighbor list and raises its cutoff to the teacher's if
     that is larger, so one list covers both models; each model then prunes it to
     its own cutoff. The teacher's cutoff is converted from the teacher's distance
-    unit to the student's before the comparison. The wrapped neighbor list is
-    modified in place, as :class:`SkinNeighborList` does it.
+    unit to the student's before the comparison. The list given is copied, not
+    widened in place.
     """
 
     def __init__(
@@ -884,6 +897,7 @@ class DistillationNeighborList(NeighborListWrapper):
             nbh_transforms: transforms for manipulating the neighbor lists
                 provided by neighbor_list
         """
+        neighbor_list = copy.deepcopy(neighbor_list)
         super().__init__(neighbor_list, nbh_transforms)
         self.student_cutoff = neighbor_list._cutoff
         self.teacher_cutoff = teacher_cutoff * convert_units(
@@ -944,9 +958,6 @@ class CollectAtomTriples(Transform):
     Generate the index tensors for all triples between atoms within the cutoff shell.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def forward(
         self,
         inputs: dict[str, torch.Tensor],
@@ -964,30 +975,23 @@ class CollectAtomTriples(Transform):
             Rij[idx_k_triples] -> Rik vector in triple
         """
         idx_i = inputs[properties.idx_i]
-
-        atom_idxes, n_neighbors = torch.unique_consecutive(idx_i, return_counts=True)
+        # the pairs of every center, also from lists that do not group them
+        order = torch.argsort(idx_i, stable=True)
+        centers, counts = torch.unique_consecutive(idx_i[order], return_counts=True)
 
         offset = 0
-        idx_i_triples = ()
-        idx_jk_triples = ()
-        for atom_idx, cur_n_neighbors in zip(atom_idxes, n_neighbors):
-            triples = torch.combinations(
-                torch.arange(offset, offset + cur_n_neighbors), r=2
-            )
-            idx_i_triples += (
-                torch.ones(triples.shape[0], dtype=torch.long) * atom_idx,
-            )
-            idx_jk_triples += (triples,)
-            offset += cur_n_neighbors
-
-        idx_i_triples = torch.cat(idx_i_triples)
+        idx_i_triples = [idx_i.new_zeros(0)]
+        idx_jk_triples = [idx_i.new_zeros(0, 2)]
+        for center, n in zip(centers.tolist(), counts.tolist()):
+            pairs = torch.combinations(order[offset : offset + n], r=2)
+            idx_i_triples.append(idx_i.new_full((pairs.shape[0],), center))
+            idx_jk_triples.append(pairs)
+            offset += n
 
         idx_jk_triples = torch.cat(idx_jk_triples)
-        idx_j_triples, idx_k_triples = idx_jk_triples.split(1, dim=-1)
-
-        inputs[properties.idx_i_triples] = idx_i_triples
-        inputs[properties.idx_j_triples] = idx_j_triples.squeeze(-1)
-        inputs[properties.idx_k_triples] = idx_k_triples.squeeze(-1)
+        inputs[properties.idx_i_triples] = torch.cat(idx_i_triples)
+        inputs[properties.idx_j_triples] = idx_jk_triples[:, 0]
+        inputs[properties.idx_k_triples] = idx_jk_triples[:, 1]
         return inputs
 
 
@@ -997,28 +1001,12 @@ class CountNeighbors(Transform):
     Store the number of neighbors for each atom
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
-    def __init__(self, sorted: bool = True):
-        """
-        Args:
-            sorted: Set to false if chosen neighbor list yields unsorted center indices
-                (idx_i).
-        """
-        super().__init__()
-        self.sorted = sorted
-
     def forward(
         self,
         inputs: dict[str, torch.Tensor],
     ) -> dict[str, torch.Tensor]:
-        idx_i = inputs[properties.idx_i]
-
-        if self.sorted:
-            _, n_nbh = torch.unique_consecutive(idx_i, return_counts=True)
-        else:
-            _, n_nbh = torch.unique(idx_i, return_counts=True)
-
-        inputs[properties.n_nbh] = n_nbh
+        # one count per atom, also for atoms without neighbors and unsorted pairs
+        inputs[properties.n_nbh] = torch.bincount(
+            inputs[properties.idx_i], minlength=inputs[properties.Z].shape[0]
+        )
         return inputs

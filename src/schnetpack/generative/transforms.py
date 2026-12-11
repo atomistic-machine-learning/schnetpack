@@ -59,9 +59,6 @@ class Diffuse(Transform):
     positions and may stand among the dataset's transforms.
     """
 
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
-
     def __init__(
         self,
         variables: Sequence[Variable],
@@ -96,7 +93,10 @@ class Diffuse(Transform):
                 pair it with
                 :class:`~schnetpack.dynamics.hooks.FreezeScaffold` at sampling.
                 Use an :class:`~schnetpack.generative.couplings.IdentityCoupling`
-                with it, so a re-pairing does not move context atoms.
+                with it: a re-pairing leaves the context atoms in place but
+                pairs the generated atoms with the prior draws nearest to
+                them, which moves their x1 away from the prior the sampler
+                starts from.
         """
         super().__init__()
         self.variables = list(variables)
@@ -184,18 +184,23 @@ class Diffuse(Transform):
                 keep = context.reshape(-1, *(1,) * (x_t.ndim - 1))
                 x_t = torch.where(keep, x0_clean, x_t)
             inputs = v.write(inputs, x_t)
-            inputs[v.label_key] = v.parametrization.target(schedule, x0, x1, t_rows)
+            inputs[v.label_key] = v.parametrization.target(
+                schedule, x0, x1, t_rows, x_t=x_t
+            )
             weight = (
                 v.weight(schedule, t_rows, x_t)
                 if v.weight is not None
                 else torch.ones_like(t_rows)
             )
+            # rows that do not count get 0, also where the weight is inf
             if context is not None and v.per == "atom":
-                weight = weight * (~context).to(weight)  # context atoms do not count
+                weight = torch.where(context, 0.0, weight)  # context atoms
             mask = inputs.get(
                 properties.atom_mask if v.per == "atom" else properties.structure_mask
             )
-            inputs[v.weight_key] = weight if mask is None else weight * mask.to(weight)
+            if mask is not None:
+                weight = torch.where(mask.bool(), weight, 0.0)
+            inputs[v.weight_key] = weight
             if self.keep_clean:
                 inputs[v.clean_key] = x0
 
@@ -241,9 +246,6 @@ class DropCondition(Transform):
     Runs per structure before collation or on a collated batch: the condition
     holds one value per structure, and each is drawn on its own.
     """
-
-    is_preprocessor: bool = True
-    is_postprocessor: bool = False
 
     def __init__(self, key: str, p: float):
         """

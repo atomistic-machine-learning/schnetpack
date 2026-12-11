@@ -9,24 +9,44 @@ from collections.abc import Callable
 import numpy as np
 import torch
 
+from schnetpack import properties
 from schnetpack.data.atoms import ASEAtomsData
+from schnetpack.data.cache import AtomsCache
 from schnetpack.data.splitting import splitting_lock
-from schnetpack.data.stats import calculate_stats, estimate_atomrefs
+from schnetpack.data.stats import (
+    calculate_stats,
+    estimate_atomrefs,
+    fit_atomrefs,
+    structure_stats,
+)
 
-__all__ = ["StatsAtomrefProvider", "train_partition_fingerprint"]
+__all__ = ["StatsAtomrefProvider", "ArrayStats", "train_partition_fingerprint"]
 
 
-def train_partition_fingerprint(dataset_length: int, train_idx: list[int]) -> str:
+def train_partition_fingerprint(dataset: ASEAtomsData, train_idx: list[int]) -> str:
     """
     Short deterministic fingerprint of a train partition.
 
-    Statistics are a pure function of the dataset and the train partition;
-    the fingerprint keys persisted statistics to that partition. The index
-    list is sorted first — permutations of the same partition yield the same
-    statistics.
+    Statistics are a pure function of the database, the units it is read in and
+    the train partition; the fingerprint keys persisted statistics to them. The
+    database counts by its absolute path, so a db rewritten in place at the same
+    path keeps the old entries. The rows are sorted first — permutations of the
+    same partition yield the same statistics.
+
+    Args:
+        dataset: the dataset the indices point into
+        train_idx: positions in ``dataset`` of the training structures
     """
+    rows = [int(i) for i in train_idx]
+    if dataset.subset_idx is not None:
+        rows = [int(dataset.subset_idx[i]) for i in rows]
     payload = json.dumps(
-        [int(dataset_length), sorted(int(i) for i in train_idx)]
+        [
+            os.path.abspath(os.fspath(dataset.datapath)),
+            dataset.units,
+            len(dataset),
+            sorted(rows),
+        ]
     ).encode()
     return hashlib.sha256(payload).hexdigest()[:16]
 
@@ -42,8 +62,8 @@ class StatsAtomrefProvider:
     on transformed data.
 
     With a stats file set, computed values are persisted to disk, keyed by
-    the train-partition fingerprint: reruns and additional DDP ranks read
-    instead of recompute. A None stats file disables persistence.
+    the train-partition fingerprint (the db's path, its units and the training
+    rows): reruns and additional DDP ranks read instead of recompute. A None stats file disables persistence.
     """
 
     def __init__(
@@ -63,7 +83,7 @@ class StatsAtomrefProvider:
             stats_file += ".npz"
         self.stats_file = stats_file
         self.fingerprint = fingerprint or train_partition_fingerprint(
-            len(dataset), self.train_idx
+            dataset, self.train_idx
         )
 
         self._stats_cache: dict[
@@ -174,3 +194,64 @@ class StatsAtomrefProvider:
 
         self._atomref_cache[key] = atomref
         return {property: atomref}
+
+
+class ArrayStats:
+    """
+    Statistics and atom references of some structures (the training split) from a
+    cache: a stats source (``get_stats``, ``get_atomrefs``) for the transforms and
+    the model's postprocessors, as :class:`~schnetpack.data.StatsAtomrefProvider` is
+    for the db. No pass over the db (~46 s for QM9); everything in float64. The
+    values are those the cache holds, after the dataset's transforms.
+    """
+
+    def __init__(
+        self,
+        cache: AtomsCache,
+        indices,
+        atomrefs: dict[str, torch.Tensor] | None = None,
+    ):
+        """
+        Args:
+            cache: the structures
+            indices: positions in the cache, e.g. ``cache.positions(train_view)``
+                (of a cache made from the whole dataset: the dataset's indices)
+            atomrefs: the atom references (default: the cache's, which are the
+                dataset's); properties without one are fitted
+        """
+        self.cache, self.indices = cache, indices
+        self.atomrefs = cache.atomrefs if atomrefs is None else atomrefs
+
+    def get_stats(
+        self, property: str, divide_by_atoms: bool, remove_atomref: bool
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        atomref = self.atomrefs.get(property) if remove_atomref else None
+        flat = self.cache.read_properties([property], self.indices)
+        return structure_stats(
+            flat[property],
+            flat[properties.n_atoms],
+            flat[properties.idx_m],
+            flat[properties.Z],
+            divide_by_atoms,
+            atomref,
+        )
+
+    def get_atomrefs(
+        self, property: str, is_extensive: bool, estimate: bool = True
+    ) -> dict[str, torch.Tensor]:
+        if property in self.atomrefs:
+            return {property: self.atomrefs[property]}
+        if not estimate:
+            raise RuntimeError(
+                f"The dataset provides no atomrefs for property '{property}' "
+                "and atomref estimation is disabled."
+            )
+        flat = self.cache.read_properties([property], self.indices)
+        fitted = fit_atomrefs(
+            flat[property],
+            flat[properties.n_atoms],
+            flat[properties.idx_m],
+            flat[properties.Z],
+            is_extensive,
+        )
+        return {property: fitted}
