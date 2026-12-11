@@ -183,6 +183,7 @@ BENCHMARK_EXPERIMENTS = sorted(
 NEEDED = ["data.dataset.datapath=x.db", "data.num_train=1", "data.num_val=1"]
 OVERRIDES = {
     "forcefield": NEEDED,
+    "forcefield_stress": NEEDED,
     "response": NEEDED,
     "distillation": [*NEEDED, f"task.teacher.model_path={FORMAT_1}"],
 }

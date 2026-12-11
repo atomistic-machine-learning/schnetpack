@@ -55,7 +55,7 @@ a generative model. The variables are written once, in `generative:`, and `Diffu
 1. **Noise and label.** {class}`~schnetpack.generative.Diffuse`, a batch transform,
    draws the times of a batch from its [TimeSampler](#timesampler). For every variable
    in turn it reads $x_0$ through the view, calls `noising.perturb`, writes $x_t$ back
-   through the view, and writes the label `parametrization.target(schedule, x0, x1, t)`,
+   through the view, and writes the label `parametrization.target(schedule, x0, x1, t, x_t=x_t)`,
    the loss weight and the times into the batch. Each variable sees the structure the
    variables before it left. The keys are listed in
    [Batch keys and units](../reference/batch_keys.md#dynamics-and-generative-models).
@@ -298,12 +298,13 @@ A {class}`~schnetpack.generative.Parametrization` says what the head predicts. I
 no state of the path: every method takes the schedule. `Diffuse` calls `target` for the
 label, and an update calls one conversion to get the field it steps on.
 
-- `target(schedule, x0, x1, t)` returns the label, shaped like the rows.
+- `target(schedule, x0, x1, t, x_t=None)` returns the label, shaped like the rows;
+  `x1` is None for a noising without an endpoint, and `x_t` is the noisy sample.
 - `to_score(schedule, output, x_t, t)` is the one conversion a subclass must write. The
   base class derives `to_x0`, `to_velocity`, `to_noise` and `to_pseudo_force` from it.
   Override a conversion that the head gives more directly: the route through the score
   divides by $a$ or $\sigma$ and can be singular where the direct one is exact.
-- `validate(schedule)` raises unless the target has a meaning on the schedule;
+- `validate(noising)` raises unless the target has a meaning on the noising;
   `Variable` calls it when it is built.
 - `velocity_needs_chart` is True when `to_velocity` goes through the score and so
   through $f$ and $g$ of a Gaussian schedule. Set it to False for a head that gives the

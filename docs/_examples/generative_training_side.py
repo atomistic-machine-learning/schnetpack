@@ -55,7 +55,8 @@ class PolynomialSNR(SNRSchedule):
 class VParametrization(Parametrization):
     """The head predicts v = a eps - sigma x0 on a schedule with a^2 + sigma^2 = 1."""
 
-    def validate(self, schedule):
+    def validate(self, noising):
+        schedule = noising.schedule
         if not isinstance(schedule, GaussianSchedule):
             raise TypeError("VParametrization needs a GaussianSchedule")
         t = torch.linspace(schedule.t_min, schedule.t_max, 5, dtype=torch.float64)
@@ -63,7 +64,7 @@ class VParametrization(Parametrization):
         if not torch.allclose(total, torch.ones_like(t)):
             raise ValueError("VParametrization needs a^2 + sigma^2 = 1")
 
-    def target(self, schedule, x0, x1, t):
+    def target(self, schedule, x0, x1, t, x_t=None):
         a, sigma = expand_t(schedule.a(t), x0), expand_t(schedule.sigma(t), x0)
         return a * x1 / schedule.sigma_max - sigma * x0
 
