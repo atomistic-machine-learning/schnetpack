@@ -12,7 +12,10 @@ __all__ = ["TimeGrid", "UniformGrid", "KarrasGrid", "ListGrid"]
 
 
 class TimeGrid(abc.ABC):
-    """Builds the sequence of times a sampler steps through, t_start -> t_end."""
+    """Builds the sequence of times a sampler steps through, t_start -> t_end.
+
+    Design: :ref:`design-timegrid`.
+    """
 
     def __init__(self, t_start: float = 1.0, t_end: float = 0.0):
         """

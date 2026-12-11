@@ -61,6 +61,8 @@ class Thermostat:
     """
     Base class of the thermostats.
 
+    Design: :ref:`design-thermostat-and-barostat`.
+
     ``init`` runs once at the start of every run: it reads the driver's time
     step and adds the thermostat's keys to a batch that lacks them.
     ``half_step`` is one thermostat step over half the driver's time step.

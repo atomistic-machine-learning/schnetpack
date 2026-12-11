@@ -1,7 +1,10 @@
 schnetpack.nn
 =============
-.. currentmodule:: schnetpack.nn
+.. module:: schnetpack.nn
 
+The layers and functions the representations and heads of :mod:`schnetpack.model`
+are built from. :doc:`/design/data_models_training` shows how to write a module of your
+own from them.
 
 Basic layers
 ------------
@@ -9,22 +12,23 @@ Basic layers
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
 
     Dense
 
 
 Embeddings
-------------
+----------
 
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
 
     NuclearEmbedding
     ElectronicEmbedding
     ConditionEmbedding
+    TimeEmbedding
 
 
 Equivariant layers
@@ -35,7 +39,7 @@ Cartesian:
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
 
     GatedEquivariantBlock
 
@@ -44,13 +48,20 @@ Irreps:
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
 
     RealSphericalHarmonics
     SO3TensorProduct
     SO3Convolution
     SO3GatedNonlinearity
     SO3ParametricGatedNonlinearity
+    SO3LayerNorm
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+
+    rsh_l2_to_matrix
 
 
 Radial basis
@@ -59,11 +70,17 @@ Radial basis
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
 
     GaussianRBF
     GaussianRBFCentered
     BesselRBF
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+
+    gaussian_rbf
 
 
 Cutoff
@@ -72,10 +89,18 @@ Cutoff
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
 
     CosineCutoff
     MollifierCutoff
+    SwitchFunction
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
+
+    cosine_cutoff
+    mollifier_cutoff
 
 
 Activations
@@ -84,19 +109,33 @@ Activations
 .. autosummary::
     :toctree: generated
     :nosignatures:
-    :template: classtemplate.rst
+    :template: classtemplate
+
+    ShiftedSoftplus
+
+.. autosummary::
+    :toctree: generated
+    :nosignatures:
 
     shifted_softplus
+    softplus_inverse
 
 
 Ops
 ---
+
+Sums over atoms and pairs, and derivatives.
 
 .. autosummary::
     :toctree: generated
     :nosignatures:
 
     scatter_add
+    message_sum
+    pair_product
+    derivative_from_atomic
+    derivative_from_molecular
+
 
 Factory functions
 -----------------

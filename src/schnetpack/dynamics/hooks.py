@@ -21,6 +21,8 @@ class Hook:
     """
     Base class of the hooks; every method defaults to doing nothing.
 
+    Design: :ref:`design-hook`.
+
     ``before_step`` and ``after_step`` receive the current batch, the step
     counter and the number of steps, and return the, possibly new, batch.
     Which keys a hook edits is its own configuration. ``step`` counts
@@ -167,7 +169,8 @@ class Checkpoint(Hook):
     def __init__(self, path: str, every_n_steps: int = 1000):
         """
         Args:
-            path: file to write, replaced on every save
+            path: file to write, replaced on every save; its folder is
+                created
             every_n_steps: steps between saves
         """
         self.path = path

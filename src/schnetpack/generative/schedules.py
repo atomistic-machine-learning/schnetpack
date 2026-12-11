@@ -56,6 +56,8 @@ class Schedule(abc.ABC):
     """
     Schedule x_t = a(t) x0 + b(t) x1 on [t_min, t_max], for any prior.
 
+    Design: :ref:`design-schedule`.
+
     a(0) = 1, b(0) = 0, b(1) = 1, and a b' - a' b > 0 so the structure gets
     noisier with t.
     """

@@ -35,7 +35,10 @@ __all__ = ["View", "KeyView", "PeriodicPositions", "CellParameters"]
 
 
 class View(abc.ABC):
-    """Reads a variable's state from a structure and writes it back."""
+    """Reads a variable's state from a structure and writes it back.
+
+    Design: :ref:`design-view`.
+    """
 
     @abc.abstractmethod
     def read(self, batch: Mapping[str, Any]) -> torch.Tensor:

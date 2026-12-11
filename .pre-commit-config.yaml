@@ -13,7 +13,7 @@ repos:
       - id: jupytext-sync
         name: jupytext sync
         entry: >-
-          bash -c 'find docs/tutorials docs/guides -name "*.ipynb"
+          bash -c 'find docs -name "*.ipynb" -not -path "docs/_build/*"
           -not -path "*/.ipynb_checkpoints/*" -print0 | xargs -0 -r -n1 jupytext --sync'
         language: python
         additional_dependencies: ["jupytext==1.19.5"]

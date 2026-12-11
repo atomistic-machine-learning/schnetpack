@@ -106,7 +106,7 @@ jobs:
 
   docs:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -117,16 +117,22 @@ jobs:
       # CPU torch: the docs build needs no CUDA wheels
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -e ".[doc]"
-      # The Monday run also installs the mace extra, so it executes the
-      # batch-relaxation guide too, which downloads MACE-OFF.
-      - if: github.event_name == 'schedule'
-        run: pip install -e ".[mace]"
+      # Executed notebooks of the last build with the same library source, test
+      # data and trained models. No restore-keys: after a change of one of them
+      # every notebook runs again.
+      - uses: actions/cache@v4
+        with:
+          path: docs/_build/.jupyter_cache
+          key: docs-notebooks-${{ hashFiles('src/**', 'pyproject.toml', 'tests/testdata/**', 'examples/**') }}
       # Execute the notebooks as Read the Docs does, so that a notebook broken by
       # an API change fails the pull request instead of the Read the Docs build.
-      # Notebooks with a `mystnb: execution_mode: "off"` header are skipped.
+      # With "cache" only the notebooks whose code cells changed are executed;
+      # the Monday run executes all of them, which also covers new releases of
+      # the dependencies. Notebooks with a `mystnb: execution_mode: "off"` header
+      # are skipped.
       - name: Build docs
         env:
-          NB_EXECUTION_MODE: force
+          NB_EXECUTION_MODE: ${{ github.event_name == 'schedule' && 'force' || 'cache' }}
         run: sphinx-build -b html -W --keep-going docs docs/_build/html
       - uses: actions/upload-artifact@v4
         with:

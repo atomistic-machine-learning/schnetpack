@@ -97,6 +97,8 @@ def random_split(dsize: int, *split_sizes: int | float | None) -> list[list[int]
 class SplittingStrategy:
     """
     Base class to implement various data splitting methods.
+
+    Design: :ref:`design-splittingstrategy`.
     """
 
     def split(self, dataset, *split_sizes) -> list[list[int]]:

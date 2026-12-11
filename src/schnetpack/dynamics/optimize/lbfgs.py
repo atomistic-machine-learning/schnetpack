@@ -87,10 +87,10 @@ class LBFGS(Optimizer):
             fmax: stop criterion on the largest force, in the force's unit
                 (eV/Angstrom, or Angstrom for a pseudo-force); None runs all
                 ``n_steps``
-            maxstep: how far a single atom may move in one step, in Angstrom.
-                Each structure is rescaled on its own. A cell row counts as
-                an atom: the logarithm of the deformation changes by at most
-                ``maxstep / n_atoms`` per row.
+            maxstep: how far a single atom may move in one step, in Angstrom,
+                at most 1.0. Each structure is rescaled on its own. A cell row
+                counts as an atom: the logarithm of the deformation changes by
+                at most ``maxstep / n_atoms`` per row.
             memory: steps of history kept for the two-loop recursion
             damping: the computed step is multiplied by this before it is
                 taken

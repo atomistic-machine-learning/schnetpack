@@ -71,10 +71,12 @@ class ForwardNoising(abc.ABC):
     """
     General noising: draws a noisy sample for each clean sample.
 
+    Design: :ref:`design-forwardnoising`.
+
     It returns no endpoint x1, so only the heads whose targets need none
-    train on it: x0 (the denoiser) and the pseudo force x0 - x_t. :class:`~schnetpack.generative.transforms.Diffuse` reads the time
-    range from its ``schedule`` attribute and passes the times to
-    :meth:`perturb`.
+    train on it: x0 (the denoiser) and the pseudo force x0 - x_t.
+    :class:`~schnetpack.generative.transforms.Diffuse` reads the time range
+    from its ``schedule`` attribute and passes the times to :meth:`perturb`.
     """
 
     @abc.abstractmethod

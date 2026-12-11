@@ -26,7 +26,10 @@ __all__ = ["Integrator", "Euler", "Heun"]
 
 
 class Integrator(abc.ABC):
-    """An explicit stage scheme advancing x along a drift from t to t_next."""
+    """An explicit stage scheme advancing x along a drift from t to t_next.
+
+    Design: :ref:`design-integrator`.
+    """
 
     n_stages: int
     """Number of drift evaluations per step."""

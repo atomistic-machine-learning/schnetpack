@@ -5,6 +5,7 @@ from schnetpack.data import *
 from schnetpack.data import __getattr__  # the deprecated AtomsDataModule alias
 
 from .ani1 import *
+from .geom_drugs import *
 from .iso17 import *
 from .materials_project import *
 from .md17 import *

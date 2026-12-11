@@ -61,7 +61,10 @@ def row_blocks(groups: torch.Tensor | None, n: int, device=None) -> list[torch.T
 
 
 class Coupling(abc.ABC):
-    """Joint law of the endpoint pair (x0, x1), as a re-pairing of batches."""
+    """Joint law of the endpoint pair (x0, x1), as a re-pairing of batches.
+
+    Design: :ref:`design-coupling`.
+    """
 
     preserves_marginal: bool = False
     """Whether :meth:`pair` leaves x1's marginal law untouched.

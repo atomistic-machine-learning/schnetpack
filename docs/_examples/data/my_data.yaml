@@ -1,0 +1,14 @@
+# configs/data/my_data.yaml: the data option custom with the database, the units and
+# the split sizes filled in.
+#   spk train experiment=my_forcefield data=my_data
+
+defaults:
+  - custom
+
+dataset:
+  datapath: my_data.db  # relative to the folder spk train is started in
+  property_units:  # converted on load; the model is trained in these units
+    energy: kcal/mol
+    forces: kcal/mol/Ang
+num_train: 0.8
+num_val: 0.1

@@ -9,11 +9,10 @@ its ``doc`` extra, and executes the notebooks while doing so. A local build:
     # for a clean build: make -C docs clean html
 
 Pages are MyST Markdown (``.md``), the API reference is reStructuredText (``.rst``),
-and the tutorials and guides with code are jupytext ``py:percent`` notebooks
-(``.py``, see ``jupytext.toml``). No ``.ipynb`` is ever committed.
+and the example and design pages that run their code are jupytext ``py:percent``
+notebooks (``.py``, see ``jupytext.toml``). No ``.ipynb`` is ever committed.
 """
 
-import importlib.util
 import os
 import sys
 from datetime import date
@@ -46,9 +45,9 @@ extensions = [
     "sphinx.ext.napoleon",
     "sphinx.ext.viewcode",
     "myst_nb",  # Markdown pages and notebooks
-    "sphinx_design",  # cards and grids on the landing page
+    "sphinx_design",  # dropdowns and tab sets
     "sphinx_copybutton",
-    "sphinxcontrib.mermaid",  # diagrams in the generative concept pages
+    "sphinxcontrib.mermaid",  # diagrams in the generative theory pages
 ]
 
 templates_path = ["_templates"]
@@ -62,6 +61,9 @@ exclude_patterns = [
     # that are not notebooks have to be excluded.
     "conf.py",
     "_ext",
+    # Example files that pages show with literalinclude and that
+    # tests/test_docs_examples.py runs; none of them is a page.
+    "_examples",
 ]
 language = "en"
 
@@ -70,20 +72,17 @@ language = "en"
 # Read the jupytext py:percent files as notebooks (see _ext/spk_nbreader.py).
 nb_custom_formats = {".py": "spk_nbreader.reads"}
 
-# Read the Docs executes the notebooks on every build; so does the `docs` job in
-# .github/workflows/ci.yml. Local builds do not, unless NB_EXECUTION_MODE is set
-# ("force" or "cache"). A notebook opts out with a jupytext header
+# Read the Docs executes the notebooks on every build. The `docs` job in
+# .github/workflows/ci.yml sets "cache": a notebook whose code cells did not
+# change is taken from the cache of the last build that had the same library
+# source. Local builds do not execute, unless NB_EXECUTION_MODE is set ("force"
+# or "cache"). A notebook opts out with a jupytext header
 # `mystnb: execution_mode: "off"`.
 nb_execution_mode = os.environ.get(
     "NB_EXECUTION_MODE", "force" if os.environ.get("READTHEDOCS") else "off"
 )
 nb_execution_timeout = 600  # seconds per cell
 nb_execution_raise_on_error = True
-# Notebooks too slow for a CPU build, by path relative to docs/.
-nb_execution_excludepatterns = []
-if importlib.util.find_spec("mace") is None:
-    # downloads MACE-OFF, which needs the `mace` extra
-    nb_execution_excludepatterns.append("guides/batchwise_relaxations.py")
 
 # Warnings that a notebook prints to stderr (with the paths of the build
 # machine) stay off the page.

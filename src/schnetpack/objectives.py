@@ -69,6 +69,8 @@ class LossMask(nn.Module):
     """
     Restricts which entries of a model output are compared with its target.
 
+    Design: :ref:`design-lossmask`.
+
     A mask returns one bool per entry along the first dimension of the
     prediction (per atom or per structure); only the entries it keeps enter
     the loss and the logged metrics of its :class:`ModelOutput`. The masks of
@@ -115,6 +117,8 @@ class ModelOutput(nn.Module):
     """
     Defines an output of a model, including mappings to a loss function and weight for training
     and metrics to be logged.
+
+    Design: :ref:`design-modeloutput`.
     """
 
     def __init__(

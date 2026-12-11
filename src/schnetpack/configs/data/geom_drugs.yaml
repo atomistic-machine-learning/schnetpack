@@ -1,0 +1,20 @@
+# @package data
+defaults:
+  - custom
+
+dataset:
+  _target_: schnetpack.datasets.GEOMDrugs
+  datapath: ${run.data_dir}/geom_drugs.db  # data_dir is specified in train.yaml
+  # the lowest-energy conformers kept per molecule; null keeps all (about 100
+  # per molecule)
+  num_conformers: 30
+
+# GroupSplit on the molecule, so that conformers of the same molecule never leak
+# across train/val/test. Split sizes count molecules (304,466), not conformers.
+splitting:
+  _target_: schnetpack.data.GroupSplit
+  splitting_key: molecule_idx
+
+batch_size: 64
+num_train: 0.8
+num_val: 0.1

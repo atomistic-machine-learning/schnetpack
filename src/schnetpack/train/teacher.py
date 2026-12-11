@@ -100,6 +100,8 @@ MAX_Z = 118
 class TeacherWrapper:
     """A frozen teacher, presented to training in the student's units.
 
+    Design: :ref:`design-teacherwrapper`.
+
     ``teacher(batch, probe)`` returns ``teacher_energy``, ``teacher_forces`` and,
     given a probe, ``teacher_curvature`` (see :data:`TARGET_KEYS`), all in the
     batch's dtype, detached; the batch is never written to.

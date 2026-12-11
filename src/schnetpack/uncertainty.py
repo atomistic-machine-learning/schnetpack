@@ -2,7 +2,7 @@
 
 An ensemble of models predicts a property several times over; the spread of those
 predictions is the ensemble's estimate of its own uncertainty. Uncertainty classes
-turn the spread into an uncertaintly value as a weighted sum of multiple property
+turn the spread into an uncertainty value as a weighted sum of multiple property
 uncertainties.
 
 Predictions arrive with the **model axis first**, already converted to the units the
@@ -69,6 +69,8 @@ def _per_structure_mean(
 
 class Uncertainty(ABC):
     """One number per structure, from the disagreement between the models of an ensemble.
+
+    Design: :ref:`design-uncertainty`.
 
     Each term reduces its property to a *spread* and a *magnitude* of the same shape --
     the energy to the standard deviation over the models and the absolute value of

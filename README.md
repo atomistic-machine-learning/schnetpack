@@ -14,7 +14,8 @@ The documentation can be found [here](https://schnetpack.readthedocs.io).
 - PaiNN - equivariant message-passing for molecules and materials [4]
 - Output modules for dipole moments, polarizability, stress, and general response properties
 - Modules for electrostatics, Ewald summation, ZBL repulsion
-- GPU-accelerated molecular dynamics code incl. path-integral MD, thermostats, barostats
+- GPU-accelerated, batch-wise molecular dynamics (incl. path-integral MD, thermostats, barostats) and structure relaxation (`schnetpack.dynamics`)
+- Diffusion and flow-matching building blocks for generating molecules and crystals (`schnetpack.generative`)
 
 ## Installation
 
@@ -37,7 +38,7 @@ pip install .
 
 ### Visualization with Tensorboard
 
-SchNetPack supports multiple logging backends via PyTorch Lightning. The default logger is Tensorboard. SchNetPack also supports TensorboardX.
+SchNetPack supports multiple logging backends via PyTorch Lightning. The default logger is TensorBoard.
 
 
 ## Getting started
@@ -61,7 +62,7 @@ mkdir spk_workdir
 cd spk_workdir
 ```
 
-Then, the training of a SchNet model with default settings for QM9 can be started by:
+Then, the training of a PaiNN model with default settings for QM9 can be started by:
 
 ```
 spk train experiment=qm9_atomwise
@@ -89,15 +90,15 @@ spk train experiment=qm9_atomwise run.data_dir=<path> data.batch_size=64
 
 Hydra organizes parameters in config groups which allows hierarchical configurations consisting of multiple
 yaml files. This allows to easily change the whole dataset, model or representation.
-For instance, changing from the default SchNet representation to PaiNN, use:
+For instance, changing from the default PaiNN representation to SchNet, use:
 
 ```
-spk train experiment=qm9_atomwise run.data_dir=<path> model/representation=painn
+spk train experiment=qm9_atomwise run.data_dir=<path> model/representation=schnet
 ```
 
 It is a bit confusing at first when to use "." or "/". The slash is used, if you are loading a preconfigured config
 group, while the dot is used changing individual values. For example, the config group "model/representation"
-corresponds to the following part of the config:
+corresponds to the following part of the config (here the default, PaiNN):
 
 ```
     model:
@@ -119,7 +120,7 @@ corresponds to the following part of the config:
 If you would want to additionally change some value of this group, you could use:
 
 ```
-spk train experiment=qm9_atomwise run.data_dir=<path> model/representation=painn model.representation.n_interactions=5
+spk train experiment=qm9_atomwise run.data_dir=<path> model.representation.n_interactions=5
 ```
 
 For more details on config groups, have a look at the
@@ -128,15 +129,15 @@ For more details on config groups, have a look at the
 
 ### Example 2: Potential energy surfaces
 
-The example above uses `AtomisticModel` internally, which is a
-`pytorch_lightning.LightningModule`, to predict single properties.
-The following example will use the same class to predict potential energy surfaces,
-in particular energies with the appropriate derivates to obtain forces and stress tensors.
+The example above trains a `schnetpack.model.NeuralNetworkPotential` to predict a single property,
+inside the `pytorch_lightning.LightningModule` `schnetpack.lightning.AtomisticTask`.
+The following example uses the same classes to predict potential energy surfaces:
+energies, and forces as their derivatives.
 This works since the pre-defined configuration for the MD17 dataset,
-provided from the command line by `experiment=md17`, is selecting the representation and output modules that
-`AtomisticModel` is using.
+provided from the command line by `experiment=md17`, selects the representation and output modules
+(`Atomwise` for the energy, `Forces`) of the model.
 A more detailed description of the configuration and how to build your custom configs can be
-found [here](https://schnetpack.readthedocs.io/en/latest/guides/configs.html).
+found [here](https://schnetpack.readthedocs.io/en/latest/examples/own_configs.html).
 
 `spk train` can be used to train a model for a molecule from the MD17 datasets
 
@@ -158,9 +159,10 @@ The losses are defined as part of output definitions in the `task` config group:
           metrics:
             mae:
               _target_: torchmetrics.regression.MeanAbsoluteError
-            mse:
+            rmse:
               _target_: torchmetrics.regression.MeanSquaredError
-          loss_weight: 0.005
+              squared: false
+          loss_weight: 0.01
         - _target_: schnetpack.ModelOutput
           name: ${globals.forces_key}
           loss_fn:
@@ -168,18 +170,19 @@ The losses are defined as part of output definitions in the `task` config group:
           metrics:
             mae:
               _target_: torchmetrics.regression.MeanAbsoluteError
-            mse:
+            rmse:
               _target_: torchmetrics.regression.MeanSquaredError
-          loss_weight: 0.995
+              squared: false
+          loss_weight: 0.99
 ```
 
 For a training on *energies** and *forces*, we recommend to put a stronger
 weight on the loss of the force prediction during training.
-By default, the loss weights are set to 0.005 for the energy and 0.995 for forces.
+By default, the loss weights are set to 0.01 for the energy and 0.99 for forces.
 This can be changed as follow:
 
 ```
-spk train experiment=md17 data.molecule=uracil task.outputs.0.loss_weight=0.005 task.outputs.1.loss_weight=0.995
+spk train experiment=md17 data.molecule=uracil task.outputs.0.loss_weight=0.05 task.outputs.1.loss_weight=0.95
 ```
 
 ### Logging
@@ -192,7 +195,7 @@ If TensorBoard is installed, the results can be shown by calling:
 tensorboard --logdir=<rundir>
 ```
 
-Furthermore, SchNetPack comes with configs for a CSV logger and [Aim](https://github.com/aimhubio/aim).
+Furthermore, SchNetPack comes with configs for a CSV logger, [Aim](https://github.com/aimhubio/aim) and [Weights & Biases](https://wandb.ai) (`logger=csv`, `logger=aim`, `logger=wandb`).
 These can be selected as follows:
 
 ```
@@ -201,7 +204,7 @@ spk train experiment=md17 logger=csv
 
 ## LAMMPS interface
 
-SchNetPack comes with an interface to LAMMPS. A detailed installation guide is linked in the [Guides section of our documentation](https://schnetpack.readthedocs.io/en/latest/guides/lammps.html).
+SchNetPack comes with an interface to LAMMPS. How to build LAMMPS with the SchNetPack plugin and run a model in it is on the page [Use a trained model](https://schnetpack.readthedocs.io/en/latest/examples/trained_model.html) of our documentation.
 
 ## Extensions
 
@@ -266,9 +269,9 @@ Nature Communications **8**. 13890 (2017) [10.1038/ncomms13890](http://dx.doi.or
 
 * [2] K.T. Schütt. P.-J. Kindermans, H. E. Sauceda, S. Chmiela, A. Tkatchenko, K.-R. Müller.
 *SchNet: A continuous-filter convolutional neural network for modeling quantum interactions.*
-Advances in Neural Information Processing Systems 30, pp. 992-1002 (2017) [Paper](http://papers.nips.cc/paper/6700-schnet-a-continuous-filter-convolutional-neural-network-for-modeling-quantum-interactions)
+Advances in Neural Information Processing Systems 30 (2017) [Paper](https://proceedings.neurips.cc/paper_files/paper/2017/hash/303ed4c69846ab36c2904d3ba8573050-Abstract.html)
 
-* [3] K.T. Schütt. P.-J. Kindermans, H. E. Sauceda, S. Chmiela, A. Tkatchenko, K.-R. Müller.
+* [3] K.T. Schütt, H. E. Sauceda, P.-J. Kindermans, A. Tkatchenko, K.-R. Müller.
 *SchNet - a deep learning architecture for molecules and materials.*
 The Journal of Chemical Physics 148(24), 241722 (2018) [10.1063/1.5019779](https://doi.org/10.1063/1.5019779)
 

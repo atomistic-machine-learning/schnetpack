@@ -324,14 +324,17 @@ class SpkCalculator(Calculator):
             neighbor_list: SchNetPack neighbor list
             energy_key: name of energies in model (default="energy")
             force_key: name of forces in model (default="forces")
-            stress_key: name of stress tensor in model. Will not be computed if set to None (default=None)
-            energy_unit: energy units used by model (default="kcal/mol")
+            stress_key: name of stress tensor in model. Will not be computed if set to None (default=None).
+                A model without this output is made to compute it.
+            energy_unit: energy units used by model (default="kcal/mol"); set it,
+                since the default is not eV
             position_unit: position units used by model (default="Angstrom"); the
                 positions and the cell are converted to it before the neighbor
                 list, whose cutoff is in this unit too
             device: device used for calculations (default="cpu")
             dtype: select model precision, or its name, e.g. "float64"
-                (default=float32)
+                (default=float32); geometry optimization and normal modes need
+                torch.float64
             converter: converter used to set up input batches
             transforms: transforms for the converter. More information
                 can be found in the AtomsConverter docstring.

@@ -44,7 +44,10 @@ MASK = 0
 
 
 class Prior(abc.ABC):
-    """Distribution of the x1 endpoint: training draws and sampling starts."""
+    """Distribution of the x1 endpoint: training draws and sampling starts.
+
+    Design: :ref:`design-prior`.
+    """
 
     keys: tuple[str, ...] = (properties.R,)
     """Batch keys a draw overwrites."""
