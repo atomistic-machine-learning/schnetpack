@@ -140,7 +140,7 @@ class MaxForceMask(spk.LossMask):
 
 
 # -- the classes in use --
-# A stand-in database in a new folder: 60 distorted molecules of two sizes with the
+# A stand-in database in a new folder: 60 distorted molecules of three sizes with the
 # energies and forces of ASE's EMT calculator.
 os.chdir(tempfile.mkdtemp())
 torch.manual_seed(0)
@@ -150,7 +150,7 @@ db = spk.data.ASEAtomsData.create(
     property_unit_dict={"energy": "eV", "forces": "eV/Ang"},
 )
 for seed in range(60):
-    atoms = molecule(["CH3CH2OH", "CH3OH"][seed % 2])
+    atoms = molecule(["CH3CH2OH", "CH3OH", "CH4"][seed % 3])
     atoms.rattle(0.05, seed=seed)
     atoms.calc = EMT()
     db.add_system(
