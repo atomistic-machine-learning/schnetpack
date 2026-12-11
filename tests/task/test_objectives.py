@@ -394,7 +394,7 @@ class SlopeModel(LinearModel):
         return inputs
 
 
-def test_evaluating_a_derivative_names_the_trainers_inference_mode():
+def test_a_derivative_model_tests_and_validates_with_the_default_trainer():
     task = AtomisticTask(SlopeModel(), [make_output()], optimizer_args={"lr": 1e-3})
     loader = DataLoader([make_batch()], batch_size=None)
 
@@ -409,8 +409,8 @@ def test_evaluating_a_derivative_names_the_trainers_inference_mode():
             **kwargs,
         )
 
-    for evaluate in (trainer().test, trainer().validate):
-        with pytest.raises(ValueError, match="inference_mode=False"):
-            evaluate(task, dataloaders=loader, verbose=False)
-    trainer(inference_mode=False).test(task, dataloaders=loader, verbose=False)
+    # Lightning's default inference_mode=True would forbid the derivative
+    tested = trainer().test(task, dataloaders=loader, verbose=False)
+    validated = trainer().validate(task, dataloaders=loader, verbose=False)
+    assert tested[0]["test_loss"] == pytest.approx(validated[0]["val_loss"])
     trainer().fit(task, train_dataloaders=loader, val_dataloaders=loader)
