@@ -118,9 +118,14 @@ def _triples(out):
 def test_triples_and_neighbor_counts_do_not_need_grouped_pairs():
     from ase.build import bulk
 
-    si = bulk("Si", "diamond", a=5.43)  # vesin lists the pairs by shift, not center
+    si = bulk("Si", "diamond", a=5.43)
     grouped = MatScipyNeighborList(5.0)(_inputs(si))
-    shuffled = VesinNeighborList(5.0)(_inputs(si))
+    # the same pairs in a random order, as some neighbor lists give them
+    order = torch.randperm(
+        len(grouped[structure.idx_i]), generator=torch.Generator().manual_seed(0)
+    )
+    keys = (structure.idx_i, structure.idx_j, structure.offsets)
+    shuffled = {**grouped, **{key: grouped[key][order] for key in keys}}
     assert not (shuffled[structure.idx_i].diff() >= 0).all()
 
     reference = _triples(CollectAtomTriples()(grouped))

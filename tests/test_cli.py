@@ -137,10 +137,14 @@ def spk_error(monkeypatch, capsys, *args):
     monkeypatch.setattr(sys, "argv", ["spk", *args])
     __main__ = sys.modules["__main__"]
     monkeypatch.setattr(__main__, "__spec__", __main__.__spec__)  # main sets it
-    with pytest.raises(SystemExit) as exit:
+    try:
         main()
-    assert exit.value.code == 1
-    return capsys.readouterr().err
+    except SystemExit as exit:
+        assert exit.code == 1
+        return capsys.readouterr().err
+    except Exception as error:  # Hydra re-raises under a tracer (coverage, debugger)
+        return str(error)
+    pytest.fail(f"spk {' '.join(args)} did not fail")
 
 
 def train(root, *overrides):
