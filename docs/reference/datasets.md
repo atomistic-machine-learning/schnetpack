@@ -28,6 +28,7 @@ dataset. A size is given where the class states it.
 | {class}`~schnetpack.datasets.ISO17` | `iso17` | molecules | `total_energy` (eV), `atomic_forces` (eV/Å) | one database per fold | `fold` |
 | {class}`~schnetpack.datasets.ANI1` | `ani1` | molecules | `energy` (Hartree) | | `num_heavy_atoms`, `high_energies` |
 | {class}`~schnetpack.datasets.QM7X` | `qm7x` | molecules | `energy`, `Eat`, `EPBE0`, `EMBD` (eV); `forces`, `FPBE0`, `FMBD` (eV/Å); `rmsd` (Å) | about 4.2 M structures | `raw_data_path`, `remove_duplicates`, `only_equilibrium`, `only_non_equilibrium` |
+| {class}`~schnetpack.datasets.GEOMDrugs` | `geom_drugs` | molecules | `energy` (Ha); `relative_energy` (kcal/mol); `boltzmann_weight` (no unit) | 304,466 molecules with about 100 conformers each | `num_conformers`, `raw_data_path` |
 | {class}`~schnetpack.datasets.MaterialsProject` | `materials_project` | crystals | `formation_energy_per_atom`, `energy_per_atom`, `band_gap` (eV); `total_magnetization` (no unit) | | `apikey` |
 | {class}`~schnetpack.datasets.MPTraj` | `mptraj` | crystals | `energy`, `uncorrected_energy` (eV); `forces` (eV/Å); `stress` (eV/Å³); `magmoms` (no unit) | about 1.58 M frames of about 146 k crystals | `raw_data_path` |
 | {class}`~schnetpack.datasets.MP20` | `mp20` | crystals | `formation_energy_per_atom`, `band_gap`, `e_above_hull` (eV) | 45,229 crystals | `raw_data_path` |
@@ -52,6 +53,7 @@ is given. The splitting strategies are described under
 | `iso17` | 0.9 / 0.1 | 32 | random | `data.fold: reference` |
 | `ani1` | 10000000 / 100000 | 32 | random | `data.dataset.num_heavy_atoms: 8`, `data.dataset.high_energies: false` |
 | `qm7x` | 5550 / 700 | 100 | `GroupSplit` on `smiles_id`; the sizes count molecules | `data.dataset.remove_duplicates: true`, `data.dataset.only_equilibrium: false`, `data.dataset.only_non_equilibrium: false` |
+| `geom_drugs` | 0.8 / 0.1 | 64 | `GroupSplit` on `molecule_idx`; the sizes count molecules | `data.dataset.num_conformers: 30` |
 | `materials_project` | 60000 / 2000 | 32 | random | `data.dataset.apikey: ???` |
 | `mptraj` | 0.9 / 0.05 | 32 | `GroupSplit` on `material_idx`; the sizes count materials | |
 | `mp20` | 27136 / 9047 / 9046 | 256 | `SubsamplePartitions`: the published split stored in the database | |
@@ -101,6 +103,17 @@ leaves out the duplicate molecules that the authors list; `only_equilibrium` and
 `only_non_equilibrium` select by `step_id`. Atom references of the PBE0 free atoms are
 stored for `energy`.
 
+**GEOM-Drugs.** The conformers of the drug-like molecules of GEOM, found by CREST
+with GFN2-xTB. `energy` is the GFN2-xTB total energy, `relative_energy` the energy
+above the lowest conformer of the molecule, and `boltzmann_weight` the weight of the
+conformer among all conformers of its molecule. `num_conformers` keeps that many
+lowest-energy conformers of each molecule and `None` (the default) all of them; the
+`geom_drugs` config keeps 30, the common choice in 3D molecule generation. The
+setting is stored in the database, and opening it with another value raises an
+error. The conformers of a molecule follow each other, sorted by energy, and carry
+the SMILES and the GEOM id as metadata; the config splits by molecule. Building the
+database needs the package `msgpack`.
+
 **Materials Project.** The download goes through the Materials Project API and needs
 a key of the current API (32 characters, `apikey`) and the packages `mp-api` and
 `pymatgen`. In Python, opening a database that exists needs no key; the
@@ -135,10 +148,10 @@ the data has moved since training.
 
 Two datasets cannot be built without something from you: `materials_project` needs
 an API key (`data.dataset.apikey=<key>`) and `omdb` the downloaded archive
-(`data.dataset.raw_path=<file>`). The raw file of `mptraj` has 12 GB; it is downloaded
-into a temporary folder next to the database and deleted after the conversion. The
-argument `raw_data_path` of `MPTraj`, `QM7X` and `MP20` names a folder that keeps the
-raw files instead.
+(`data.dataset.raw_path=<file>`). The raw file of `mptraj` has 12 GB and the one of
+`geom_drugs` 43 GB; it is downloaded into a temporary folder next to the database and
+deleted after the conversion. The argument `raw_data_path` of `MPTraj`, `QM7X`,
+`GEOMDrugs` and `MP20` names a folder that keeps the raw files instead.
 
 ## Loading in Python
 

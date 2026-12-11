@@ -268,6 +268,11 @@ What else changes for an MD run:
   - `StatsAtomrefProvider`, which caches training-set statistics and atom
     references next to the split file.
   - `prune_neighbors` and `DownloadableASEAtomsData`.
+  - The `GEOMDrugs` dataset (GEOM-Drugs): the CREST conformers of 304,466
+    drug-like molecules with their GFN2-xTB energies, optionally only the
+    `num_conformers` lowest of each molecule, and the data config
+    `data=geom_drugs`, which keeps 30 and splits by molecule. Building it needs
+    `msgpack`.
   - The `MPTraj` dataset (MPtrj): 1.58 M DFT relaxation frames of bulk crystals
     with energies, forces, stresses and magnetic moments, and the data config
     `data=mptraj`, which splits by material.

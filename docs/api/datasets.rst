@@ -25,6 +25,7 @@ Molecules
     ISO17
     MD22
     QM7X
+    GEOMDrugs
 
 Materials
 ---------

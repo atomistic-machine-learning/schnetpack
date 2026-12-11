@@ -46,7 +46,8 @@ dependencies = [
 
 [project.optional-dependencies]
 # pytest 9.2 breaks the benchmark fixture of pytest-benchmark up to 5.3.0
-test = ["pytest>=9", "pytest-datadir", "pytest-benchmark>=5.3.1"]
+# msgpack: the raw format of the GEOM datasets
+test = ["pytest>=9", "pytest-datadir", "pytest-benchmark>=5.3.1", "msgpack"]
 dev = ["pre-commit"]
 doc = [
     # executes the notebooks during the build

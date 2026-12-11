@@ -1,6 +1,8 @@
 import csv
+import io
 import json
 import os
+import tarfile
 
 import numpy as np
 import pytest
@@ -8,8 +10,9 @@ from ase.db import connect
 from ase.units import GPa
 
 from schnetpack.data import GroupSplit, SubsamplePartitions
+from schnetpack.data.atoms import AtomsDataError
 from schnetpack.data.splitting import random_split
-from schnetpack.datasets import MD17, MP20, QM7X, QM9, MPTraj, rMD17
+from schnetpack.datasets import MD17, MP20, QM7X, QM9, GEOMDrugs, MPTraj, rMD17
 from schnetpack.datasets.mptraj import iter_json_object
 from schnetpack.datasets.qm7x import md5sum
 from schnetpack.lightning import AtomsDataModule
@@ -211,6 +214,101 @@ def test_mptraj(mptrj_raw, tmp_path, monkeypatch):
     assert sorted(train + val + test) == list(range(len(dataset)))
     for a, b in [(train, val), (train, test), (val, test)]:
         assert not set(groups[a]) & set(groups[b])
+
+
+def _geom_molecule(rng, numbers, n_conformers):
+    """One GEOM molecule: its conformers in the order of the file, not of energy."""
+    energies = -50.0 + rng.random(n_conformers)
+    return {
+        "conformers": [
+            {
+                "xyz": np.column_stack(
+                    [numbers, rng.normal(size=(len(numbers), 3))]
+                ).tolist(),
+                "geom_id": int(rng.integers(10**8)),
+                "set": i + 1,
+                "degeneracy": 1,
+                "totalenergy": float(energy),
+                "relativeenergy": float(627.5 * (energy - energies.min())),
+                "boltzmannweight": float(rng.random()),
+                "conformerweights": [0.5],
+            }
+            for i, energy in enumerate(energies)
+        ],
+        "totalconfs": n_conformers,
+        "charge": 0,
+        "datasets": ["plpro"],
+    }
+
+
+@pytest.fixture
+def geom_raw(tmp_path):
+    """A small drugs_crude.msgpack.tar.gz: a sequence of maps SMILES -> molecule."""
+    msgpack = pytest.importorskip("msgpack")
+    rng = np.random.default_rng(0)
+    raw = {
+        "C" * (i + 1): _geom_molecule(rng, [6.0] * (i + 1) + [1.0] * (2 * i + 4), n)
+        for i, n in enumerate([4, 1, 6, 3, 2])
+    }
+    items = list(raw.items())
+    payload = msgpack.packb(dict(items[:3])) + msgpack.packb(dict(items[3:]))
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    info = tarfile.TarInfo("drugs_crude.msgpack")
+    info.size = len(payload)
+    with tarfile.open(raw_dir / GEOMDrugs.tar_file, "w:gz") as tar:
+        tar.addfile(info, io.BytesIO(payload))
+    return raw, raw_dir
+
+
+@pytest.mark.parametrize("num_conformers", [None, 3])
+def test_geom_drugs(geom_raw, num_conformers, tmp_path, monkeypatch):
+    raw, raw_dir = geom_raw
+    monkeypatch.setattr(GEOMDrugs, "tar_md5", md5sum(str(raw_dir / GEOMDrugs.tar_file)))
+    monkeypatch.setattr(GEOMDrugs, "url", "http://unused")
+
+    datapath = str(tmp_path / "geom_drugs.db")
+    dataset = GEOMDrugs(
+        datapath, num_conformers=num_conformers, raw_data_path=str(raw_dir)
+    )
+
+    # the lowest-energy conformers of each molecule, sorted by energy
+    conformers = [
+        (idx, smiles, conformer)
+        for idx, (smiles, molecule) in enumerate(raw.items())
+        for conformer in sorted(molecule["conformers"], key=lambda c: c["totalenergy"])[
+            :num_conformers
+        ]
+    ]
+    assert len(dataset) == (16 if num_conformers is None else 12)
+    assert len(dataset) == len(conformers)
+    assert dataset.metadata["groups_ids"]["molecule_idx"] == [
+        idx for idx, _, _ in conformers
+    ]
+
+    for idx, (_, smiles, conformer) in enumerate(conformers):
+        row = dataset[idx]
+        xyz = np.array(conformer["xyz"])
+        assert row["_atomic_numbers"].tolist() == xyz[:, 0].tolist()
+        np.testing.assert_array_equal(row["_positions"].numpy(), xyz[:, 1:])
+        assert not row["_pbc"].any()
+        assert row["energy"].item() == conformer["totalenergy"]
+        assert row["relative_energy"].item() == conformer["relativeenergy"]
+        assert row["boltzmann_weight"].item() == conformer["boltzmannweight"]
+
+        kvp = connect(dataset.datapath).get(idx + 1).key_value_pairs
+        assert kvp == {"smiles": smiles, "geom_id": conformer["geom_id"]}
+
+    # the conformers of one molecule end up in one split
+    train, val, test = GroupSplit("molecule_idx").split(dataset, 3, 1, None)
+    groups = np.array(dataset.metadata["groups_ids"]["molecule_idx"])
+    assert sorted(train + val + test) == list(range(len(dataset)))
+    for a, b in [(train, val), (train, test), (val, test)]:
+        assert not set(groups[a]) & set(groups[b])
+
+    # a database built with another selection is not reused silently
+    with pytest.raises(AtomsDataError, match="num_conformers"):
+        GEOMDrugs(datapath, num_conformers=1)
 
 
 def _mp20_cif(cellpar, symbols, frac):

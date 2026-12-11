@@ -73,7 +73,7 @@ an experiment overrides groups, and the command line overrides the experiment.
 | Group | Default | Shipped options | How to switch |
 |---|---|---|---|
 | `experiment` | none | `forcefield`, `forcefield_stress`, `qm9_atomwise`, `qm9_dipole`, `md17`, `rmd17`, `response`, `distillation`, `qm9_diffusion` | `experiment=md17` |
-| `data` | `custom` | `custom`, and one per benchmark dataset: `qm9`, `md17`, `rmd17`, `md22`, `iso17`, `ani1`, `qm7x`, `materials_project`, `mptraj`, `mp20`, `omdb` | `data=qm9` |
+| `data` | `custom` | `custom`, and one per benchmark dataset: `qm9`, `md17`, `rmd17`, `md22`, `iso17`, `ani1`, `qm7x`, `geom_drugs`, `materials_project`, `mptraj`, `mp20`, `omdb` | `data=qm9` |
 | `data/sampler` | none | `chunked_random`, `stratified_property` | `+data/sampler=chunked_random` |
 | `model` | none | `nnp` | `model=nnp` |
 | `model/representation` | `painn` | `painn`, `schnet`, `so3net`, `field_schnet` | `model/representation=schnet` |
