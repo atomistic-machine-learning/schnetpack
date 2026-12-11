@@ -14,7 +14,8 @@ from schnetpack.transform.base import Transform
 __all__ = ["MD17"]
 
 #: the energies of the free atoms (kcal/mol) by atomic number, of the GDML data
-#: sets (MD17, MD22, rMD17): H, C, N, O
+#: sets MD17 and MD22 (FHI-aims PBE): H, C, N, O. Not checked against an
+#: FHI-aims calculation of the free atoms; rMD17 (PBE/def2-SVP) has its own
 GDML_ATOMREFS = [
     0.0,
     -313.5150902000774,

@@ -580,3 +580,11 @@ def test_the_materials_project_config_opens_an_existing_db_without_a_key(tmp_pat
         )
 
     assert len(hydra.utils.instantiate(config.data.dataset)) == 1
+
+
+def test_rmd17_does_not_reuse_md17s_free_atom_energies():
+    # rMD17 is PBE/def2-SVP, MD17 FHI-aims PBE: one table cannot hold both
+    from schnetpack.datasets.md17 import GDML_ATOMREFS
+    from schnetpack.datasets.rmd17 import rMD17
+
+    assert GDML_ATOMREFS not in rMD17._atomrefs.values()
