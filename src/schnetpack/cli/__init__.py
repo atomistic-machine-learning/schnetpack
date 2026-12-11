@@ -13,7 +13,7 @@ a Hydra app on its config in ``schnetpack/configs``:
   ASE dbs.
 
 Every command but ``train`` and ``md`` writes only its own results, no Hydra output
-folder.
+folder (``configs/no_hydra_output.yaml``).
 Importing the package registers the config resolvers ``uuid``, ``petname`` and
 ``tmpdir``.
 """
@@ -59,6 +59,24 @@ def _run_config(run_dir: str, data_dir: str | None = None) -> DictConfig:
     if data_dir is not None:
         config.run.data_dir = os.path.abspath(data_dir)
     return config
+
+
+def _command_line_over(
+    loaded: DictConfig, config: DictConfig, prefix: str = ""
+) -> DictConfig:
+    """``loaded`` with every key or group the command line set under ``prefix``
+    (dropped from the key) taken from ``config``, the config Hydra composed."""
+    from hydra.core.hydra_config import HydraConfig
+    from hydra.core.override_parser.overrides_parser import OverridesParser
+
+    task = HydraConfig.get().overrides.task
+    for override in OverridesParser.create().parse_overrides(task):
+        key = override.key_or_group.replace("/", ".")
+        if key.startswith(prefix):
+            key = key.removeprefix(prefix)
+            value = OmegaConf.select(config, key)
+            OmegaConf.update(loaded, key, value, merge=False, force_add=True)
+    return loaded
 
 
 def _model_cutoff(model) -> float | None:

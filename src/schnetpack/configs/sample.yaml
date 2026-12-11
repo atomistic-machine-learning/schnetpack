@@ -3,7 +3,7 @@
 # defaults; the model's own sample: block (spk train saves the run's) goes over it,
 # and sample.* keys on the command line over both.
 defaults:
-  - override hydra/job_logging: stdout
+  - no_hydra_output
   - _self_
 
 model_dir: ???  # a model folder, or a run folder of spk train
@@ -42,8 +42,3 @@ sample:
   structure_transforms:
     - _target_: schnetpack.transform.AllToAllNeighborList
     - _target_: schnetpack.transform.CastTo32
-
-hydra:
-  output_subdir: null
-  run:
-    dir: .

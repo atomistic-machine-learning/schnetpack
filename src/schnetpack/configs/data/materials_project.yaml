@@ -1,10 +1,9 @@
-# @package data
 defaults:
   - custom
 
 dataset:
   _target_: schnetpack.datasets.MaterialsProject
-  datapath: ${run.data_dir}/materials_project.db # data_dir is specified in train.yaml
+  datapath: ${run.data_dir}/materials_project.db
   apikey: ???
 
 batch_size: 32

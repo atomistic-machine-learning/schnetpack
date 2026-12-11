@@ -22,7 +22,6 @@
 
 defaults:
   - override /model: mace
-  - override /data: custom
 
 run:
   experiment: mace_finetune

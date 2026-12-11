@@ -3,7 +3,6 @@
 defaults:
   - override /model: nnp
   - override /model/representation: field_schnet
-  - override /data: custom
 
 run:
   experiment: response

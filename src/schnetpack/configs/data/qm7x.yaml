@@ -1,10 +1,9 @@
-# @package data
 defaults:
   - custom
 
 dataset:
   _target_: schnetpack.datasets.QM7X
-  datapath: ${run.data_dir}/qm7x.db  # data_dir is specified in train.yaml
+  datapath: ${run.data_dir}/qm7x.db
   remove_duplicates: true
   only_equilibrium: false
   only_non_equilibrium: false

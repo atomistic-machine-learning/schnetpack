@@ -8,11 +8,10 @@ import hydra
 import torch
 from ase.io import read
 from hydra.core.hydra_config import HydraConfig
-from hydra.core.override_parser.overrides_parser import OverridesParser
 from omegaconf import DictConfig, OmegaConf
 
 from schnetpack import properties
-from schnetpack.cli import _model_cutoff
+from schnetpack.cli import _command_line_over, _model_cutoff
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +31,7 @@ def main(config: DictConfig):
     from schnetpack.interfaces.ase_interface import atoms_to_batch
 
     if config.load_config is not None:
-        config = _load_config(config)
+        config = _command_line_over(OmegaConf.load(config.load_config), config)
     stray = [key for key in config if "/" in key]
     if stray:
         raise ValueError(
@@ -80,18 +79,6 @@ def main(config: DictConfig):
     )
     md.run(batch, config.dynamics.n_steps)
     log.info(f"Run written to {os.path.abspath(config.out)}")
-
-
-def _load_config(config: DictConfig) -> DictConfig:
-    """The config at ``config.load_config``, with the keys and groups given on the
-    command line taken from ``config``."""
-    loaded = OmegaConf.load(config.load_config)
-    task = HydraConfig.get().overrides.task
-    for override in OverridesParser.create().parse_overrides(task):
-        key = override.key_or_group.replace("/", ".")
-        value = OmegaConf.select(config, key)
-        OmegaConf.update(loaded, key, value, merge=False, force_add=True)
-    return loaded
 
 
 def _calculator(config: DictConfig, device: str, dtype: torch.dtype):

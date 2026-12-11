@@ -5,7 +5,7 @@
 # uniqueness, novelty against `known`; with a `calculator` they are relaxed first, and
 # with a `hull` their stability is added; with a `truth` the CSP match rate and RMSE.
 defaults:
-  - override hydra/job_logging: stdout
+  - no_hydra_output
   - _self_
 
 dbs: ???  # ASE dbs of generated structures (spk sample's), patterns allowed
@@ -30,8 +30,3 @@ near_minimum_energy: 0.03  # eV per atom: ... and changes its energy by less tha
 # crystal structure prediction: ASE db of the true crystals; every generated row names
 # its own by source_idx, its 0-based index here (row id - 1). Adds the match rate and RMSE.
 truth: null
-
-hydra:
-  output_subdir: null
-  run:
-    dir: .

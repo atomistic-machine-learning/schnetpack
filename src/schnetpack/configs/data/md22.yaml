@@ -1,4 +1,3 @@
-# @package data
 defaults:
   - custom
 
@@ -9,6 +8,5 @@ dataset:
   datapath: ${run.data_dir}/${data.molecule}.db
   molecule: ${data.molecule}
 
-batch_size: 10
 num_train: 5700
 num_val: 300

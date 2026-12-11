@@ -1,7 +1,5 @@
 # Maxwell-Boltzmann momenta rescaled to exactly the temperature in every structure
-_target_: schnetpack.dynamics.maxwell_boltzmann
-_partial_: true
-temperature: 300.0  # K
+defaults:
+  - maxwell_boltzmann
+
 exact: true
-remove_translation: true
-remove_rotation: true

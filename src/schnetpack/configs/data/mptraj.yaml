@@ -1,10 +1,9 @@
-# @package data
 defaults:
   - custom
 
 dataset:
   _target_: schnetpack.datasets.MPTraj
-  datapath: ${run.data_dir}/mptraj.db  # data_dir is specified in train.yaml
+  datapath: ${run.data_dir}/mptraj.db
 
 # GroupSplit on the material, so that frames of the same relaxation never leak
 # across train/val/test. Split sizes count materials (~146k), not frames.

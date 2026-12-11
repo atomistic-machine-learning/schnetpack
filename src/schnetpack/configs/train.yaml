@@ -1,5 +1,3 @@
-# @package _global_
-
 defaults:
   - _self_
   - run: default_run
@@ -27,50 +25,50 @@ project: default
 
 # hydra configuration
 hydra:
-    job:
-      chdir: True
-    # output paths for hydra logs
-    run:
-        dir: ${run.path}/${run.id}
+  job:
+    chdir: True
+  # output paths for hydra logs
+  run:
+    dir: ${run.path}/${run.id}
 
-    searchpath:
-      - file://.
-      - file://./configs
+  searchpath:
+    - file://.
+    - file://./configs
 
-    # disable hydra config storage, since handled manually
-    output_subdir: null
+  # disable hydra config storage, since handled manually
+  output_subdir: null
 
-    help:
-      app_name: SchNetPack Train
+  help:
+    app_name: SchNetPack Train
 
-      template: |-
-        SchNetPack
+    template: |-
+      SchNetPack
 
-        == Configuration groups ==
-        Compose your configuration from those groups (db=mysql)
+      == Configuration groups ==
+      Compose your configuration from those groups (db=mysql)
 
-        $APP_CONFIG_GROUPS
+      $APP_CONFIG_GROUPS
 
-        == Config ==
-        This is the config generated for this run.
+      == Config ==
+      This is the config generated for this run.
 
-        -------
-        $CONFIG
-        -------
+      -------
+      $CONFIG
+      -------
 
-        You can overide the config file with a pre-defined experiment config
-        > spk train experiment=qm9
+      You can overide the config file with a pre-defined experiment config
+      > spk train experiment=qm9
 
-        or your own experiment config, which needs to be located in a directory called `experiment` in the config search
-        path, e.g.,
-        > spk train --config-dir=./my_configs experiment=my_experiment
+      or your own experiment config, which needs to be located in a directory called `experiment` in the config search
+      path, e.g.,
+      > spk train --config-dir=./my_configs experiment=my_experiment
 
-        with your experiment config located at `./my_configs/experiment/my_experiment.yaml`.
-        Your current working directory as well as an optional config subdirectory are automatically in the config
-        search path. Therefore, you can put your experiment config either in `./experiment`,
-        or `./configs/experiment`.
+      with your experiment config located at `./my_configs/experiment/my_experiment.yaml`.
+      Your current working directory as well as an optional config subdirectory are automatically in the config
+      search path. Therefore, you can put your experiment config either in `./experiment`,
+      or `./configs/experiment`.
 
-        You can also override everything with the command line, for example:
-        > spk train experiment=qm9 data_dir=/path/to/datadir data.batch_size=50
+      You can also override everything with the command line, for example:
+      > spk train experiment=qm9 data_dir=/path/to/datadir data.batch_size=50
 
-        ${hydra.help.footer}
+      ${hydra.help.footer}
