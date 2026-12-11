@@ -67,8 +67,8 @@ def _require_gaussian(noising: ForwardNoising, cls: type) -> None:
         noising,
         GaussianInterpolant,
         f"{cls.__name__} regresses a target that is a statement about a Gaussian "
-        "kernel p(x_t | x0). Switch to an x0 head, valid for any noising, or a "
-        "velocity or pseudo-force head, valid for any Interpolant",
+        "kernel p(x_t | x0). Switch to an x0 or pseudo-force head, valid for any "
+        "noising, or a velocity head, valid for any Interpolant",
     )
 
 
@@ -78,7 +78,8 @@ def _require_endpoint(noising: ForwardNoising, cls: type) -> None:
         noising,
         Interpolant,
         f"{cls.__name__} regresses a target built from the endpoint x1 and the "
-        "schedule's a(t), b(t). Switch to an x0 head, valid for any noising",
+        "schedule's a(t), b(t). Switch to an x0 or pseudo-force head, valid for "
+        "any noising",
     )
 
 
@@ -111,8 +112,9 @@ class Parametrization(abc.ABC):
         self,
         schedule: Schedule,
         x0: torch.Tensor,
-        x1: torch.Tensor,
+        x1: torch.Tensor | None,
         t: torch.Tensor,
+        x_t: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """
         Training target the head regresses, from the endpoint pair.
@@ -120,8 +122,9 @@ class Parametrization(abc.ABC):
         Args:
             schedule: schedule the pair was placed on
             x0: data endpoint
-            x1: prior endpoint
+            x1: prior endpoint; None for a noising that returns none
             t: path time, per-sample or scalar
+            x_t: the noisy sample, for targets that read it
         """
         raise NotImplementedError
 
@@ -200,7 +203,7 @@ class ScoreParametrization(Parametrization):
     def validate(self, noising):
         _require_gaussian(noising, type(self))
 
-    def target(self, schedule, x0, x1, t):
+    def target(self, schedule, x0, x1, t, x_t=None):
         # score of p(x_t | x0): -(x_t - a x0) / sigma^2 = -x1 / (b std^2)
         return -x1 / expand_t(schedule.b(t) * schedule.sigma_max**2, x1)
 
@@ -219,7 +222,7 @@ class EpsParametrization(Parametrization):
     def validate(self, noising):
         _require_gaussian(noising, type(self))
 
-    def target(self, schedule, x0, x1, t):
+    def target(self, schedule, x0, x1, t, x_t=None):
         return x1 / schedule.sigma_max
 
     def to_score(self, schedule, output, x_t, t):
@@ -235,7 +238,7 @@ class X0Parametrization(Parametrization):
 
     velocity_needs_chart = False  # x1_hat = (x_t - a x0_hat) / b on any interpolant
 
-    def target(self, schedule, x0, x1, t):
+    def target(self, schedule, x0, x1, t, x_t=None):
         return x0
 
     def to_velocity(self, schedule, output, x_t, t):
@@ -272,7 +275,7 @@ class VelocityParametrization(Parametrization):
     def validate(self, noising):
         _require_endpoint(noising, type(self))
 
-    def target(self, schedule, x0, x1, t):
+    def target(self, schedule, x0, x1, t, x_t=None):
         a_dot = expand_t(schedule.a_dot(t), x0)
         b_dot = expand_t(schedule.b_dot(t), x1)
         return a_dot * x0 + b_dot * x1
@@ -300,7 +303,11 @@ class VelocityParametrization(Parametrization):
 class PseudoForceParametrization(Parametrization):
     """
     The head predicts the pseudo force F = x0 - x_t, half of GPFF's
-    2 (x0 - x_t). Any :class:`~schnetpack.generative.noising.Interpolant`.
+    2 (x0 - x_t). Any :class:`~schnetpack.generative.noising.ForwardNoising`:
+    on an :class:`~schnetpack.generative.noising.Interpolant` the target is
+    built from the endpoints, (1 - a) x0 - b x1, which stays the unwrapped
+    difference on a periodic path; on a noising without an endpoint it is
+    x0 - x_t.
 
     Recovering x0 = x_t + F needs neither division nor sigma, which is what
     :class:`~schnetpack.dynamics.optimize.DirectDenoising` relies on. On a VE
@@ -311,9 +318,20 @@ class PseudoForceParametrization(Parametrization):
     """
 
     def validate(self, noising):
-        _require_endpoint(noising, type(self))
+        if isinstance(noising, (MaskNoising, CategoricalNoising)):
+            raise TypeError(
+                f"{type(self).__name__} regresses the coordinate difference "
+                f"x0 - x_t, which the discrete {type(noising).__name__} does not "
+                "have. Switch to an x0 head or the noising's own logits head"
+            )
 
-    def target(self, schedule, x0, x1, t):
+    def target(self, schedule, x0, x1, t, x_t=None):
+        if x1 is None:
+            if x_t is None:
+                raise ValueError(
+                    "PseudoForceParametrization needs x1 or x_t for its target"
+                )
+            return x0 - x_t
         a = expand_t(schedule.a(t), x0)
         b = expand_t(schedule.b(t), x1)
         return (1.0 - a) * x0 - b * x1
@@ -360,7 +378,7 @@ class CategoricalParametrization(Parametrization):
             f"{type(self).__name__} reads a type noised without a mask",
         )
 
-    def target(self, schedule, x0, x1, t):
+    def target(self, schedule, x0, x1, t, x_t=None):
         # the clean types; the loss weight decides which atoms count
         return x0
 

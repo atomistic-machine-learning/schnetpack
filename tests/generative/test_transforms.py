@@ -13,6 +13,7 @@ from schnetpack.generative import (
     GaussianPrior,
     Interpolant,
     KeyView,
+    PseudoForceParametrization,
     ScoreParametrization,
     Variable,
     VelocityParametrization,
@@ -305,9 +306,9 @@ def test_diffuse_without_a_context_mask_noises_every_atom():
     assert (out[v.weight_key] > 0).all()
 
 
-def test_a_forward_noising_with_a_schedule_trains_an_x0_head():
+def test_a_forward_noising_with_a_schedule_trains_an_x0_and_a_pseudo_force_head():
     # The general level: a noising that returns no endpoint x1 trains an x0
-    # head; Diffuse takes the time range from its schedule.
+    # and a pseudo-force head; Diffuse takes the time range from its schedule.
     from schnetpack.generative.noising import ForwardNoising
 
     class Jitter(ForwardNoising):
@@ -322,3 +323,8 @@ def test_a_forward_noising_with_a_schedule_trains_an_x0_head():
     out = Diffuse([positions(Jitter(), X0Parametrization())])(inputs)
     assert torch.equal(out["label_positions"], x0)
     assert not torch.equal(out[properties.R], x0)
+    # and the pseudo force x0 - x_t
+    inputs = structure()
+    x0 = inputs[properties.R].clone()
+    out = Diffuse([positions(Jitter(), PseudoForceParametrization())])(inputs)
+    assert torch.allclose(out["label_positions"], x0 - out[properties.R])

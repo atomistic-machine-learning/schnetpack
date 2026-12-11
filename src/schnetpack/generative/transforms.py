@@ -184,7 +184,9 @@ class Diffuse(Transform):
                 keep = context.reshape(-1, *(1,) * (x_t.ndim - 1))
                 x_t = torch.where(keep, x0_clean, x_t)
             inputs = v.write(inputs, x_t)
-            inputs[v.label_key] = v.parametrization.target(schedule, x0, x1, t_rows)
+            inputs[v.label_key] = v.parametrization.target(
+                schedule, x0, x1, t_rows, x_t=x_t
+            )
             weight = (
                 v.weight(schedule, t_rows, x_t)
                 if v.weight is not None

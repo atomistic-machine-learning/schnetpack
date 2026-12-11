@@ -94,7 +94,8 @@ def test_variable_refuses_an_unknown_row_layout():
 @pytest.mark.parametrize("noising", ["mask", "categorical"])
 def test_a_discrete_noising_takes_only_an_x0_or_its_own_logits_head(noising):
     # MaskNoising and CategoricalNoising return no endpoint x1, which the
-    # velocity and pseudo-force targets are built from: refused at assembly,
+    # velocity target is built from, and no coordinates for the pseudo force
+    # x0 - x_t: refused at assembly,
     # where they failed at the first batch before
     from schnetpack.generative import (
         CategoricalNoising,
@@ -112,9 +113,24 @@ def test_a_discrete_noising_takes_only_an_x0_or_its_own_logits_head(noising):
         make, own = MaskNoising, LogitsParametrization(10)
     else:
         make, own = CategoricalNoising, CategoricalParametrization(10)
-    for cls in (PseudoForceParametrization, VelocityParametrization):
-        with pytest.raises(TypeError, match="endpoint x1"):
-            Variable("types", properties.Z, "atom", make(FlowMatching()), cls(), "y")
+    with pytest.raises(TypeError, match="endpoint x1"):
+        Variable(
+            "types",
+            properties.Z,
+            "atom",
+            make(FlowMatching()),
+            VelocityParametrization(),
+            "y",
+        )
+    with pytest.raises(TypeError, match="coordinate difference"):
+        Variable(
+            "types",
+            properties.Z,
+            "atom",
+            make(FlowMatching()),
+            PseudoForceParametrization(),
+            "y",
+        )
     torch.manual_seed(0)
     batch = {
         properties.Z: torch.randint(1, 10, (6,)),
