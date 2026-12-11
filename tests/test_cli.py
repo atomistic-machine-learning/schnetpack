@@ -793,6 +793,9 @@ def test_spk_samples_grid_starts_at_the_t_max_of_the_variables():
     assert first_time({"grid": {"t_start": 0.5}}) == pytest.approx(0.5)
     uniform = {"_target_": "schnetpack.dynamics.UniformGrid"}
     assert first_time({"grids": {"positions": uniform}}) == pytest.approx(0.999)
+    # a grid without t_start keeps its own times
+    listed = {"_target_": "schnetpack.dynamics.ListGrid", "times": [0.9, 0.5, 0.0]}
+    assert first_time({"grids": {"positions": listed}}) == pytest.approx(0.9)
 
 
 def test_spk_evaluate_writes_one_entry_per_db_to_eval_json(tmp_path):
