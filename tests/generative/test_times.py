@@ -250,7 +250,7 @@ def test_adaptive_times_need_a_finite_axis():
     with pytest.raises(ValueError, match="give t_min and t_max"):
         AdaptiveTimes(GaussianInterpolant(VELinear(sigma_max=30.0, t_min=0.0)))
     with pytest.raises(ValueError, match="give t_min and t_max"):
-        AdaptiveTimes(GaussianInterpolant(VPCosine()))
+        AdaptiveTimes(GaussianInterpolant(VPCosine(t_max=1.0)))  # a(1) = 0
     exploding = GaussianInterpolant(InverseSigmoidSNR(variance="exploding"))
     with pytest.raises(ValueError, match="give t_min and t_max"):
         AdaptiveTimes(exploding, t_max=1.0)  # b(1) = inf

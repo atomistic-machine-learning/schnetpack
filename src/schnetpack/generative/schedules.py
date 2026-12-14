@@ -317,17 +317,21 @@ class VPCosine(GaussianSchedule):
         a(t) = cos(pi/2 (t + kappa) / (1 + kappa)) / cos(pi/2 kappa / (1 + kappa)),
 
     sigma = sqrt(1 - a^2) and sigma_max = 1. a(1) = 0, so the prior is
-    reached exactly at t = 1. GEODE noises its cell parameters on it with
+    reached exactly at t = 1; t_max stays below it by default, since the SDE
+    drift d log a / dt diverges where a = 0 (Nichol & Dhariwal clip the end of
+    the schedule for the same reason). GEODE noises its cell parameters on it with
     kappa = 0.008; at t = 1/1000 that gives 1 - a^2 = 4.1e-5, its first
     discrete step.
     """
 
-    def __init__(self, kappa: float = 0.008, t_min: float = 1e-3, t_max: float = 1.0):
+    def __init__(
+        self, kappa: float = 0.008, t_min: float = 1e-3, t_max: float = 1.0 - 1e-3
+    ):
         """
         Args:
             kappa: offset that keeps sigma away from 0 at small t
             t_min: smallest usable time; the score diverges as t -> 0
-            t_max: largest usable time
+            t_max: largest usable time; a(1) = 0, where an SDE step diverges
         """
         super().__init__(sigma_max=1.0, t_min=t_min, t_max=t_max)
         self.kappa = kappa
@@ -379,11 +383,11 @@ class VPFlowMatching(GaussianSchedule):
     straight path and goes to 0 with t here.
     """
 
-    def __init__(self, t_min: float = 1e-3, t_max: float = 1.0):
+    def __init__(self, t_min: float = 1e-3, t_max: float = 1.0 - 1e-3):
         """
         Args:
             t_min: smallest usable time; sigma -> 0 as t -> 0
-            t_max: largest usable time; a(1) = 0
+            t_max: largest usable time; a(1) = 0, where an SDE step diverges
         """
         super().__init__(sigma_max=1.0, t_min=t_min, t_max=t_max)
 

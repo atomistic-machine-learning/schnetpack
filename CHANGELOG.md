@@ -352,6 +352,10 @@ What else changes for an MD run:
   `schnetpack.uncertainty`.
 - `ASEAtomsData.add_systems` writes all systems over one database connection
   instead of one per system, 20x faster (2.6 to 0.13 ms per periodic system).
+- `VPCosine` and `VPFlowMatching` default to `t_max = 1 - 1e-3`, as `FlowMatching` does.
+  At `t = 1` the signal coefficient `a` is 0, and an SDE step there gave NaN
+  (`VPFlowMatching`) or noise of std about 4e9 (`VPCosine`). Pass `t_max=1.0` for the
+  old range.
 
 ### Fixed
 
