@@ -298,7 +298,7 @@ class SO3Convolution(nn.Module):
                 (:func:`schnetpack.nn.ops.so3_message.so3_message`): the same result,
                 2-4x faster to train energies from lmax 2 and forces from lmax 3, about
                 even for forces at lmax 2, no gain at lmax 1. Pairs must be sorted by
-                center. The sparse sum runs on CPU and under TorchScript.
+                center. The sparse sum runs on CPU.
         """
         super().__init__()
         self.lmax = lmax
@@ -322,11 +322,6 @@ class SO3Convolution(nn.Module):
         if fused_kernel:
             self.register_buffer("cg_by_l", clebsch_gordan_by_l(lmax), persistent=False)
 
-    @torch.jit.unused
-    def _use_kernel(self, x: torch.Tensor) -> bool:
-        return self.fused_kernel and so3_message_supported(x)
-
-    @torch.jit.unused
     def _fused_message(
         self,
         x: torch.Tensor,
@@ -390,7 +385,7 @@ class SO3Convolution(nn.Module):
             y: convolved SO3 features
 
         """
-        if not torch.jit.is_scripting() and self._use_kernel(x):
+        if self.fused_kernel and so3_message_supported(x):
             return self._fused_message(
                 x, radial_ij, dir_ij, cutoff_ij, idx_i, idx_j, pairs
             )

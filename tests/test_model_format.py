@@ -568,14 +568,8 @@ def test_a_format_1_model_drops_arguments_nothing_read(tmp_path):
     spk.load_model(path)
 
 
-def test_a_model_scripts_and_deep_copies(tmp_path):
+def test_a_model_deep_copies(tmp_path):
     model = trained(potential(postprocessors=[trn.AddOffsets("energy", add_mean=True)]))
-
-    scripted = torch.jit.script(model)
-    for name, value in model(batch()).items():
-        # the scripted AddOffsets returns a float64 energy where eager keeps
-        # float32, as before the model format: compare the values
-        torch.testing.assert_close(scripted(batch())[name], value, check_dtype=False)
 
     twin = copy.deepcopy(model)
     assert twin._init_args["representation"] is twin.representation

@@ -165,17 +165,9 @@ def test_painn_banded_filter_needs_even_gaussians():
         )
 
 
-def test_painn_banded_filter_state_dict_and_script():
+def test_painn_banded_filter_state_dict():
     dense_model, banded_model = painn_pair()
     assert dense_model.state_dict().keys() == banded_model.state_dict().keys()
-    # TorchScript takes the dense filter (the representation: AtomwiseVector's gated
-    # block does not script)
-    batch = spk.model.PairwiseDistances()(all_pairs_batch(2, 5, torch.float32, "cpu"))
-    scripted = torch.jit.script(banded_model.representation)
-    for key in ("scalar_representation", "vector_representation"):
-        torch.testing.assert_close(
-            scripted(dict(batch))[key], dense_model.representation(dict(batch))[key]
-        )
 
 
 @cuda_kernels

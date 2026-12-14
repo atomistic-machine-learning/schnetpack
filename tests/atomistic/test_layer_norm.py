@@ -61,7 +61,6 @@ def test_with_layer_norm_the_features_turn_with_the_structure(kind):
         )
     if kind == "painn":
         torch.testing.assert_close(vectors.pow(2).mean((1, 2)), one, rtol=1e-4, atol=0)
-    torch.jit.script(net)
 
 
 @pytest.mark.parametrize("kind", KINDS)

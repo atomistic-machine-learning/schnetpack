@@ -462,6 +462,9 @@ What else changes for an MD run:
 - The MD unit system of `schnetpack.units` (`setup_md_units`,
   `unit2internal` and constants such as `kB` and `hbar` in nm, kJ/mol and
   ps). `convert_units` stays; constants are in `ase.units`.
+- TorchScript support: models are no longer tested or kept scriptable with
+  `torch.jit.script`, which torch 2.14 deprecates. Use `torch.compile` for
+  speed, and `torch.export` / AOTInductor (`spk deploy`) for deployment.
 - `tox.ini` and the `black` workflow. Linting and formatting use `ruff` via
   pre-commit, and CI runs in a single `ci.yml`.
 - `Variable.loss` and `weighted_squared_error`: they summed over the components of a row
