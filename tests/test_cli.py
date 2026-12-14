@@ -762,6 +762,48 @@ def test_spk_md_restarts_where_the_run_stopped(argon):
         torch.testing.assert_close(twice[key], once[key], rtol=0, atol=0)
 
 
+SIGTERM_AT = """\
+import os
+import signal
+
+from schnetpack.dynamics import Hook
+
+
+class SigtermAt(Hook):
+    def __init__(self, step):
+        self.step = step
+
+    def after_step(self, batch, step, n_steps):
+        if step == self.step:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return batch
+"""
+
+
+def test_spk_md_ends_on_sigterm_with_trajectory_and_checkpoint_in_step(argon):
+    """SIGTERM, as SLURM sends at the time limit, ends the run after its step:
+    the trajectory and the checkpoint hold 3 steps, and a restart appends."""
+    (argon / "sigterm_at.py").write_text(SIGTERM_AT)
+    hook = "dynamics.simulation_hooks=[{_target_:sigterm_at.SigtermAt,step:3}]"
+    result = subprocess.run(
+        [sys.executable, "-c", "from schnetpack.cli import main; main()", "md"]
+        + ["out=run", *MD, *LJ, "dynamics.n_steps=1000", hook],
+        cwd=argon,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 128 + 15, result.stderr[-3000:]
+    state = torch.load(argon / "run" / "checkpoint.chk", weights_only=True)
+    assert state["_md_step"].tolist() == [3]
+    with h5py.File(argon / "run" / "simulation.hdf5") as f:
+        assert f["molecules"].attrs["entries"] == 3
+
+    md_run(argon, "run", *LJ, "restart=run/checkpoint.chk", "dynamics.n_steps=2")
+    with h5py.File(argon / "run" / "simulation.hdf5") as f:
+        assert f["molecules"].attrs["entries"] == 5
+
+
 def test_spk_md_refuses_a_group_written_without_its_path(argon, monkeypatch, capsys):
     monkeypatch.chdir(argon)
     error = spk_error(

@@ -65,7 +65,8 @@ class TrajectoryWriter(Hook):
 
     A run of a batch that has already run (a step count above zero, as
     :class:`~schnetpack.dynamics.md.MolecularDynamics` keeps it) appends to an
-    existing file; any other run refuses to overwrite one.
+    existing file that holds the entries of the steps before; any other run
+    refuses to overwrite one. Each write of the buffer is flushed to disk.
     """
 
     def __init__(
@@ -114,6 +115,17 @@ class TrajectoryWriter(Hook):
                 f"{self.path} exists and the run starts at step 0; remove it or "
                 "continue the run that wrote it"
             )
+        if os.path.exists(self.path):
+            with h5py.File(self.path, "r", swmr=True, libver="latest") as file:
+                entries = int(file["molecules"].attrs["entries"])
+            if entries != self.offset // self.every_n_steps:
+                raise ValueError(
+                    f"{self.path} holds {entries} entries, but the run continues "
+                    f"from step {self.offset}, after "
+                    f"{self.offset // self.every_n_steps} entries of every "
+                    f"{self.every_n_steps} steps; continue from the checkpoint of "
+                    "the file's last step, or write to a new file"
+                )
         self.file = None
         self.buffers = {"molecules": [], "properties": []}
 
@@ -284,7 +296,7 @@ class TrajectoryWriter(Hook):
             dataset.resize(entries + len(rows), axis=0)
             dataset[entries:] = np.stack(rows)
             dataset.attrs.modify("entries", entries + len(rows))
-            dataset.flush()
+            self.file.flush()
             rows.clear()
 
 

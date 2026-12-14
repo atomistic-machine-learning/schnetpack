@@ -507,7 +507,7 @@ An entry holds, for every structure, the energy, the positions, the velocities i
 if the batch has momenta, and the cell and stress (zeros without a `stress_key`) if all
 structures have a cell, followed by the listed `properties`. The writer records after a step, so the starting
 structures are not an entry. `buffer_size` entries are held in memory between writes,
-and `precision` is the float precision of the file: 16, 32 or 64.
+each write is flushed to disk, and `precision` is the float precision of the file: 16, 32 or 64.
 
 | Driver | Energy, forces and stress | Other `properties` |
 |---|---|---|
@@ -517,7 +517,8 @@ and `precision` is the float precision of the file: 16, 32 or 64.
 
 A run that starts at step 0 refuses to overwrite an existing file. A `MolecularDynamics`
 run on a batch with a step count above zero appends to it, so a continued run continues
-its file. A file holds one set of atom types: the writer refuses a run whose atom types
+its file; it refuses a file whose entries do not end at the batch's step, which a
+restart from an older checkpoint would duplicate. A file holds one set of atom types: the writer refuses a run whose atom types
 change, such as a sampler that generates them. A relaxation that is converged before
 its first step writes no file.
 
@@ -536,6 +537,10 @@ start = load_checkpoint("run/md.chk", extended=False)  # a new run from its stru
 |---|---|---|
 | `True` (default) | everything: step count, thermostat and barostat state, generator state, last outputs | `restart=<checkpoint>` |
 | `False` | structures, masses, momenta and fixed atoms | `system.load_system_state=<checkpoint>` |
+
+`spk md` ends on SIGTERM, which SLURM sends at the time limit, before the next step and
+with exit code 143: the hooks' `end` writes the trajectory's buffer and the checkpoint at
+the same step, and `restart=<checkpoint>` with the same `out` continues both.
 
 ### Reading a trajectory
 
