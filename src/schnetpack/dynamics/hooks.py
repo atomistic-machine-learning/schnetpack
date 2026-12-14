@@ -58,8 +58,10 @@ class FreezeScaffold(Hook):
     The scaffold rows of ``batch[key]`` are overwritten with the reference
     before and after every step, on any dynamics: the model always sees the
     clean scaffold and the run ends on it. Give the reference in the frame
-    the model expects; overwriting rows breaks the centering of a centered
-    prior draw.
+    the model expects. Overwriting rows breaks the centering of a centered
+    prior draw, unless the prior takes the same mask
+    (``GaussianPrior(fixed_key=properties.fixed_atoms)``) and centres over the
+    free rows only.
     """
 
     def __init__(

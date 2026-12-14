@@ -368,6 +368,14 @@ What else changes for an MD run:
   `~/.cache/schnetpack`) by default instead of a folder inside the installed package,
   which failed on read-only installs such as containers. Archives exported before stay
   in `schnetpack/interfaces/cache/` until moved.
+- `Diffuse(context_key=...)` draws and pairs only the generated atoms and, with a
+  centered prior, shifts the structure so that their clean centre is the origin. Before,
+  every atom got a prior draw, a re-pairing coupling also paired against the context
+  rows (an `OTCoupling` pulled the ligand's x1 0.65 Å towards it in a probe), and on VP
+  and flow-matching paths the generated atoms drifted to the centre of the whole
+  complex. `GaussianPrior(fixed_key=...)` gives the sampler the same restriction
+  together with `FreezeScaffold`. Models trained with a context mask before need
+  retraining.
 
 ### Fixed
 

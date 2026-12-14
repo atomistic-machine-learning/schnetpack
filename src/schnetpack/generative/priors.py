@@ -122,6 +122,12 @@ class GaussianPrior(Prior):
     ``dim`` columns; the defaults are the positions. The prior also draws the
     unit noise of a reverse step (:meth:`noise_like`), so a centered variable
     stays centered while it is sampled.
+
+    With ``fixed_key``, rows marked in ``batch[fixed_key]`` (a pocket held by
+    :class:`~schnetpack.dynamics.FreezeScaffold`) get neither a draw nor noise,
+    and the centering runs over the other rows: the generated atoms keep their
+    centre where a model trained with ``Diffuse(context_key=...)`` expects it,
+    at the origin.
     """
 
     gaussian = True
@@ -134,6 +140,7 @@ class GaussianPrior(Prior):
         key: str = properties.R,
         per: Literal["atom", "structure"] = "atom",
         dim: int = 3,
+        fixed_key: str | None = None,
     ):
         """
         Args:
@@ -151,12 +158,16 @@ class GaussianPrior(Prior):
                 the batch does not hold ``key`` yet
             dim: number of columns of a row; read only when the batch does
                 not hold ``key`` yet
+            fixed_key: batch key of a boolean per row marking rows held fixed
+                (e.g. ``properties.fixed_atoms`` at sampling); absent from the
+                batch, every row is drawn
         """
         if per not in ("atom", "structure"):
             raise ValueError(f"per must be 'atom' or 'structure', got {per!r}")
         self.std = std
         self.centered = centered
         self.segment_key = segment_key
+        self.fixed_key = fixed_key
         self.key = key
         self.keys = (key,)
         self.per = per
@@ -181,9 +192,20 @@ class GaussianPrior(Prior):
         return self._center(torch.randn_like(x), batch)
 
     def _center(self, x: torch.Tensor, batch: Mapping[str, Any]) -> torch.Tensor:
+        fixed = batch.get(self.fixed_key) if self.fixed_key is not None else None
+        if fixed is None:
+            return self.center(x, batch.get(self.segment_key)) if self.centered else x
+        free = ~fixed.bool().reshape(-1, *(1,) * (x.ndim - 1))
+        x = torch.where(free, x, 0.0)
         if not self.centered:
             return x
-        return self.center(x, batch.get(self.segment_key))
+        # the mean of the free rows only: the fixed rows count as their own group
+        segments = batch.get(self.segment_key)
+        segments = (
+            torch.zeros_like(fixed, dtype=torch.long) if segments is None else segments
+        )
+        groups = 2 * segments + fixed.long()
+        return torch.where(free, self.center(x, groups), 0.0)
 
     def _like(self, batch: Mapping[str, Any]):
         """Shape, dtype and device: from ``batch[key]`` if present, else the layout."""

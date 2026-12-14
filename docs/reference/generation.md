@@ -189,10 +189,17 @@ the labels, weights and times ([Batch keys and units](batch_keys.md)). Where it 
   batch. Padding rows get weight 0.
 - `context_key` names a boolean batch entry per atom that marks context atoms, such as
   a pocket or a fragment. These atoms keep their clean value and get loss weight 0, so
-  the model learns to generate the rest around them. It applies to per-atom variables
-  and goes with `IdentityCoupling`, so that no re-pairing moves a context atom. At
-  sampling the hook {class}`~schnetpack.dynamics.FreezeScaffold` holds them at their
-  reference values.
+  the model learns to generate the rest around them. It applies to per-atom variables.
+  Only the generated atoms get a prior draw, and a coupling pairs them among
+  themselves. With a centered prior, `Diffuse` first shifts the structure so that the
+  clean centre of the generated atoms is the origin; their noised centre stays there
+  on every schedule.
+- At sampling the hook {class}`~schnetpack.dynamics.FreezeScaffold` holds the context
+  at its reference values, and the prior takes
+  `GaussianPrior(fixed_key=properties.fixed_atoms)`: it draws only the free atoms and
+  centres the start and every step's noise over them. Give the reference in the frame
+  where the origin is the centre the generated atoms should have, for example the
+  pocket shifted by minus the centre of its binding site.
 
 ## Training times
 

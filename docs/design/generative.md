@@ -385,8 +385,9 @@ The rules that turn these into probabilities, and their keys, are in
 Theory: [time §4](../generative/theory/time.md#4-training-times), which describes the
 baseline with one gain per bin; the code fits the two coefficients above.
 
-`Diffuse(context_key=...)` holds marked atoms at $x_0$ with loss weight 0, so the model
-learns to generate the rest around them
+`Diffuse(context_key=...)` holds marked atoms at $x_0$ with loss weight 0 and noises
+only the others, around their own centre, so the model learns to generate the rest
+around them
 ([Reference: Generation](../reference/generation.md#parametrizations-time-input-and-loss-weights),
 Diffuse).
 
