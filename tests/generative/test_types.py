@@ -24,6 +24,7 @@ from schnetpack.generative import (
     MaskNoising,
     MaskPrior,
     Variable,
+    VariableOutput,
     uniform_base,
 )
 
@@ -190,7 +191,7 @@ def test_a_padding_atom_gets_weight_0_and_no_nan_gradient_where_a_rounds_to_1():
     out = Diffuse([v], t_sampler=lambda n, d: torch.full((n,), 1e-7))(batch)
     assert out["weight_types"][2] == 0
     logits = torch.randn(3, N_CLASSES, requires_grad=True)
-    v.loss({"type_logits": logits}, out).backward()
+    VariableOutput(v).calculate_loss({"type_logits": logits}, out).backward()
     assert logits.grad.isfinite().all()
 
 
@@ -215,7 +216,7 @@ def test_the_types_loss_runs_through_the_variable():
     v = types()
     out = Diffuse([v], t_sampler=lambda n, d: torch.full((n,), 0.7))(structure(50))
     logits = torch.randn(50, N_CLASSES, requires_grad=True)
-    loss = v.loss({"type_logits": logits}, out)
+    loss = VariableOutput(v).calculate_loss({"type_logits": logits}, out)
     loss.backward()
     revealed = out[properties.Z] != MASK
     assert loss.item() > 0

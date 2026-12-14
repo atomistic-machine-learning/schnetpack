@@ -36,9 +36,9 @@ class VariableOutput(ModelOutput):
 
     with the variable's weight per row (``weight_<name>``). On a padded batch the
     weight is 0 on padding rows (:class:`~schnetpack.generative.transforms.Diffuse`
-    multiplies it by the padding mask) and ``n_rows`` counts the real rows. This is
-    :func:`~schnetpack.generative.variables.weighted_squared_error` divided by the
-    number of components, e.g. GPFF's pseudo-force loss (mean over atoms and xyz).
+    multiplies it by the padding mask) and ``n_rows`` counts the real rows, e.g.
+    GPFF's pseudo-force loss (mean over atoms and xyz). A parametrization with a
+    ``loss(prediction, label, weight)`` of its own replaces it.
     """
 
     def __init__(

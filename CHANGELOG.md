@@ -437,6 +437,9 @@ What else changes for an MD run:
   ps). `convert_units` stays; constants are in `ase.units`.
 - `tox.ini` and the `black` workflow. Linting and formatting use `ruff` via
   pre-commit, and CI runs in a single `ci.yml`.
+- `Variable.loss` and `weighted_squared_error`: they summed over the components of a row
+  and averaged over padding rows too, so they disagreed with the loss training uses. Use
+  `VariableOutput(variable).calculate_loss(pred, batch)`.
 
 ## [2.2.0] - 2025-12-19
 

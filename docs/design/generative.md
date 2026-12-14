@@ -91,9 +91,7 @@ error by it; {class}`~schnetpack.generative.LogitsParametrization` does so with 
 cross-entropy.
 
 In a loop without Lightning, call `VariableOutput.calculate_loss(pred, batch)` on the
-noised batch. `Variable.loss(outputs, batch)` is
-{func}`~schnetpack.generative.weighted_squared_error`, which sums over the components
-of a row instead of averaging, so it is $C$ times larger.
+noised batch.
 
 ### One sampler step
 
@@ -407,7 +405,7 @@ It prints:
 on VELinear: VParametrization needs a^2 + sigma^2 = 1
 written: ['label_positions', 't', 't_positions', 't_structure', 'weight_positions']
 t per structure: [0.146, 0.382, 0.595]
-VariableOutput: 0.3386  Variable.loss: 1.0158
+VariableOutput: 0.3386
 ```
 
 ## Sampling side

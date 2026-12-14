@@ -148,10 +148,8 @@ assert torch.allclose(
     parametrization.to_score(schedule, label, x_t, t), score, rtol=1e-3, atol=1e-3
 )
 
-# The loss of a head that predicts 0: VariableOutput averages over the three
-# components of a row, Variable.loss sums over them.
+# The loss of a head that predicts 0: VariableOutput averages the weighted
+# squared error over the rows and the three components of a row.
 pred = {"v_pred": torch.zeros_like(label)}
 loss = float(VariableOutput(positions).calculate_loss(pred, batch))
-summed = float(positions.loss(pred, batch))
-print(f"VariableOutput: {loss:.4f}  Variable.loss: {summed:.4f}")
-assert abs(summed - 3.0 * loss) < 1e-5
+print(f"VariableOutput: {loss:.4f}")
