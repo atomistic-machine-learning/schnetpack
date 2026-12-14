@@ -25,6 +25,7 @@ from schnetpack.dynamics import (
     maxwell_boltzmann,
     remove_rotation,
     remove_translation,
+    ring_polymer,
     temperature,
 )
 from schnetpack.interfaces.ase_interface import atoms_to_batch
@@ -256,6 +257,64 @@ def test_maxwell_boltzmann_draws_the_temperature():
     torch.testing.assert_close(unrotated, exact[properties.momenta])
 
 
+def well(inputs):
+    """A harmonic well around 0.05 Angstrom on every coordinate."""
+    d = inputs[properties.R] - 0.05
+    energy = torch.zeros(len(inputs[properties.n_atoms]), dtype=d.dtype)
+    energy = energy.index_add_(0, inputs[properties.idx_m], 0.5 * (d**2).sum(-1))
+    return {properties.energy: energy, properties.forces: -d}
+
+
+@pytest.mark.parametrize(
+    "thermostat, n_beads",
+    [
+        (lambda: BerendsenThermostat(T, 100.0), 1),
+        (lambda: LangevinThermostat(T, 100.0, centroid="global"), 1),
+        (lambda: LangevinThermostat(T, 100.0, centroid="global"), 4),
+    ],
+    ids=["berendsen", "pile_global", "pile_global_4_beads"],
+)
+def test_thermostats_start_from_rest(thermostat, n_beads):
+    """A batch without momenta: the rescaling thermostats keep a structure at rest
+    as it is until the forces move it, instead of dividing by its zero kinetic energy."""
+    batch = atoms_to_batch([molecule("H2O")], dtype=torch.float64)
+    if n_beads > 1:
+        batch = ring_polymer(batch, n_beads)
+    md = MolecularDynamics(well, 0.5, thermostat(), n_beads=n_beads, seed=0)
+
+    final = md.run(batch, 20)
+
+    momenta = final[properties.momenta]
+    assert torch.isfinite(momenta).all()
+    args = (
+        final[properties.masses],
+        final[properties.idx_m],
+        final[properties.n_atoms],
+    )
+    assert (temperature(momenta, *args) > 0).all()
+
+
+def test_maxwell_boltzmann_exact_edge_cases():
+    batch = atoms_to_batch([molecule("H2O")], dtype=torch.float64)
+    at_rest = maxwell_boltzmann(batch, 0.0, exact=True)
+    assert (at_rest[properties.momenta] == 0).all()
+
+    # one argon atom without its translation has nothing left to scale
+    water_and_argon = atoms_to_batch(
+        [molecule("H2O"), Atoms("Ar", positions=[[0.0, 0.0, 0.0]])],
+        dtype=torch.float64,
+    )
+    for seed in range(20):
+        generator = torch.Generator().manual_seed(seed)
+        drawn = maxwell_boltzmann(water_and_argon, T, exact=True, generator=generator)
+        assert torch.isfinite(drawn[properties.momenta]).all()
+        assert (drawn[properties.momenta][-1].abs() < 1e-8).all()
+
+    all_fixed = {**batch, properties.fixed_atoms: torch.ones(3, dtype=torch.bool)}
+    drawn = maxwell_boltzmann(all_fixed, T, exact=True)
+    assert (drawn[properties.momenta] == 0).all()
+
+
 def test_remove_translation_removes_only_the_center_of_mass_motion():
     batch = methanol(2)
     masses, idx_m = batch[properties.masses], batch[properties.idx_m]
@@ -337,6 +396,27 @@ def test_thermostat_keeps_free_particles_at_the_bath_temperature(thermostat, tmp
         batch = record(md.run(batch, 10))
 
     assert np.mean(values[1:]) == pytest.approx(1.0, abs=0.03)
+
+
+def test_nhc_counts_only_the_free_atoms():
+    """Half of 200 free particles fixed: the chain thermostats the 3 N_free degrees
+    of freedom of the free half, which stay at T within 0.05."""
+    batch = free_particles(200)
+    fixed = torch.arange(200) < 100
+    batch[properties.fixed_atoms] = fixed
+    batch[properties.momenta] = batch[properties.momenta].masked_fill(fixed[:, None], 0)
+    args = (
+        batch[properties.masses],
+        batch[properties.idx_m],
+        batch[properties.n_atoms],
+    )
+    md = MolecularDynamics(no_forces, 1.0, NHCThermostat(T, 50.0), seed=0)
+    values = []
+    for _ in range(100):
+        batch = md.run(batch, 10)
+        values.append(temperature(batch[properties.momenta], *args, fixed).item())
+
+    assert np.mean(values[20:]) / T == pytest.approx(1.0, abs=0.05)
 
 
 def test_berendsen_relaxes_the_temperature_with_its_time_constant():

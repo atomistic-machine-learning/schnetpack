@@ -19,6 +19,7 @@ import torch
 import torch.nn as nn
 from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
+from ase.constraints import FixAtoms
 
 from schnetpack import properties
 from schnetpack.data.loader import _atoms_collate_fn
@@ -167,7 +168,10 @@ def atoms_to_batch(
 
     Besides the structures the batch holds the masses (``atoms.get_masses()``) and,
     when any of the structures carries momenta, the momenta (``atoms.get_momenta()``,
-    zero for a structure without), as molecular dynamics starts from them.
+    zero for a structure without), as molecular dynamics starts from them. When any
+    structure carries ase's ``FixAtoms`` constraint, it holds ``properties.fixed_atoms``,
+    so molecular dynamics and the optimizers keep those atoms in place, e.g. the bottom
+    layers of a slab. Other ase constraints are not read.
 
     Args:
         atoms: a list of ase structures, or a single one.
@@ -176,7 +180,7 @@ def atoms_to_batch(
 
     Returns:
         dict[str, torch.Tensor]: input batch holding positions, atomic numbers, cells,
-        pbc, the atom counts, masses and, if given, momenta.
+        pbc, the atom counts, masses and, if given, momenta and fixed atoms.
     """
     if isinstance(atoms, Atoms):
         atoms = [atoms]
@@ -187,12 +191,19 @@ def atoms_to_batch(
         raise AtomsConverterError(f"Unrecognized precision {dtype}")
 
     with_momenta = any(at.has("momenta") for at in atoms)
+    with_fixed = any(isinstance(c, FixAtoms) for at in atoms for c in at.constraints)
     structures = []
     for at_idx, at in enumerate(atoms):
         inputs = _atoms_to_inputs(at, at_idx)
         inputs[properties.masses] = torch.from_numpy(at.get_masses())
         if with_momenta:
             inputs[properties.momenta] = torch.from_numpy(at.get_momenta())
+        if with_fixed:
+            fixed = np.zeros(len(at), dtype=bool)
+            for c in at.constraints:
+                if isinstance(c, FixAtoms):
+                    fixed[c.get_indices()] = True
+            inputs[properties.fixed_atoms] = torch.from_numpy(fixed)
         structures.append(cast(inputs))
     inputs = _atoms_collate_fn(structures)
     return {key: value.to(device) for key, value in inputs.items()}
@@ -207,8 +218,8 @@ def batch_to_atoms(inputs: dict[str, torch.Tensor]) -> list[Atoms]:
 
     Args:
         inputs: input batch. Only positions, atomic numbers, cells, pbc and the atom
-            counts are read, so a batch straight out of an optimizer works; masses
-            and momenta too when the batch holds them. Masses are set only where
+            counts are read, so a batch straight out of an optimizer works; masses,
+            momenta and fixed atoms (as ``FixAtoms``) too when the batch holds them. Masses are set only where
             they differ from ase's defaults for the elements, so that a file
             written from the structures has no masses column for them.
 
@@ -221,9 +232,9 @@ def batch_to_atoms(inputs: dict[str, torch.Tensor]) -> list[Atoms]:
     cells = inputs[properties.cell].detach().cpu().numpy().reshape(-1, 3, 3)
     pbc = inputs[properties.pbc].detach().cpu().numpy().reshape(-1, 3)
 
-    masses, momenta = (
+    masses, momenta, fixed = (
         inputs[key].detach().cpu().numpy() if key in inputs else None
-        for key in (properties.masses, properties.momenta)
+        for key in (properties.masses, properties.momenta, properties.fixed_atoms)
     )
 
     # split rather than slice by a fixed width, so ragged batches work too
@@ -244,6 +255,8 @@ def batch_to_atoms(inputs: dict[str, torch.Tensor]) -> list[Atoms]:
             atoms.set_masses(masses[atoms_slice])
         if momenta is not None:
             atoms.set_momenta(momenta[atoms_slice])
+        if fixed is not None and fixed[atoms_slice].any():
+            atoms.set_constraint(FixAtoms(mask=fixed[atoms_slice]))
         structures.append(atoms)
     return structures
 

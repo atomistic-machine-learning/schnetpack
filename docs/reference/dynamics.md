@@ -151,10 +151,15 @@ and keep zero momenta in MD, and do not move or count towards `fmax` in an optim
 `maxwell_boltzmann` gives them zero momenta, {func}`~schnetpack.dynamics.temperature`
 counts three degrees of freedom per free atom, `ring_polymer` copies the mask to every
 bead, and a checkpoint keeps it. Fixed atoms cannot be combined with a barostat.
-`atoms_to_batch` does not read ASE's `FixAtoms` constraints and `spk md` has no key
-for the mask, so set it in Python:
+`atoms_to_batch` sets the mask from ASE's `FixAtoms` constraints, and `batch_to_atoms`
+writes it back as one. `spk md` therefore holds the atoms that `system.molecule_file`
+fixes, if its format keeps constraints (an ASE trajectory or database; extended XYZ
+does not). Other ASE constraints are not read. To set the mask in Python:
 
 ```python
+slab.set_constraint(FixAtoms(mask=slab.positions[:, 2] < 8.0))  # bottom layers
+batch = atoms_to_batch(slab, dtype=torch.float64)
+# or directly on the batch
 batch = atoms_to_batch(molecule, dtype=torch.float64)
 batch[properties.fixed_atoms] = batch[properties.Z] != 1  # hold all but hydrogen
 batch = maxwell_boltzmann(batch, 300.0)
