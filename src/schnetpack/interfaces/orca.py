@@ -30,7 +30,9 @@ __all__ = [
 ]
 
 # Conversion from ppm to atomic units. Alpha is the fine structure constant and 1e6 are
-# the ppm
+# the ppm. The factor 2 came with "Fixed NMR ppm to atomic units conversion" in #339
+# (2021, the response-property models, which predict shielding as d2E/dB dI); before
+# it the factor was 1. Shieldings parsed here are meant for those models.
 ppm2au = 2.0 / (units.alpha**2 * 1e6)
 
 
