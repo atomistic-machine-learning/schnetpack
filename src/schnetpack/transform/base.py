@@ -33,6 +33,11 @@ class Transform(nn.Module):
     #: an :class:`~schnetpack.data.AtomsCache` refuses one among a dataset's
     #: transforms: it goes into the loader's ``batch_transforms``.
     moves_atoms: bool = False
+    #: Whether the transform draws random numbers (noise, dropped conditions). An
+    #: :class:`~schnetpack.data.AtomsCache` runs the dataset's transforms once and
+    #: would freeze the draw, so it refuses one: it goes into the loader's
+    #: ``batch_transforms``.
+    random: bool = False
 
     def forward(
         self,

@@ -296,6 +296,10 @@ What else changes for an MD run:
   `out/.hydra/config.yaml`.
 - `AseModel`: any ASE calculator as a model on SchNetPack batches, e.g. ORCA
   for on-the-fly MD.
+- `Transform.random`, a class flag for transforms that draw random numbers (`Diffuse`,
+  `DropCondition`). `AtomsCache.from_dataset` refuses such a transform among the dataset
+  transforms, where its draw would be made once and frozen for every epoch; it goes into
+  the loader's `batch_transforms`.
 
 ### Changed
 
