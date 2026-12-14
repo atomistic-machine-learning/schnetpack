@@ -49,6 +49,11 @@ command stops with an error and skips the test. What a run writes is listed unde
 
 - **Seed.** `seed=<n>` seeds torch, numpy and Python's `random`. Without it a seed is
   drawn and saved in `config.yaml`.
+- **Several processes.** All processes of one multi-process launch use the same
+  `run.id` and seed: those not given derive from torchrun's run id (`--rdzv-id`, which
+  torchrun draws itself on a single node) or from the SLURM job and step id of an
+  `srun` with more than one task; the ranks Lightning starts itself take rank 0's. Only rank 0 decides
+  whether the run continues and writes `config.yaml`; the other ranks read it.
 - **Resuming.** A run continues when its run folder already holds a `config.yaml`,
   that is when `spk train` is started again with the same `run.id` and `run.path`.
   It continues from `run.ckpt_path` if that is set, otherwise from

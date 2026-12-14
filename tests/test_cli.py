@@ -256,6 +256,86 @@ def test_spk_train_keeps_the_random_seed_on_resume(qm9_run):
         assert "hyper_parameters" not in torch.load(checkpoint, weights_only=True)
 
 
+LAUNCH = (
+    *("RANK", "LOCAL_RANK", "SLURM_PROCID", "SPK_RUN_ID", "TORCHELASTIC_RUN_ID"),
+    *("SLURM_JOB_ID", "SLURM_STEP_ID", "SLURM_STEP_NUM_TASKS"),
+)
+
+
+def started_config(monkeypatch, capsys, root, *overrides, **env):
+    """The config `spk train` starts training with in ``root``, run in this process
+    with the launch variables ``env``; it stops before the data."""
+    for name in LAUNCH:  # set first, so the undo also drops what spk train sets
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    configs = []
+
+    def stop(config):
+        configs.append(config.copy())
+        raise RuntimeError("stopped before the data")
+
+    monkeypatch.setattr(spk_train, "_datamodule", stop)
+    os.makedirs(root, exist_ok=True)
+    monkeypatch.chdir(root)
+    spk_error(
+        monkeypatch,
+        capsys,
+        "train",
+        "experiment=qm9_atomwise",
+        f"run.path={root / 'runs'}",
+        f"run.data_dir={root / 'data'}",
+        "print_config=False",
+        *overrides,
+    )
+    return configs[0]
+
+
+def test_the_tasks_of_an_srun_step_agree_on_run_id_and_seed(
+    tmp_path, monkeypatch, capsys
+):
+    def task(root, rank, step="0"):
+        slurm = dict(SLURM_JOB_ID="123", SLURM_STEP_NUM_TASKS="2")
+        return started_config(
+            monkeypatch,
+            capsys,
+            root,
+            SLURM_STEP_ID=step,
+            SLURM_PROCID=str(rank),
+            **slurm,
+        )
+
+    first, second = task(tmp_path / "a", 0), task(tmp_path / "b", 1)
+    assert (first.run.id, first.seed) == (second.run.id, second.seed)
+    assert task(tmp_path / "c", 0, step="1").run.id != first.run.id
+
+
+@pytest.mark.parametrize("env", [{}, {"SLURM_JOB_ID": "123"}])
+def test_a_single_process_draws_its_own_run_id_and_seed(
+    tmp_path, monkeypatch, capsys, env
+):
+    first = started_config(monkeypatch, capsys, tmp_path / "a", **env)
+    second = started_config(monkeypatch, capsys, tmp_path / "b", **env)
+    assert first.run.id != second.run.id
+    assert first.seed != second.seed
+
+
+def test_a_relaunched_rank_follows_the_run_rank_0_started(
+    tmp_path, monkeypatch, capsys
+):
+    """Lightning starts rank 1 in rank 0's run folder after rank 0 wrote config.yaml."""
+    run = tmp_path / "runs" / "rank0"
+    os.makedirs(run)
+    (run / "config.yaml").write_text("seed: 7\n")
+    config = started_config(
+        monkeypatch, capsys, tmp_path, LOCAL_RANK="1", SPK_RUN_ID="rank0"
+    )
+    assert (config.run.id, config.seed) == ("rank0", 7)
+    assert (run / "config.yaml").read_text() == "seed: 7\n"
+    assert not list(run.glob("config.old.*.yaml"))
+
+
 def test_spk_train_reads_relative_paths_from_the_start_folder(tmp_path):
     os.makedirs(tmp_path / "data")
     shutil.copy(TEST_QM9, tmp_path / "data" / "qm9.db")

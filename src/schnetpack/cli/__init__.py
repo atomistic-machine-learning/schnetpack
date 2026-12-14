@@ -15,7 +15,8 @@ a Hydra app on its config in ``schnetpack/configs``:
 Every command but ``train`` and ``md`` writes only its own results, no Hydra output
 folder (``configs/no_hydra_output.yaml``).
 Importing the package registers the config resolvers ``uuid``, ``petname`` and
-``tmpdir``.
+``tmpdir``; ``uuid`` gives every process of one multi-process launch the same id
+(:func:`_shared_run_id`).
 """
 
 import importlib
@@ -28,7 +29,27 @@ import uuid
 import petname
 from omegaconf import DictConfig, OmegaConf
 
-OmegaConf.register_new_resolver("uuid", lambda x: str(uuid.uuid1()), use_cache=True)
+from schnetpack.utils.script import _global_rank
+
+
+def _shared_run_id() -> str | None:
+    """The run id every process of one multi-process launch agrees on, None for a
+    single process. Lightning's re-launched ranks take rank 0's (it exports
+    SPK_RUN_ID); the ranks of torchrun derive it from torchrun's run id, the tasks of
+    an srun step with more than one task from the job and step id."""
+    if _global_rank() > 0 and "SPK_RUN_ID" in os.environ:
+        return os.environ["SPK_RUN_ID"]
+    launch = os.environ.get("TORCHELASTIC_RUN_ID", "none")  # "none": not given
+    if launch == "none" and int(os.environ.get("SLURM_STEP_NUM_TASKS", 1)) > 1:
+        launch = f"slurm-{os.environ['SLURM_JOB_ID']}.{os.environ['SLURM_STEP_ID']}"
+    if launch == "none":
+        return None
+    return str(uuid.uuid5(uuid.NAMESPACE_OID, launch))
+
+
+OmegaConf.register_new_resolver(
+    "uuid", lambda x: _shared_run_id() or str(uuid.uuid1()), use_cache=True
+)
 OmegaConf.register_new_resolver("petname", lambda: petname.generate())
 OmegaConf.register_new_resolver("tmpdir", tempfile.mkdtemp, use_cache=True)
 
