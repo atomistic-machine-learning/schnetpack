@@ -100,9 +100,9 @@ def main(config: DictConfig):
     else:
         log.info(f"Seed with <{config.seed}>")
 
-    if not resume:
-        with open("config.yaml", "w") as f:
-            OmegaConf.save(config, f, resolve=False)
+    # the config of this start; a continuation keeps the earlier one as config.old.<n>
+    with open("config.yaml", "w") as f:
+        OmegaConf.save(config, f, resolve=False)
 
     # Set matmul precision if specified
     if "matmul_precision" in config and config.matmul_precision is not None:

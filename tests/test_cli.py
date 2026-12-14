@@ -238,6 +238,12 @@ def test_spk_train_keeps_the_random_seed_on_resume(qm9_run):
     logged = re.findall(r"Seed (?:randomly )?with <(\d+)>", logs)
     assert [int(s) for s in logged] == [seed, seed]
 
+    # config.yaml holds the last start, config.old.1.yaml the first
+    config = yaml.safe_load((run / "config.yaml").read_text())
+    first = yaml.safe_load((run / "config.old.1.yaml").read_text())
+    assert config["trainer"]["max_epochs"] == 2 and first["trainer"]["max_epochs"] == 1
+    assert first["seed"] == seed
+
     # the resumed run loaded last.ckpt weights-only; the best model is a folder
     assert sorted(os.listdir(run / "best_model")) == [
         "hyperparameters.json",

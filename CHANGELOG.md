@@ -356,6 +356,10 @@ What else changes for an MD run:
   At `t = 1` the signal coefficient `a` is 0, and an SDE step there gave NaN
   (`VPFlowMatching`) or noise of std about 4e9 (`VPCosine`). Pass `t_max=1.0` for the
   old range.
+- `spk train` writes `config.yaml` on every start: after a continuation it holds the
+  config that ran last (a new seed or `trainer.max_epochs` included), and
+  `config.old.<n>.yaml` keeps the earlier one. Before, `config.yaml` kept the first
+  start and its copy was identical.
 
 ### Fixed
 

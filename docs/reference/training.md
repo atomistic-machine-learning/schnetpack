@@ -54,8 +54,8 @@ command stops with an error and skips the test. What a run writes is listed unde
   It continues from `run.ckpt_path` if that is set, otherwise from
   `checkpoints/last.ckpt`, with the seed of the first start unless `seed=` is given.
 - **Config of a continued run.** The keys of the new command apply to the continued
-  run. `config.yaml` keeps the config of the first start, and each continuation
-  saves a copy of it as `config.old.<n>.yaml`.
+  run. `config.yaml` holds the config of the latest start; each continuation first
+  moves the previous one to `config.old.<n>.yaml`.
 - **Random numbers.** A checkpoint holds the state of the random number generators
   of torch, numpy and Python, and with a cache the order of the training batches, so
   a continued run draws the same batches as one that was not interrupted.
@@ -814,8 +814,8 @@ below the folder it is started in:
 
 | File | Content |
 |---|---|
-| `config.yaml` | The config of the first start, its seed included |
-| `config.old.<n>.yaml` | A copy of it, one per continuation |
+| `config.yaml` | The config of the latest start, its seed included |
+| `config.old.<n>.yaml` | The config of an earlier start, one per continuation |
 | `train.log` | The log of the run |
 | `split.npz` | The indices of the training, validation and test split |
 | `split_stats.npz` | The statistics of the training split (mean, fitted atom references) |
