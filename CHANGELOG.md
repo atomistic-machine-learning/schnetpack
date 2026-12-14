@@ -426,6 +426,13 @@ What else changes for an MD run:
   logger. A resumed run keeps its seed unless a new one is given.
   `trainer=debug_trainer` no longer passes the removed `gpus` argument, and the
   `aim` logger config no longer doubles its repo path.
+- Atom references of an intensive property (`is_extensive=False`, e.g. an energy per
+  atom): `estimate_atomrefs` fitted them on the atom-type counts and the statistics
+  subtracted the summed reference, while `RemoveOffsets` subtracts the mean reference
+  `sum ref / n`. With given references and `remove_mean`, the model's target was off
+  by the whole energy per atom (mean -1788 eV instead of 0, eight small molecules).
+  The fit now uses the type fractions and the statistics subtract the mean
+  reference. Statistics that a run folder stored before keep their old values.
 
 ### Removed
 

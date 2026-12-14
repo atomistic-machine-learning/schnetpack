@@ -368,7 +368,9 @@ neighbors of every atom. The neighbor lists of simulations are on
 
 `RemoveOffsets` and `AddOffsets` also take the values themselves (`atomrefs`,
 `property_mean`) and then need no statistics. For an intensive property pass
-`is_extensive=False` to both.
+`is_extensive=False` to both: they then subtract and add the mean reference of the
+atoms, $\sum_i r_{Z_i}/n$, and estimated references are fitted on the type
+fractions $n_Z/n$, the counts of an element divided by the atom count.
 
 ## model
 

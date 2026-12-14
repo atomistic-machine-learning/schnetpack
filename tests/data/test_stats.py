@@ -17,6 +17,7 @@ from schnetpack.data import (
     calculate_stats,
     estimate_atomrefs,
     fit_atomrefs,
+    structure_stats,
 )
 from schnetpack.transform import RemoveOffsets
 
@@ -118,6 +119,34 @@ def test_estimate_atomrefs_of_one_element(tmp_path):
     )
     assert ref.dtype == torch.float64
     torch.testing.assert_close(ref, expected)
+
+
+def test_atomrefs_of_an_intensive_property_fit_its_mean_reference(tmp_path):
+    """An energy per atom is the mean of its atoms' references, as RemoveOffsets
+    removes them for is_extensive=False: the fit recovers them from the type
+    fractions, and the statistics of what is left are 0 on both routes."""
+    ref = torch.zeros(100, dtype=torch.float64)
+    ref[[1, 6, 8]] = torch.tensor([-0.5, -38.0, -75.0], dtype=torch.float64)
+    molecules = [ETHANOL, ASPIRIN, [1, 1, 8], [6, 8, 8], [1] * 4 + [6]]
+    flat = _flat(molecules, torch.zeros(len(molecules), dtype=torch.float64))
+    n_atoms, owner, Z = flat[1:]
+    y = torch.zeros_like(flat[0]).index_add_(0, owner, ref[Z]) / n_atoms
+
+    fitted = fit_atomrefs(y, n_atoms, owner, Z, is_extensive=False)
+    torch.testing.assert_close(fitted, ref)
+    mean, std = structure_stats(y, n_atoms, owner, Z, False, fitted)
+    assert abs(mean) < 1e-9 and std < 1e-9
+
+    path = str(tmp_path / "per_atom.db")
+    db = ASEAtomsData.create(
+        path, distance_unit="Ang", property_unit_dict={ENERGY: "eV"}
+    )
+    atoms = [Atoms(numbers=m, positions=np.random.rand(len(m), 3)) for m in molecules]
+    db.add_systems([{ENERGY: np.array([float(e)])} for e in y], atoms)
+    data = ASEAtomsData(path)
+    torch.testing.assert_close(estimate_atomrefs(data, {ENERGY: False})[ENERGY], ref)
+    mean, std = calculate_stats(data, {ENERGY: False}, atomref={ENERGY: ref})[ENERGY]
+    assert abs(mean) < 1e-9 and std < 1e-9
 
 
 def test_the_statistics_passes_leave_the_global_generator_untouched(stats_dbpath):
