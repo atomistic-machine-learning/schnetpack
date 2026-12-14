@@ -364,6 +364,10 @@ What else changes for an MD run:
   config that ran last (a new seed or `trainer.max_epochs` included), and
   `config.old.<n>.yaml` keeps the earlier one. Before, `config.yaml` kept the first
   start and its copy was identical.
+- `export_mace_off` and `export_mace_mp` write to `$XDG_CACHE_HOME/schnetpack` (usually
+  `~/.cache/schnetpack`) by default instead of a folder inside the installed package,
+  which failed on read-only installs such as containers. Archives exported before stay
+  in `schnetpack/interfaces/cache/` until moved.
 
 ### Fixed
 
