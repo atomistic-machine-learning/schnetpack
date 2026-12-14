@@ -281,19 +281,96 @@ def test_drop_condition_refuses_a_p_that_is_no_probability():
 # --- context-atom mask: fixed atoms are not noised and do not count -------- #
 
 
-def test_diffuse_context_mask_fixes_atoms_and_drops_them_from_the_loss():
+def _complex(n_structures=2, n_atoms=6, n_context=2):
+    """Collated structures whose first atoms are context (a pocket)."""
+    n = n_structures * n_atoms
+    context = torch.zeros(n, dtype=torch.bool)
+    for m in range(n_structures):
+        context[m * n_atoms : m * n_atoms + n_context] = True
+    return {
+        properties.Z: torch.randint(1, 9, (n,)),
+        properties.R: 3.0 * torch.randn(n, 3, dtype=torch.float64) + 5.0,
+        properties.n_atoms: torch.full((n_structures,), n_atoms),
+        properties.idx_m: torch.arange(n_structures).repeat_interleave(n_atoms),
+        "context": context,
+    }
+
+
+def _centres(x, idx_m, rows):
+    n = int(idx_m.max()) + 1
+    sums = x.new_zeros(n, 3).index_add_(0, idx_m[rows], x[rows])
+    return (
+        sums
+        / x.new_zeros(n).index_add_(0, idx_m[rows], x.new_ones(int(rows.sum())))[
+            :, None
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "noising, head",
+    [
+        (GaussianInterpolant(VE(0.01, 30.0), prior=GaussianPrior(std=30.0)), None),
+        (GaussianInterpolant(VP()), None),
+        (Interpolant(FlowMatching(), prior=GaussianPrior()), VelocityParametrization()),
+    ],
+    ids=["VE", "VP", "FM"],
+)
+def test_diffuse_noises_only_the_generated_atoms_around_their_own_centre(noising, head):
     torch.manual_seed(0)
-    v = positions(GaussianInterpolant(VE(0.01, 30.0)))
-    diffuse = Diffuse([v], context_key="context")
-    inp = structure(n_atoms=6)
-    clean = inp[properties.R].clone()
-    context = torch.tensor([True, True, False, False, False, False])
-    inp["context"] = context
-    out = diffuse(inp)
-    assert torch.allclose(out[properties.R][context], clean[context])  # held fixed
-    assert not torch.allclose(out[properties.R][~context], clean[~context])  # noised
-    assert (out[v.weight_key][context] == 0).all()
-    assert (out[v.weight_key][~context] > 0).all()
+    v = positions(noising, head)
+    batch = _complex()
+    clean, context, idx_m = (
+        batch[properties.R].clone(),
+        batch["context"],
+        batch[properties.idx_m],
+    )
+    out = Diffuse(
+        [v], context_key="context", t_sampler=lambda n, d: torch.full((n,), 0.7)
+    )(batch)
+    x_t = out[properties.R]
+    # the structure is shifted so that the generated atoms' clean centre is the origin
+    shift = _centres(clean, idx_m, ~context)[idx_m]
+    torch.testing.assert_close(x_t[context], (clean - shift)[context])
+    assert not torch.allclose(x_t[~context], (clean - shift)[~context])
+    # and their noised centre stays there, on every schedule
+    torch.testing.assert_close(
+        _centres(x_t, idx_m, ~context), torch.zeros(2, 3, dtype=torch.float64)
+    )
+    assert (out[v.weight_key][context] == 0).all() and (
+        out[v.weight_key][~context] > 0
+    ).all()
+    assert (out[v.label_key][context] == 0).all()
+
+
+def test_diffuse_draws_and_pairs_only_the_generated_atoms():
+    drawn = []
+
+    class Counting(GaussianPrior):
+        def __call__(self, batch):
+            out = super().__call__(batch)
+            drawn.append(out[self.key].shape[0])
+            return out
+
+    v = positions(GaussianInterpolant(VP(), prior=Counting()))
+    Diffuse([v], context_key="context")(_complex())
+    assert drawn == [8]  # 2 structures x 4 generated atoms of 6
+
+
+def test_a_prior_with_a_fixed_key_draws_and_centres_the_free_rows_only():
+    torch.manual_seed(0)
+    batch = _complex()
+    fixed = batch.pop("context")
+    batch[properties.fixed_atoms] = fixed
+    prior = GaussianPrior(fixed_key=properties.fixed_atoms)
+    for x in (prior(batch)[properties.R], prior.noise_like(batch[properties.R], batch)):
+        assert (x[fixed] == 0).all() and (x[~fixed] != 0).all()
+        torch.testing.assert_close(
+            _centres(x, batch[properties.idx_m], ~fixed),
+            torch.zeros(2, 3, dtype=x.dtype),
+        )
+    # without the key in the batch every row is drawn
+    assert (GaussianPrior(fixed_key="absent")(batch)[properties.R] != 0).all()
 
 
 def test_diffuse_without_a_context_mask_noises_every_atom():

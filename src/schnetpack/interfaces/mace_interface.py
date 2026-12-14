@@ -39,8 +39,12 @@ __all__ = [
     "export_mace_off",
 ]
 
-#: where :func:`export_mace_off` writes by default; ignored by git
-CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
+#: where :func:`export_mace_off` and :func:`export_mace_mp` write by default:
+#: ``$XDG_CACHE_HOME/schnetpack``, usually ``~/.cache/schnetpack``, as MACE keeps its
+#: own models; writable on read-only installs and kept across upgrades
+CACHE_DIR = os.path.join(
+    os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "schnetpack"
+)
 MACE_OFF_SIZES = ("small", "medium", "large")
 
 #: set by ``import mace`` so that e3nn 0.4.4 and MACE's pickled models load on

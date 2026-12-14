@@ -151,10 +151,15 @@ and keep zero momenta in MD, and do not move or count towards `fmax` in an optim
 `maxwell_boltzmann` gives them zero momenta, {func}`~schnetpack.dynamics.temperature`
 counts three degrees of freedom per free atom, `ring_polymer` copies the mask to every
 bead, and a checkpoint keeps it. Fixed atoms cannot be combined with a barostat.
-`atoms_to_batch` does not read ASE's `FixAtoms` constraints and `spk md` has no key
-for the mask, so set it in Python:
+`atoms_to_batch` sets the mask from ASE's `FixAtoms` constraints, and `batch_to_atoms`
+writes it back as one. `spk md` therefore holds the atoms that `system.molecule_file`
+fixes, if its format keeps constraints (an ASE trajectory or database; extended XYZ
+does not). Other ASE constraints are not read. To set the mask in Python:
 
 ```python
+slab.set_constraint(FixAtoms(mask=slab.positions[:, 2] < 8.0))  # bottom layers
+batch = atoms_to_batch(slab, dtype=torch.float64)
+# or directly on the batch
 batch = atoms_to_batch(molecule, dtype=torch.float64)
 batch[properties.fixed_atoms] = batch[properties.Z] != 1  # hold all but hydrogen
 batch = maxwell_boltzmann(batch, 300.0)
@@ -507,7 +512,7 @@ An entry holds, for every structure, the energy, the positions, the velocities i
 if the batch has momenta, and the cell and stress (zeros without a `stress_key`) if all
 structures have a cell, followed by the listed `properties`. The writer records after a step, so the starting
 structures are not an entry. `buffer_size` entries are held in memory between writes,
-and `precision` is the float precision of the file: 16, 32 or 64.
+each write is flushed to disk, and `precision` is the float precision of the file: 16, 32 or 64.
 
 | Driver | Energy, forces and stress | Other `properties` |
 |---|---|---|
@@ -517,7 +522,8 @@ and `precision` is the float precision of the file: 16, 32 or 64.
 
 A run that starts at step 0 refuses to overwrite an existing file. A `MolecularDynamics`
 run on a batch with a step count above zero appends to it, so a continued run continues
-its file. A file holds one set of atom types: the writer refuses a run whose atom types
+its file; it refuses a file whose entries do not end at the batch's step, which a
+restart from an older checkpoint would duplicate. A file holds one set of atom types: the writer refuses a run whose atom types
 change, such as a sampler that generates them. A relaxation that is converged before
 its first step writes no file.
 
@@ -536,6 +542,10 @@ start = load_checkpoint("run/md.chk", extended=False)  # a new run from its stru
 |---|---|---|
 | `True` (default) | everything: step count, thermostat and barostat state, generator state, last outputs | `restart=<checkpoint>` |
 | `False` | structures, masses, momenta and fixed atoms | `system.load_system_state=<checkpoint>` |
+
+`spk md` ends on SIGTERM, which SLURM sends at the time limit, before the next step and
+with exit code 143: the hooks' `end` writes the trajectory's buffer and the checkpoint at
+the same step, and `restart=<checkpoint>` with the same `out` continues both.
 
 ### Reading a trajectory
 
@@ -619,7 +629,10 @@ spectra: with `averaged=True` the rotationally averaged parallel and orthogonal
 spectra, with `averaged=False` those of the xx and the xy component of the
 polarizability. `IRSpectrum` and `RamanSpectrum` read the property named by
 `dipole_moment_handle` and `polarizability_handle`. For a ring polymer all three use
-the centroid. A model with these outputs is trained on
+the centroid. The components' autocorrelations are combined unscaled and the result
+is scaled once so that it starts at 1 (for Raman the larger of the two), so weak
+components give weak peaks; spectra therefore differ from SchNetPack 2's, which scaled
+every component to unit variance. A model with these outputs is trained on
 [Response properties and distillation](../examples/response_distillation.md).
 
 ## spk deploy and the LAMMPS pair style

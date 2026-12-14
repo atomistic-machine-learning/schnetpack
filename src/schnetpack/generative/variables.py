@@ -7,7 +7,6 @@ its own noising, head, loss and time (one shared by all, or one each).
   :class:`~schnetpack.generative.views.View`, which also moves what has to
   follow it), how it is noised, what its head predicts and how its loss is
   weighted.
-- :func:`weighted_squared_error`: the default loss of a variable.
 
 :class:`~schnetpack.generative.transforms.Diffuse` noises a list of them in
 the data pipeline; :class:`~schnetpack.dynamics.sample.sampler.Sampler` steps
@@ -25,27 +24,10 @@ from schnetpack.generative.noising import ForwardNoising
 from schnetpack.generative.parametrizations import Parametrization
 from schnetpack.generative.views import KeyView, View
 
-__all__ = ["Variable", "weighted_squared_error", "STRUCTURE_TIME_KEY"]
+__all__ = ["Variable", "STRUCTURE_TIME_KEY"]
 
 STRUCTURE_TIME_KEY = "t_structure"
 """Batch key of the time once per structure."""
-
-
-def weighted_squared_error(
-    prediction: torch.Tensor, label: torch.Tensor, weight: torch.Tensor
-) -> torch.Tensor:
-    """
-    The default loss of a variable: the squared error summed over the
-    components of a row, weighted per row and averaged over rows.
-
-    Args:
-        prediction: the head's output, shape (n_rows, ...)
-        label: the training target, shaped like prediction
-        weight: loss weight per row, shape (n_rows,)
-    """
-    squared = (prediction - label) ** 2
-    per_row = squared.reshape(squared.shape[0], -1).sum(1)
-    return (weight * per_row).mean()
 
 
 @dataclass(eq=False)  # compared and hashed by identity
@@ -135,20 +117,6 @@ class Variable:
     def clean_key(self) -> str:
         """Where :class:`~schnetpack.generative.transforms.Diffuse` keeps x0 if asked."""
         return f"clean_{self.name}"
-
-    def loss(
-        self, outputs: Mapping[str, torch.Tensor], batch: Mapping[str, Any]
-    ) -> torch.Tensor:
-        """
-        The variable's training loss from the model's outputs.
-
-        A parametrization with a ``loss`` of its own uses it; every other
-        one the :func:`weighted_squared_error`.
-        """
-        loss = getattr(self.parametrization, "loss", weighted_squared_error)
-        return loss(
-            outputs[self.output_key], batch[self.label_key], batch[self.weight_key]
-        )
 
     def read(self, batch: Mapping[str, Any]) -> torch.Tensor:
         """The variable's state in ``batch``."""

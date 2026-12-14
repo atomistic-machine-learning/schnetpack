@@ -132,18 +132,6 @@ class SO3net(nn.Module):
                 [nn.Identity() for _ in range(self.n_interactions)]
             )
 
-    @torch.jit.unused
-    def _kernel_pairs(
-        self,
-        idx_i: torch.Tensor,
-        idx_j: torch.Tensor,
-        cutoff_ij: torch.Tensor,
-        atomic_numbers: torch.Tensor,
-    ) -> list[torch.Tensor] | None:
-        if not so3_message_supported(cutoff_ij):
-            return None
-        return so3_message_pairs(idx_i, idx_j, cutoff_ij, atomic_numbers.shape[0])
-
     def forward(self, inputs: dict[str, torch.Tensor]):
         """
         Compute atomic representations/embeddings.
@@ -161,7 +149,7 @@ class SO3net(nn.Module):
         idx_i = inputs[properties.idx_i]
         idx_j = inputs[properties.idx_j]
 
-        if self.fused_kernel and not torch.jit.is_scripting():
+        if self.fused_kernel:
             # the kernel needs the pairs by center, and not every neighbor list sorts them
             order = torch.argsort(idx_i.to(torch.int32), stable=True)
             r_ij, idx_i, idx_j = r_ij[order], idx_i[order], idx_j[order]
@@ -175,8 +163,8 @@ class SO3net(nn.Module):
         cutoff_ij = self.cutoff_fn(d_ij)[..., None]
 
         pairs: list[torch.Tensor] | None = None
-        if self.fused_kernel and not torch.jit.is_scripting():
-            pairs = self._kernel_pairs(idx_i, idx_j, cutoff_ij, atomic_numbers)
+        if self.fused_kernel and so3_message_supported(cutoff_ij):
+            pairs = so3_message_pairs(idx_i, idx_j, cutoff_ij, atomic_numbers.shape[0])
 
         # compute initial embeddings
         x0 = self.embedding(atomic_numbers)

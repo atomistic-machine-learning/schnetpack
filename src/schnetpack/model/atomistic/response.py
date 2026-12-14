@@ -65,19 +65,10 @@ class Forces(nn.Module):
         )
 
         if self.calc_forces:
-            dEdR = grads[0]
-            # TorchScript needs Tensor instead of Optional[Tensor]
-            if dEdR is None:
-                dEdR = torch.zeros_like(inputs[properties.R])
-
-            inputs[self.force_key] = -dEdR
+            inputs[self.force_key] = -grads[0]
 
         if self.calc_stress:
             stress = grads[-1]
-            # TorchScript needs Tensor instead of Optional[Tensor]
-            if stress is None:
-                stress = torch.zeros_like(inputs[properties.cell])
-
             cell = inputs[properties.cell]
             volume = torch.sum(
                 cell[:, 0, :] * torch.cross(cell[:, 1, :], cell[:, 2, :], dim=1),
@@ -206,11 +197,6 @@ class Response(nn.Module):
         # ================================
         if self.derivative_instructions["dEds"]:
             stress = basic_derivatives["dEds"]
-
-            # TorchScript needs Tensor instead of Optional[Tensor]
-            if stress is None:
-                stress = torch.zeros_like(inputs[properties.cell])
-
             cell = inputs[properties.cell]
             volume = torch.sum(
                 cell[:, 0, :] * torch.cross(cell[:, 1, :], cell[:, 2, :], dim=1),

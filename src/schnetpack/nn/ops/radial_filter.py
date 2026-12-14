@@ -19,8 +19,7 @@ gradient, 157k pairs x 3072 features) takes 3.3 ms instead of 32 ms on an H100 P
 
 The banded op runs on CUDA through Triton kernels
 (:mod:`schnetpack.nn.ops.radial_filter_triton`) and has gradients for ``weight`` and
-``bias`` only. Everything else takes the dense path: CPU tensors, TorchScript, no
-Triton, no bias, and distances or Gaussians that need a gradient (forces as the
+``bias`` only. Everything else takes the dense path: CPU tensors, no Triton, no bias, and distances or Gaussians that need a gradient (forces as the
 derivative of the energy, trainable RBFs).
 """
 
@@ -111,7 +110,6 @@ if radial_filter_triton is not None:
     _op.register_autograd(_backward, setup_context=_setup)
 
 
-@torch.jit.unused
 def _banded(
     d: torch.Tensor,
     offsets: torch.Tensor,
@@ -159,6 +157,6 @@ def gaussian_rbf_linear(
     Returns:
         shape ``d.shape + (n_out,)``
     """
-    if band is None or torch.jit.is_scripting():
+    if band is None:
         return _dense(d, offsets, widths, weight, bias)
     return _banded(d, offsets, widths, weight, bias, band)

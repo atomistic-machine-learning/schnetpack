@@ -104,13 +104,11 @@ if so3_message_triton is not None:
     _adjoint_op.register_autograd(_adjoint_backward, setup_context=_adjoint_setup)
 
 
-@torch.jit.unused
 def so3_message_supported(x: torch.Tensor) -> bool:
     """Whether :func:`so3_message` can run on these features."""
     return so3_message_triton is not None and so3_message_triton.supported(x)
 
 
-@torch.jit.unused
 def so3_message_pairs(
     idx_i: torch.Tensor, idx_j: torch.Tensor, cutoff: torch.Tensor, n_atoms: int
 ) -> list[torch.Tensor]:
@@ -146,7 +144,6 @@ def so3_message_pairs(
     return [idx_i, idx_j, start, perm, start_j]
 
 
-@torch.jit.unused
 def so3_message(
     x: torch.Tensor,
     w: torch.Tensor,

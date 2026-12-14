@@ -2,8 +2,6 @@ import pytest
 import torch
 from torch.fx.experimental.proxy_tensor import make_fx
 
-import schnetpack as spk
-import schnetpack.properties as properties
 from schnetpack.nn import message_sum, pair_product, scatter_add
 from schnetpack.nn.ops import message
 
@@ -82,55 +80,6 @@ def test_kernels_match_torch(trailing, kernels_on):
             message.set_kernels_enabled(True)
         for a, b in zip(kernel, reference):
             torch.testing.assert_close(a, b)
-
-
-def schnet_potential():
-    cutoff = 5.0
-    return spk.model.NeuralNetworkPotential(
-        representation=spk.model.SchNet(
-            n_atom_basis=16,
-            n_interactions=2,
-            radial_basis=spk.nn.GaussianRBF(n_rbf=10, cutoff=cutoff),
-            cutoff_fn=spk.nn.CosineCutoff(cutoff),
-        ),
-        input_modules=[spk.model.PairwiseDistances()],
-        output_modules=[
-            spk.model.Atomwise(n_in=16, output_key=properties.energy),
-            spk.model.Forces(),
-        ],
-    )
-
-
-def molecules(n_atoms=(5, 7), device="cpu"):
-    """All pairs within each molecule of a batch, random positions."""
-    torch.manual_seed(0)
-    idx_i, idx_j, idx_m, start = [], [], [], 0
-    for m, n in enumerate(n_atoms):
-        i, j = torch.meshgrid(torch.arange(n), torch.arange(n), indexing="ij")
-        keep = i != j
-        idx_i.append(i[keep] + start)
-        idx_j.append(j[keep] + start)
-        idx_m.append(torch.full((n,), m))
-        start += n
-    idx_i = torch.cat(idx_i)
-    batch = {
-        properties.Z: torch.randint(1, 10, (start,)),
-        properties.R: torch.rand(start, 3) * 3,
-        properties.idx_i: idx_i,
-        properties.idx_j: torch.cat(idx_j),
-        properties.offsets: torch.zeros(len(idx_i), 3),
-        properties.idx_m: torch.cat(idx_m),
-        properties.n_atoms: torch.tensor(n_atoms),
-    }
-    return {k: v.to(device) for k, v in batch.items()}
-
-
-def test_schnet_potential_scripts(kernels_on):
-    model = schnet_potential()
-    batch = molecules()
-    forces = model(dict(batch))[properties.forces]
-    scripted = torch.jit.script(model)
-    torch.testing.assert_close(scripted(dict(batch))[properties.forces], forces)
 
 
 def test_traced_forces_keep_the_ops(kernels_on):

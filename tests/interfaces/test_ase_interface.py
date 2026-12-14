@@ -7,6 +7,7 @@ import torch
 from ase import Atoms
 from ase.build import bulk, molecule
 from ase.calculators.emt import EMT
+from ase.constraints import FixAtoms
 
 from schnetpack import properties
 from schnetpack.dynamics import (
@@ -284,6 +285,23 @@ def test_atoms_to_batch_carries_masses_and_momenta_back_and_forth():
     np.testing.assert_allclose(water_back.get_momenta(), water.get_momenta())
     # default masses are not set, so a file written from the atoms has no column
     assert not methane_back.has("masses")
+
+
+def test_atoms_to_batch_reads_and_writes_fixed_atoms():
+    slab = bulk("Cu", cubic=True).repeat((1, 1, 2))
+    slab.set_constraint(FixAtoms(indices=[0, 2]))
+    methane = molecule("CH4")  # no constraint
+
+    batch = atoms_to_batch([slab, methane])
+    slab_back, methane_back = batch_to_atoms(batch)
+
+    expected = np.zeros(len(slab) + len(methane), dtype=bool)
+    expected[[0, 2]] = True
+    assert batch[properties.fixed_atoms].dtype == torch.bool
+    np.testing.assert_array_equal(batch[properties.fixed_atoms].numpy(), expected)
+    assert list(slab_back.constraints[0].get_indices()) == [0, 2]
+    assert not methane_back.constraints
+    assert properties.fixed_atoms not in atoms_to_batch(molecule("CH4"))
 
 
 def test_atoms_to_batch_without_momenta_writes_masses_only():

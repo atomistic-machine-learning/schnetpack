@@ -59,6 +59,8 @@ class Diffuse(Transform):
     positions and may stand among the dataset's transforms.
     """
 
+    random = True  # an AtomsCache would freeze its draw
+
     def __init__(
         self,
         variables: Sequence[Variable],
@@ -89,14 +91,15 @@ class Diffuse(Transform):
             context_key: batch entry, a boolean per atom, marking context
                 atoms that are held fixed (a pocket or a fragment): they keep
                 their clean value and get loss weight 0, so only the rest is
-                generated (DiffSBDD, DiffLinker). Applies to per-atom variables;
-                pair it with
-                :class:`~schnetpack.dynamics.hooks.FreezeScaffold` at sampling.
-                Use an :class:`~schnetpack.generative.couplings.IdentityCoupling`
-                with it: a re-pairing leaves the context atoms in place but
-                pairs the generated atoms with the prior draws nearest to
-                them, which moves their x1 away from the prior the sampler
-                starts from.
+                generated (DiffSBDD, DiffLinker). Applies to per-atom variables.
+                Only the generated atoms are drawn for and paired; for a
+                centered prior the structure is first shifted so that their
+                centre is the origin, which keeps it there on any schedule. At
+                sampling, hold the context with
+                :class:`~schnetpack.dynamics.hooks.FreezeScaffold`, give the
+                prior ``fixed_key=properties.fixed_atoms`` and place the
+                context so that the origin is where the generated atoms'
+                centre is to be.
         """
         super().__init__()
         self.variables = list(variables)
@@ -143,6 +146,48 @@ class Diffuse(Transform):
         ]
         return torch.stack(columns, dim=-1) if columns else None
 
+    def _noise_generated(self, v, x0, t_rows, inputs, generated, groups):
+        """Noise and label only the generated rows of a per-atom variable; the
+        context rows keep their clean value (label 0, weighted 0 later). With a
+        centered prior the rows are first shifted so that the generated atoms'
+        centre is the origin of each structure."""
+        mask = inputs.get(properties.atom_mask)
+        if mask is not None:
+            generated = generated & mask.bool()  # padding rows are not generated
+        prior = getattr(v.noising, "prior", None)
+        segment_key = getattr(prior, "segment_key", properties.idx_m)
+        segments = inputs.get(segment_key)
+        if getattr(prior, "centered", False):
+            seg = torch.zeros(len(x0), dtype=torch.long, device=x0.device)
+            seg = seg if segments is None else segments
+            shape = (-1, *(1,) * (x0.ndim - 1))
+            n = int(seg.max()) + 1 if len(seg) else 0
+            sums = x0.new_zeros(n, *x0.shape[1:]).index_add_(
+                0, seg[generated], x0[generated]
+            )
+            counts = x0.new_zeros(n).index_add_(
+                0, seg[generated], x0.new_ones(int(generated.sum()))
+            )
+            x0 = x0 - (sums / counts.clamp(min=1).reshape(shape))[seg]
+        # the prior and the coupling see the generated rows only
+        sub = {
+            k: inputs[k][generated]
+            for k in {segment_key, properties.idx_m}
+            if k in inputs and inputs[k].shape[:1] == generated.shape
+        }
+        g_t, g0, g1, t_g = v.noising.perturb(
+            x0[generated],
+            t=t_rows[generated],
+            batch=sub,
+            groups=None if groups is None else groups[generated],
+        )
+        label_g = v.parametrization.target(v.noising.schedule, g0, g1, t_g, x_t=g_t)
+        x_t, x0 = x0.clone(), x0.clone()
+        x_t[generated], x0[generated] = g_t.to(x_t.dtype), g0.to(x0.dtype)
+        label = label_g.new_zeros(len(x0), *label_g.shape[1:])
+        label[generated] = label_g
+        return x_t, x0, label
+
     def forward(self, inputs):
         # One structure (the data pipeline) or a collated batch (idx_m present),
         # e.g. the padded batches of data held on the GPU: times per structure,
@@ -161,7 +206,7 @@ class Diffuse(Transform):
         context = inputs.get(self.context_key) if self.context_key is not None else None
         floating = None
         for v, t_v in zip(self.variables, times):
-            x0 = x0_clean = v.read(inputs)
+            x0 = v.read(inputs)
             dtype = x0.dtype if x0.is_floating_point() else t.dtype
             if floating is None and x0.is_floating_point():
                 floating = dtype
@@ -172,21 +217,19 @@ class Diffuse(Transform):
             # the batch goes to the prior, which may read the layout: running
             # per structure there is no idx_m, and the whole leading axis is
             # the one structure
-            x_t, x0, x1, t_rows = v.noising.perturb(
-                x0,
-                t=t_rows,
-                batch=inputs,
-                groups=self._groups(inputs, x0.shape[0]) if v.per == "atom" else None,
-            )
+            groups = self._groups(inputs, x0.shape[0]) if v.per == "atom" else None
             schedule = v.noising.schedule
             if context is not None and v.per == "atom":
-                # hold context atoms at their clean value: only the rest is noised
-                keep = context.reshape(-1, *(1,) * (x_t.ndim - 1))
-                x_t = torch.where(keep, x0_clean, x_t)
+                x_t, x0, label = self._noise_generated(
+                    v, x0, t_rows, inputs, ~context.bool(), groups
+                )
+            else:
+                x_t, x0, x1, t_rows = v.noising.perturb(
+                    x0, t=t_rows, batch=inputs, groups=groups
+                )
+                label = v.parametrization.target(schedule, x0, x1, t_rows, x_t=x_t)
             inputs = v.write(inputs, x_t)
-            inputs[v.label_key] = v.parametrization.target(
-                schedule, x0, x1, t_rows, x_t=x_t
-            )
+            inputs[v.label_key] = label
             weight = (
                 v.weight(schedule, t_rows, x_t)
                 if v.weight is not None
@@ -246,6 +289,8 @@ class DropCondition(Transform):
     Runs per structure before collation or on a collated batch: the condition
     holds one value per structure, and each is drawn on its own.
     """
+
+    random = True  # an AtomsCache would freeze its draw
 
     def __init__(self, key: str, p: float):
         """

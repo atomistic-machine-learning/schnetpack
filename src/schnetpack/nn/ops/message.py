@@ -13,7 +13,7 @@ registered ops they stay single nodes in ``make_fx`` / ``torch.compile`` graphs.
 
 The Triton kernels (:mod:`schnetpack.nn.ops.message_triton`) are opt-in: set the
 environment variable ``SCHNETPACK_KERNELS=1`` or call ``set_kernels_enabled(True)``.
-Off (the default), and under TorchScript, both functions are plain PyTorch, which
+Off (the default), both functions are plain PyTorch, which
 ``torch.compile`` fuses with the surrounding ops; on an H100 that beat the kernels in
 compiled models, while the kernels were 1.2-1.5x faster in eager mode on large systems.
 Compiled graphs keep the setting they were traced with.
@@ -156,28 +156,6 @@ _pair_product_op.register_autograd(
 )
 
 
-@torch.jit.unused
-def _message_sum_dispatch(
-    x: torch.Tensor,
-    w: torch.Tensor,
-    idx_i: torch.Tensor,
-    idx_j: torch.Tensor,
-    dim_size: int,
-) -> torch.Tensor:
-    if not _KERNELS_ENABLED:
-        return _message_sum_torch(x, w, idx_i, idx_j, dim_size)
-    return _message_sum_op(x, w, idx_i, idx_j, dim_size)
-
-
-@torch.jit.unused
-def _pair_product_dispatch(
-    a: torch.Tensor, b: torch.Tensor, idx_a: torch.Tensor, idx_b: torch.Tensor
-) -> torch.Tensor:
-    if not _KERNELS_ENABLED:
-        return _pair_product_torch(a, b, idx_a, idx_b)
-    return _pair_product_op(a, b, idx_a, idx_b)
-
-
 def message_sum(
     x: torch.Tensor,
     w: torch.Tensor,
@@ -201,10 +179,9 @@ def message_sum(
     Returns:
         summed messages, shape ``(dim_size, ...)``
     """
-    # TorchScript models (spk deploy, LAMMPS) must not depend on the Python-registered op
-    if torch.jit.is_scripting():
+    if not _KERNELS_ENABLED:
         return _message_sum_torch(x, w, idx_i, idx_j, dim_size)
-    return _message_sum_dispatch(x, w, idx_i, idx_j, dim_size)
+    return _message_sum_op(x, w, idx_i, idx_j, dim_size)
 
 
 def pair_product(
@@ -222,6 +199,6 @@ def pair_product(
     Returns:
         pair features, shape ``(n_pairs, ...)``
     """
-    if torch.jit.is_scripting():
+    if not _KERNELS_ENABLED:
         return _pair_product_torch(a, b, idx_a, idx_b)
-    return _pair_product_dispatch(a, b, idx_a, idx_b)
+    return _pair_product_op(a, b, idx_a, idx_b)

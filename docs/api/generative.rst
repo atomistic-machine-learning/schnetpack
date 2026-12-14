@@ -214,12 +214,6 @@ a structure share one time (:class:`Diffuse` writes it under ``STRUCTURE_TIME_KE
     PeriodicPositions
     CellParameters
 
-.. autosummary::
-    :toctree: generated
-    :nosignatures:
-
-    weighted_squared_error
-
 .. data:: STRUCTURE_TIME_KEY
     :value: 't_structure'
 

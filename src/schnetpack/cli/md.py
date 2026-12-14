@@ -3,6 +3,7 @@
 import logging
 import os
 import random
+import signal
 
 import hydra
 import torch
@@ -12,6 +13,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from schnetpack import properties
 from schnetpack.cli import _command_line_over, _model_cutoff
+from schnetpack.dynamics.hooks import Hook
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +28,11 @@ def main(config: DictConfig):
     ``restart`` continues the run of a checkpoint (state, step count and generator),
     ``system.load_system_state`` starts a new run from its structures, masses and
     momenta, and ``load_config`` takes an earlier run's config under the keys given
-    on the command line."""
+    on the command line.
+
+    A SIGTERM (SLURM's time limit) ends the run before its next step, with the
+    hooks' ``end``: the trajectory and the checkpoint then hold the same steps,
+    and ``restart`` continues both."""
     from schnetpack.dynamics import load_checkpoint, ring_polymer
     from schnetpack.interfaces.ase_interface import atoms_to_batch
 
@@ -49,9 +55,13 @@ def main(config: DictConfig):
     dtype = {32: torch.float32, 64: torch.float64}[config.precision]
     device = config.device or ("cuda" if torch.cuda.is_available() else "cpu")
     calculator = _calculator(config.calculator, device, dtype)
+    stop = _StopOnSigterm()
     hooks = [
-        hydra.utils.instantiate(hook)
-        for hook in [*config.dynamics.simulation_hooks, *config.callbacks.values()]
+        stop,
+        *[
+            hydra.utils.instantiate(hook)
+            for hook in [*config.dynamics.simulation_hooks, *config.callbacks.values()]
+        ],
     ]
     md = hydra.utils.instantiate(
         config.dynamics.integrator, _partial_=True, _convert_="all"
@@ -77,8 +87,31 @@ def main(config: DictConfig):
         f"{len(batch[properties.n_atoms])} structures (beads included), "
         f"{config.dynamics.n_steps} steps of {md.time_step} fs on {device}"
     )
-    md.run(batch, config.dynamics.n_steps)
+    previous = signal.signal(signal.SIGTERM, stop.handle)
+    try:
+        md.run(batch, config.dynamics.n_steps)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     log.info(f"Run written to {os.path.abspath(config.out)}")
+
+
+class _StopOnSigterm(Hook):
+    """A hook that ends the run before its next step once :meth:`handle` caught a
+    signal, by raising SystemExit (exit code 128 + the signal): a step is never cut
+    in half, so every hook has recorded the steps the checkpoint holds."""
+
+    signum = None
+
+    def handle(self, signum, frame):
+        self.signum = signum
+
+    def before_step(self, batch, step, n_steps):
+        if self.signum is not None:
+            log.warning(
+                f"signal {self.signum}: the run stops after {step} of its steps"
+            )
+            raise SystemExit(128 + self.signum)
+        return batch
 
 
 def _calculator(config: DictConfig, device: str, dtype: torch.dtype):

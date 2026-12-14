@@ -75,38 +75,27 @@ def calculate_stats(
     )
 
     property_names = list(divide_by_atoms.keys())
-    norm_mask = torch.tensor(
-        [float(divide_by_atoms[p]) for p in property_names], dtype=torch.float64
-    )
-
+    atomref = atomref or {}
     count = 0
-    mean = torch.zeros_like(norm_mask)
-    M2 = torch.zeros_like(norm_mask)
+    mean = torch.zeros(len(property_names), dtype=torch.float64)
+    M2 = torch.zeros_like(mean)
 
     for props in tqdm(dataloader, "calculating statistics"):
-        sample_values = []
-        for p in property_names:
-            val = props[p][None, :].double()
-
-            if atomref and p in atomref:
-                # in float64: a dataset's atom references are float32
-                ar = atomref[p].double()[props[properties.Z]]
-                idx_m = props[properties.idx_m]
-                tmp = torch.zeros((idx_m[-1] + 1,), dtype=ar.dtype, device=ar.device)
-                v0 = tmp.index_add(0, idx_m, ar)
-                val -= v0
-
-            sample_values.append(val)
-
-        sample_values = torch.cat(sample_values, dim=0)
-
+        sample_values = torch.stack(
+            [
+                _structure_values(
+                    props[p],
+                    props[properties.n_atoms],
+                    props[properties.idx_m],
+                    props[properties.Z],
+                    divide_by_atoms[p],
+                    atomref.get(p),
+                )
+                for p in property_names
+            ]
+        )
         batch_n = sample_values.shape[1]
         new_count = count + batch_n
-
-        norm = norm_mask[:, None] * props[properties.n_atoms][None, :] + (
-            1 - norm_mask[:, None]
-        )
-        sample_values = sample_values / norm
 
         sample_mean = torch.mean(sample_values, dim=1)
         sample_m2 = torch.sum((sample_values - sample_mean[:, None]) ** 2, dim=1)
@@ -132,13 +121,13 @@ def estimate_atomrefs(
     indices: list[int] | None = None,
 ) -> dict[str, torch.Tensor]:
     """
-    Atom references of each property by least squares over the atom-type counts,
-    as :func:`fit_atomrefs` fits them (float64).
+    Atom references of each property by least squares, as :func:`fit_atomrefs` fits
+    them (float64).
 
     Args:
         dataset: Dataset used to estimate atom reference values.
-        is_extensive: the properties to fit; the value has no effect, as in
-            :func:`fit_atomrefs`
+        is_extensive: the properties to fit; extensive ones are fitted on the
+            atom-type counts, intensive ones on the fractions
         z_max: Maximum atomic number used to size the atomref tensors.
         batch_size: Batch size used for the temporary data loader.
         num_workers: Number of workers used by the data loader.
@@ -190,15 +179,18 @@ def estimate_atomrefs(
 
 
 def _structure_values(y, n_atoms, owner, Z, divide_by_atoms, atomref) -> torch.Tensor:
-    """A per-structure property in float64, without its atom references and per
-    atom if asked: the values whose mean and standard deviation are the statistics."""
+    """A per-structure property in float64 without its atom references, as
+    :class:`~schnetpack.transform.RemoveOffsets` removes them: the values whose mean
+    and standard deviation are the statistics. Per atom, ``(y - sum ref) / n``; else
+    the property is intensive and loses the mean reference, ``y - sum ref / n``."""
     y = y.double()
+    ref = 0.0
     if atomref is not None:
         ref = atomref.to(y.device, torch.float64)[Z]
-        y = y - torch.zeros_like(y).index_add_(0, owner, ref)
+        ref = torch.zeros_like(y).index_add_(0, owner, ref)
     if divide_by_atoms:
-        y = y / n_atoms
-    return y
+        return (y - ref) / n_atoms
+    return y - ref / n_atoms
 
 
 def _mean_std(y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -248,8 +240,10 @@ def structure_stats(
         n_atoms: atoms per structure
         owner: the structure (0..) of each atom
         Z: the atomic number of each atom
-        divide_by_atoms: per atom, divided by the atom count
-        atomref: reference value per atomic number, subtracted first
+        divide_by_atoms: per atom, divided by the atom count; else the property
+            is intensive
+        atomref: reference value per atomic number; subtracted summed over the
+            atoms, or averaged over them for an intensive property
     """
     return _mean_std(_structure_values(y, n_atoms, owner, Z, divide_by_atoms, atomref))
 
@@ -264,9 +258,12 @@ def fit_atomrefs(
     chunk: int = 100_000,
 ) -> torch.Tensor:
     """
-    Atom references of a per-structure property by least squares over the
-    atom-type counts (float64), on the tensors' device. Raises where the counts
-    do not determine one value per element, e.g. for a single composition.
+    Atom references of a per-structure property by least squares (float64), on the
+    tensors' device: over the atom-type counts for an extensive property, over the
+    type fractions (counts / atoms) for an intensive one, as
+    :class:`~schnetpack.transform.RemoveOffsets` subtracts the mean reference there.
+    Raises where they do not determine one value per element, e.g. for a single
+    composition.
     :func:`estimate_atomrefs` fits them for a dataset. The normal equations are
     summed over chunks of structures, so the memory does not grow with the
     dataset.
@@ -274,8 +271,7 @@ def fit_atomrefs(
     Args:
         y, n_atoms, owner, Z: as in :func:`structure_stats`; the atoms of a
             structure lie back to back (owner ascending)
-        is_extensive: without effect: intensive properties are fitted on the
-            counts as well
+        is_extensive: fit on the counts; else on the fractions
         z_max: size of the result
         chunk: structures per chunk
 
@@ -290,6 +286,8 @@ def fit_atomrefs(
         e = min(s + chunk, len(y))
         atoms = slice(int(atom_end[s] - n_atoms[s]), int(atom_end[e - 1]))
         X = _type_counts(owner[atoms] - s, Z[atoms], z_max, e - s)
+        if not is_extensive:
+            X = X / n_atoms[s:e, None]
         XtX += X.T @ X
         Xty += X.T @ y[s:e]
     return _solve_atomrefs(XtX, Xty)

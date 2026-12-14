@@ -299,8 +299,9 @@ The shipped transforms and neighbor lists are the tables of
 Four rules follow from where a transform runs:
 
 - **With a cache, the dataset transforms run once.** They must give the same result
-  on every call. A transform that moves atoms or needs statistics raises an error when
-  the cache is made; it belongs among the batch transforms. Per-split transform lists
+  on every call. A transform that moves atoms, draws random numbers or needs
+  statistics raises an error when the cache is made; it belongs among the batch
+  transforms. Per-split transform lists
   are not supported with a cache.
 - **A neighbor list comes after everything that moves atoms.** A transform with
   `moves_atoms = True` changes positions or cells, for example
@@ -321,6 +322,8 @@ The contract:
 - `moves_atoms` is an attribute, `False` by default: a class attribute, or set in
   `__init__` when it depends on the arguments, as in `Diffuse`. Set it to `True` if
   the transform changes positions or cells.
+- `random` is an attribute too, `False` by default. Set it to `True` if the transform
+  draws random numbers, so that a cache refuses it instead of freezing its draw.
 - `initialize(stats)` is called once before training if the transform needs training
   statistics; `stats` is a [statistics source](#statistics-source). Store the values,
   not `stats` itself.

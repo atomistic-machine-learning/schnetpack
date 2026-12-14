@@ -522,3 +522,12 @@ def test_snr_schedule_rejects_what_it_cannot_build():
         GeometricSNR(0.1, 10.0)
     with pytest.raises(ValueError, match="no prior"):
         InverseSigmoidSNR(variance="exploding", t_max=1.0)
+
+
+@pytest.mark.parametrize("schedule", [VPCosine(), VPFlowMatching()])
+def test_vp_schedules_stop_before_a_vanishes(schedule):
+    # an SDE step's drift is d log a / dt, infinite where a(1) = 0
+    t_max = torch.tensor(schedule.t_max, dtype=torch.float64)
+    assert schedule.t_max < 1.0
+    assert torch.isfinite(schedule.log_a_dot(t_max))
+    assert schedule.b(t_max) > 0.999

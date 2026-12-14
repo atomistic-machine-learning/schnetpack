@@ -49,13 +49,18 @@ command stops with an error and skips the test. What a run writes is listed unde
 
 - **Seed.** `seed=<n>` seeds torch, numpy and Python's `random`. Without it a seed is
   drawn and saved in `config.yaml`.
+- **Several processes.** All processes of one multi-process launch use the same
+  `run.id` and seed: those not given derive from torchrun's run id (`--rdzv-id`, which
+  torchrun draws itself on a single node) or from the SLURM job and step id of an
+  `srun` with more than one task; the ranks Lightning starts itself take rank 0's. Only rank 0 decides
+  whether the run continues and writes `config.yaml`; the other ranks read it.
 - **Resuming.** A run continues when its run folder already holds a `config.yaml`,
   that is when `spk train` is started again with the same `run.id` and `run.path`.
   It continues from `run.ckpt_path` if that is set, otherwise from
   `checkpoints/last.ckpt`, with the seed of the first start unless `seed=` is given.
 - **Config of a continued run.** The keys of the new command apply to the continued
-  run. `config.yaml` keeps the config of the first start, and each continuation
-  saves a copy of it as `config.old.<n>.yaml`.
+  run. `config.yaml` holds the config of the latest start; each continuation first
+  moves the previous one to `config.old.<n>.yaml`.
 - **Random numbers.** A checkpoint holds the state of the random number generators
   of torch, numpy and Python, and with a cache the order of the training batches, so
   a continued run draws the same batches as one that was not interrupted.
@@ -368,7 +373,9 @@ neighbors of every atom. The neighbor lists of simulations are on
 
 `RemoveOffsets` and `AddOffsets` also take the values themselves (`atomrefs`,
 `property_mean`) and then need no statistics. For an intensive property pass
-`is_extensive=False` to both.
+`is_extensive=False` to both: they then subtract and add the mean reference of the
+atoms, $\sum_i r_{Z_i}/n$, and estimated references are fitted on the type
+fractions $n_Z/n$, the counts of an element divided by the atom count.
 
 ## model
 
@@ -814,8 +821,8 @@ below the folder it is started in:
 
 | File | Content |
 |---|---|
-| `config.yaml` | The config of the first start, its seed included |
-| `config.old.<n>.yaml` | A copy of it, one per continuation |
+| `config.yaml` | The config of the latest start, its seed included |
+| `config.old.<n>.yaml` | The config of an earlier start, one per continuation |
 | `train.log` | The log of the run |
 | `split.npz` | The indices of the training, validation and test split |
 | `split_stats.npz` | The statistics of the training split (mean, fitted atom references) |

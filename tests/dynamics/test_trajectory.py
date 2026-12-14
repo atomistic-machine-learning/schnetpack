@@ -114,6 +114,17 @@ def test_a_continued_run_appends_and_a_new_one_refuses(tmp_path):
         run("methanol", path, 10)
 
 
+def test_a_continued_run_refuses_a_file_out_of_step(tmp_path):
+    path = tmp_path / "md.h5"
+    half, _, _ = run("methanol", path, 10)  # 2 entries, every 5 steps
+    later = {**half, MolecularDynamics.step_key: half[MolecularDynamics.step_key] + 5}
+
+    with pytest.raises(ValueError, match="holds 2 entries.*from step 15, after 3"):
+        run("methanol", path, 10, batch=later)
+
+    assert HDF5Loader(str(path), load_properties=False).entries == 2
+
+
 class Interrupt(Hook):
     """A KeyboardInterrupt after ``step``."""
 

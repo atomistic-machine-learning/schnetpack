@@ -13,7 +13,7 @@ from schnetpack.dynamics import (
     MolecularDynamics,
     UniformGrid,
 )
-from schnetpack.generative import VE, VP, GaussianInterpolant
+from schnetpack.generative import VE, VP, GaussianInterpolant, GaussianPrior
 from tests.dynamics.test_sampling import batch_model, sde_sampler, toy_batch
 
 
@@ -326,3 +326,25 @@ def test_scaffold_validates_its_keys():
     bad_reference[properties.R_reference] = torch.zeros(2, 1)
     with pytest.raises(ValueError, match="shaped like"):
         sampler.run(sampler.prior(bad_reference), 2)
+
+
+@pytest.mark.parametrize("fixed_key", [properties.fixed_atoms, None])
+def test_a_prior_with_the_scaffold_key_keeps_the_generated_centre_at_the_origin(
+    fixed_key,
+):
+    """A model trained with Diffuse(context_key=...) expects the generated atoms
+    centred on the origin; the pocket sits wherever the user placed it."""
+    torch.manual_seed(0)
+    mask = torch.tensor([True, True, True, False, False, False, False])
+    reference = torch.zeros(7, 3)
+    reference[mask] = torch.randn(3, 3) + 10.0
+    vp = GaussianInterpolant(VP(), prior=GaussianPrior(fixed_key=fixed_key))
+    sampler = sde_sampler(batch_model(lambda x, t: -x), vp, hooks=[FreezeScaffold()])
+    batch = {**toy_batch(reference.shape), **scaffold_batch(mask, reference)}
+    out = sampler.run(vp.prior(batch), 50)
+    centre = out[properties.R][~mask].mean(0).abs().max().item()
+    assert torch.equal(out[properties.R][mask], reference[mask])
+    if fixed_key is None:
+        assert centre > 1e-3  # the noise is centred over the pocket too
+    else:
+        assert centre < 1e-5

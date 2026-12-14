@@ -1,8 +1,5 @@
 """
 Keys to access structure properties.
-
-Note: Had to be moved out of Structure class for TorchScript compatibility
-
 """
 
 from typing import Final

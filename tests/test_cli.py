@@ -238,6 +238,12 @@ def test_spk_train_keeps_the_random_seed_on_resume(qm9_run):
     logged = re.findall(r"Seed (?:randomly )?with <(\d+)>", logs)
     assert [int(s) for s in logged] == [seed, seed]
 
+    # config.yaml holds the last start, config.old.1.yaml the first
+    config = yaml.safe_load((run / "config.yaml").read_text())
+    first = yaml.safe_load((run / "config.old.1.yaml").read_text())
+    assert config["trainer"]["max_epochs"] == 2 and first["trainer"]["max_epochs"] == 1
+    assert first["seed"] == seed
+
     # the resumed run loaded last.ckpt weights-only; the best model is a folder
     assert sorted(os.listdir(run / "best_model")) == [
         "hyperparameters.json",
@@ -248,6 +254,86 @@ def test_spk_train_keeps_the_random_seed_on_resume(qm9_run):
     assert model.postprocessors[1].mean.shape == (1,)
     for checkpoint in (run / "checkpoints").glob("*.ckpt"):
         assert "hyper_parameters" not in torch.load(checkpoint, weights_only=True)
+
+
+LAUNCH = (
+    *("RANK", "LOCAL_RANK", "SLURM_PROCID", "SPK_RUN_ID", "TORCHELASTIC_RUN_ID"),
+    *("SLURM_JOB_ID", "SLURM_STEP_ID", "SLURM_STEP_NUM_TASKS"),
+)
+
+
+def started_config(monkeypatch, capsys, root, *overrides, **env):
+    """The config `spk train` starts training with in ``root``, run in this process
+    with the launch variables ``env``; it stops before the data."""
+    for name in LAUNCH:  # set first, so the undo also drops what spk train sets
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    configs = []
+
+    def stop(config):
+        configs.append(config.copy())
+        raise RuntimeError("stopped before the data")
+
+    monkeypatch.setattr(spk_train, "_datamodule", stop)
+    os.makedirs(root, exist_ok=True)
+    monkeypatch.chdir(root)
+    spk_error(
+        monkeypatch,
+        capsys,
+        "train",
+        "experiment=qm9_atomwise",
+        f"run.path={root / 'runs'}",
+        f"run.data_dir={root / 'data'}",
+        "print_config=False",
+        *overrides,
+    )
+    return configs[0]
+
+
+def test_the_tasks_of_an_srun_step_agree_on_run_id_and_seed(
+    tmp_path, monkeypatch, capsys
+):
+    def task(root, rank, step="0"):
+        slurm = dict(SLURM_JOB_ID="123", SLURM_STEP_NUM_TASKS="2")
+        return started_config(
+            monkeypatch,
+            capsys,
+            root,
+            SLURM_STEP_ID=step,
+            SLURM_PROCID=str(rank),
+            **slurm,
+        )
+
+    first, second = task(tmp_path / "a", 0), task(tmp_path / "b", 1)
+    assert (first.run.id, first.seed) == (second.run.id, second.seed)
+    assert task(tmp_path / "c", 0, step="1").run.id != first.run.id
+
+
+@pytest.mark.parametrize("env", [{}, {"SLURM_JOB_ID": "123"}])
+def test_a_single_process_draws_its_own_run_id_and_seed(
+    tmp_path, monkeypatch, capsys, env
+):
+    first = started_config(monkeypatch, capsys, tmp_path / "a", **env)
+    second = started_config(monkeypatch, capsys, tmp_path / "b", **env)
+    assert first.run.id != second.run.id
+    assert first.seed != second.seed
+
+
+def test_a_relaunched_rank_follows_the_run_rank_0_started(
+    tmp_path, monkeypatch, capsys
+):
+    """Lightning starts rank 1 in rank 0's run folder after rank 0 wrote config.yaml."""
+    run = tmp_path / "runs" / "rank0"
+    os.makedirs(run)
+    (run / "config.yaml").write_text("seed: 7\n")
+    config = started_config(
+        monkeypatch, capsys, tmp_path, LOCAL_RANK="1", SPK_RUN_ID="rank0"
+    )
+    assert (config.run.id, config.seed) == ("rank0", 7)
+    assert (run / "config.yaml").read_text() == "seed: 7\n"
+    assert not list(run.glob("config.old.*.yaml"))
 
 
 def test_spk_train_reads_relative_paths_from_the_start_folder(tmp_path):
@@ -754,6 +840,48 @@ def test_spk_md_restarts_where_the_run_stopped(argon):
 
     for key in (properties.R, properties.momenta):
         torch.testing.assert_close(twice[key], once[key], rtol=0, atol=0)
+
+
+SIGTERM_AT = """\
+import os
+import signal
+
+from schnetpack.dynamics import Hook
+
+
+class SigtermAt(Hook):
+    def __init__(self, step):
+        self.step = step
+
+    def after_step(self, batch, step, n_steps):
+        if step == self.step:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return batch
+"""
+
+
+def test_spk_md_ends_on_sigterm_with_trajectory_and_checkpoint_in_step(argon):
+    """SIGTERM, as SLURM sends at the time limit, ends the run after its step:
+    the trajectory and the checkpoint hold 3 steps, and a restart appends."""
+    (argon / "sigterm_at.py").write_text(SIGTERM_AT)
+    hook = "dynamics.simulation_hooks=[{_target_:sigterm_at.SigtermAt,step:3}]"
+    result = subprocess.run(
+        [sys.executable, "-c", "from schnetpack.cli import main; main()", "md"]
+        + ["out=run", *MD, *LJ, "dynamics.n_steps=1000", hook],
+        cwd=argon,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 128 + 15, result.stderr[-3000:]
+    state = torch.load(argon / "run" / "checkpoint.chk", weights_only=True)
+    assert state["_md_step"].tolist() == [3]
+    with h5py.File(argon / "run" / "simulation.hdf5") as f:
+        assert f["molecules"].attrs["entries"] == 3
+
+    md_run(argon, "run", *LJ, "restart=run/checkpoint.chk", "dynamics.n_steps=2")
+    with h5py.File(argon / "run" / "simulation.hdf5") as f:
+        assert f["molecules"].attrs["entries"] == 5
 
 
 def test_spk_md_refuses_a_group_written_without_its_path(argon, monkeypatch, capsys):

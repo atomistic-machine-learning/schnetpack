@@ -135,9 +135,9 @@ class AtomsCache:
         Every structure passes through the dataset's transforms (of an
         :class:`~schnetpack.data.ASEAtomsData`: the list of its split, so make the
         cache before splitting). They must act on one structure and be
-        deterministic: a transform that moves the atoms (noise) or needs statistics
-        (offsets, scaling) raises, as it belongs into the loader's
-        ``batch_transforms``. Of each result the tensors keep the positions, cell
+        deterministic: a transform that moves the atoms (noise), draws random
+        numbers or needs statistics (offsets, scaling) raises, as it belongs into
+        the loader's ``batch_transforms``. Of each result the tensors keep the positions, cell
         and pbc, the pairs of a neighbor list (``idx_i``, ``idx_j``, ``offsets``,
         kept as local atoms and integer cell shifts), the db index
         (``properties.idx``) and every other key per atom (first dimension n_atoms)
@@ -159,6 +159,11 @@ class AtomsCache:
                     raise ValueError(
                         f"{name} moves the atoms: put it into the loader's "
                         "batch_transforms"
+                    )
+                if getattr(m, "random", False):
+                    raise ValueError(
+                        f"{name} draws random numbers, which the cache would draw "
+                        "once and freeze: put it into the loader's batch_transforms"
                     )
                 if isinstance(m, Transform) and (
                     type(m).initialize is not Transform.initialize

@@ -213,20 +213,10 @@ def test_second_derivatives():
     assert torch.autograd.gradgradcheck(fn, inputs)
 
 
-def test_state_dict_and_script():
-    """The option adds nothing to the state dict, and TorchScript takes the sparse sum."""
+def test_state_dict():
+    """The option adds nothing to the state dict."""
     sparse, fused = so3net_pair(2, 16, torch.float32, "cpu")
     assert sparse.state_dict().keys() == fused.state_dict().keys()
-    representation = fused.representation
-    batch = molecules(2, 5, torch.float32, "cpu")
-    R_ij = batch[properties.R][batch[properties.idx_j]]
-    batch[properties.Rij] = R_ij - batch[properties.R][batch[properties.idx_i]]
-    scripted = torch.jit.script(representation)
-    out = scripted(dict(batch))
-    expected = sparse.representation(dict(batch))
-    torch.testing.assert_close(
-        out["scalar_representation"], expected["scalar_representation"]
-    )
 
 
 def test_cpu_takes_the_sparse_sum():

@@ -296,6 +296,10 @@ What else changes for an MD run:
   `out/.hydra/config.yaml`.
 - `AseModel`: any ASE calculator as a model on SchNetPack batches, e.g. ORCA
   for on-the-fly MD.
+- `Transform.random`, a class flag for transforms that draw random numbers (`Diffuse`,
+  `DropCondition`). `AtomsCache.from_dataset` refuses such a transform among the dataset
+  transforms, where its draw would be made once and frozen for every epoch; it goes into
+  the loader's `batch_transforms`.
 
 ### Changed
 
@@ -352,6 +356,26 @@ What else changes for an MD run:
   `schnetpack.uncertainty`.
 - `ASEAtomsData.add_systems` writes all systems over one database connection
   instead of one per system, 20x faster (2.6 to 0.13 ms per periodic system).
+- `VPCosine` and `VPFlowMatching` default to `t_max = 1 - 1e-3`, as `FlowMatching` does.
+  At `t = 1` the signal coefficient `a` is 0, and an SDE step there gave NaN
+  (`VPFlowMatching`) or noise of std about 4e9 (`VPCosine`). Pass `t_max=1.0` for the
+  old range.
+- `spk train` writes `config.yaml` on every start: after a continuation it holds the
+  config that ran last (a new seed or `trainer.max_epochs` included), and
+  `config.old.<n>.yaml` keeps the earlier one. Before, `config.yaml` kept the first
+  start and its copy was identical.
+- `export_mace_off` and `export_mace_mp` write to `$XDG_CACHE_HOME/schnetpack` (usually
+  `~/.cache/schnetpack`) by default instead of a folder inside the installed package,
+  which failed on read-only installs such as containers. Archives exported before stay
+  in `schnetpack/interfaces/cache/` until moved.
+- `Diffuse(context_key=...)` draws and pairs only the generated atoms and, with a
+  centered prior, shifts the structure so that their clean centre is the origin. Before,
+  every atom got a prior draw, a re-pairing coupling also paired against the context
+  rows (an `OTCoupling` pulled the ligand's x1 0.65 Å towards it in a probe), and on VP
+  and flow-matching paths the generated atoms drifted to the centre of the whole
+  complex. `GaussianPrior(fixed_key=...)` gives the sampler the same restriction
+  together with `FreezeScaffold`. Models trained with a context mask before need
+  retraining.
 
 ### Fixed
 
@@ -376,6 +400,11 @@ What else changes for an MD run:
   thermostat raises an error instead of dropping the thermostat; a misspelt
   config group such as `+dynamic/thermostat=langevin` is refused instead of
   ignored.
+- Vibrational spectra no longer scale every component's autocorrelation to unit
+  variance; one normalization is applied after the components are combined. A
+  fixed atom no longer turns the power spectrum into NaN, and IR and Raman peaks
+  keep the relative strengths of the dipole and polarizability components.
+  Spectra therefore differ from SchNetPack 2's.
 - The MD neighbor list runs on `BatchNeighborList`, which it shares with
   batch-wise relaxation. This fixes its skin handling and the collection of
   atom triples.
@@ -410,6 +439,13 @@ What else changes for an MD run:
   logger. A resumed run keeps its seed unless a new one is given.
   `trainer=debug_trainer` no longer passes the removed `gpus` argument, and the
   `aim` logger config no longer doubles its repo path.
+- Atom references of an intensive property (`is_extensive=False`, e.g. an energy per
+  atom): `estimate_atomrefs` fitted them on the atom-type counts and the statistics
+  subtracted the summed reference, while `RemoveOffsets` subtracts the mean reference
+  `sum ref / n`. With given references and `remove_mean`, the model's target was off
+  by the whole energy per atom (mean -1788 eV instead of 0, eight small molecules).
+  The fit now uses the type fractions and the statistics subtract the mean
+  reference. Statistics that a run folder stored before keep their old values.
 
 ### Removed
 
@@ -431,8 +467,14 @@ What else changes for an MD run:
 - The MD unit system of `schnetpack.units` (`setup_md_units`,
   `unit2internal` and constants such as `kB` and `hbar` in nm, kJ/mol and
   ps). `convert_units` stays; constants are in `ase.units`.
+- TorchScript support: models are no longer tested or kept scriptable with
+  `torch.jit.script`, which torch 2.14 deprecates. Use `torch.compile` for
+  speed, and `torch.export` / AOTInductor (`spk deploy`) for deployment.
 - `tox.ini` and the `black` workflow. Linting and formatting use `ruff` via
   pre-commit, and CI runs in a single `ci.yml`.
+- `Variable.loss` and `weighted_squared_error`: they summed over the components of a row
+  and averaged over padding rows too, so they disagreed with the loss training uses. Use
+  `VariableOutput(variable).calculate_loss(pred, batch)`.
 
 ## [2.2.0] - 2025-12-19
 

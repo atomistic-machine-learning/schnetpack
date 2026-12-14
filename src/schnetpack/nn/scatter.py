@@ -9,10 +9,6 @@ def scatter_add(
     """
     Sum over values with the same indices.
 
-    Plain torch rather than a scripted function: TorchScript would hand concrete sizes
-    to graph tracers (``make_fx``, ``torch.compile``) and bake them into the graph.
-    Models are still scriptable as a whole.
-
     Args:
         x: input values
         idx_i: index of center atom i

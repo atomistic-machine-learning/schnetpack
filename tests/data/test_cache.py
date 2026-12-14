@@ -27,6 +27,7 @@ from schnetpack.data.loader import _atoms_collate_fn
 from schnetpack.generative import (
     VE,
     Diffuse,
+    DropCondition,
     EpsParametrization,
     GaussianInterpolant,
     GaussianPrior,
@@ -454,6 +455,11 @@ def test_a_cache_refuses_transforms_that_move_atoms_or_need_statistics(molecules
         output_key="eps_Z",
     )
     assert not Diffuse([types]).moves_atoms
+    # but it draws noise, which the cache would freeze
+    with pytest.raises(ValueError, match="draws random numbers"):
+        cache_of(molecules_db, [Diffuse([types])])
+    with pytest.raises(ValueError, match="draws random numbers"):
+        cache_of(molecules_db, [DropCondition("energy", p=0.5)])
 
 
 def test_positions_of_a_view(dataset, molecules_db):

@@ -25,7 +25,6 @@ from ase import units
 
 from schnetpack import properties
 from schnetpack.dynamics.md.observables import (
-    first_atoms,
     kinetic_energy,
     per_structure,
     temperature,
@@ -100,6 +99,16 @@ class Thermostat:
         raise NotImplementedError
 
 
+def _n_free(batch) -> torch.Tensor:
+    """Number of atoms of each structure that are not fixed."""
+    n_atoms = batch[properties.n_atoms].to(batch[properties.R].dtype)
+    fixed = batch.get(properties.fixed_atoms)
+    if fixed is None:
+        return n_atoms
+    idx_m = batch[properties.idx_m]
+    return n_atoms - per_structure(fixed.to(n_atoms.dtype), idx_m, len(n_atoms))
+
+
 class BerendsenThermostat(Thermostat):
     """
     Berendsen velocity rescaling: the temperature of each structure relaxes to
@@ -122,9 +131,9 @@ class BerendsenThermostat(Thermostat):
             batch[properties.n_atoms],
             batch.get(properties.fixed_atoms),
         )
-        scaling = torch.sqrt(
-            1.0 + 0.5 * md.dt / self.tau * (self.temperature_bath / current - 1.0)
-        )
+        # a structure at rest (or all fixed) has no temperature to rescale
+        ratio = torch.where(current > 0, self.temperature_bath / current, 1.0)
+        scaling = torch.sqrt(1.0 + 0.5 * md.dt / self.tau * (ratio - 1.0))
         return {**batch, properties.momenta: momenta * scaling[idx_m, None]}
 
 
@@ -199,12 +208,23 @@ class LangevinThermostat(Thermostat):
         n_structures = len(batch[properties.n_atoms]) // md.n_beads
         idx_m = batch[properties.idx_m][: len(p)]
         twice_kinetic = per_structure((p**2).sum(-1) / masses, idx_m, n_structures)
+        # a centroid at rest stays at rest: there is nothing to rescale
+        moving = twice_kinetic > 0
+        twice_kinetic = torch.where(moving, twice_kinetic, 1.0)
         factor = (1.0 - c1[0]) * self.kt * md.n_beads / twice_kinetic
-        first = xi[first_atoms(batch[properties.n_atoms][:n_structures]), 0]
+        # the noise of the free rows only; R1 is that of each first free row
+        fixed = batch.get(properties.fixed_atoms, torch.zeros_like(idx_m, dtype=bool))
+        free = ~fixed[: len(p)]
+        xi = xi * free[:, None]
+        rows = torch.arange(len(p), device=p.device)
+        first = rows.new_full((n_structures,), len(p) - 1)
+        first = first.scatter_reduce(0, idx_m[free], rows[free], "amin")
+        first = xi[first, 0]
         noise = per_structure((xi**2).sum(-1), idx_m, n_structures)
         alpha_sq = c1[0] + noise * factor + 2.0 * first * torch.sqrt(c1[0] * factor)
         sign = torch.sign(first + torch.sqrt(c1[0] / factor))
-        return (torch.sqrt(alpha_sq) * sign)[idx_m, None] * p
+        alpha = torch.where(moving, torch.sqrt(alpha_sq) * sign, 1.0)
+        return alpha[idx_m, None] * p
 
 
 def nhc_chain(
@@ -328,14 +348,14 @@ class NHCThermostat(Thermostat):
             if self.massive:
                 dof = positions.new_ones(positions.shape)
             else:
-                dof = 3.0 * batch[properties.n_atoms].to(dtype)
+                dof = 3.0 * _n_free(batch)
             masses = torch.full(
                 (*dof.shape, self.chain_length),
                 kt * self.tau**2,
                 dtype=dtype,
                 device=device,
             )
-            masses[..., 0] = dof * kt * self.tau**2
+            masses[..., 0] = dof.clamp(min=1.0) * kt * self.tau**2
             return dof, masses, kt
         n = md.n_beads
         kt = self.kt * n
@@ -347,17 +367,16 @@ class NHCThermostat(Thermostat):
         masses = masses.expand(*dof.shape, self.chain_length).clone()
         if self.centroid == "global":
             factor = self._centroid_dof(batch, md)
-            masses[: len(factor), :, 0] *= factor
+            masses[: len(factor), :, 0] *= factor.clamp(min=1.0)
             dof[: len(factor)] *= factor
         return dof, masses, kt
 
     @staticmethod
     def _centroid_dof(batch, md) -> torch.Tensor:
-        """3 N of its structure for every centroid degree of freedom."""
-        n_atoms = batch[properties.n_atoms]
+        """3 N_free of its structure for every centroid degree of freedom."""
         rows = len(batch[properties.R]) // md.n_beads
         idx_m = batch[properties.idx_m][:rows]
-        return 3.0 * n_atoms[idx_m].to(batch[properties.R].dtype)[:, None]
+        return 3.0 * _n_free(batch)[idx_m][:, None]
 
     def init(self, batch, md):
         if all(key in batch for key in self.keys):

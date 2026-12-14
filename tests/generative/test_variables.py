@@ -14,7 +14,7 @@ from schnetpack.generative import (
     GaussianPrior,
     KeyView,
     Variable,
-    weighted_squared_error,
+    VariableOutput,
 )
 
 SIGMA_MAX = 10.0
@@ -166,30 +166,33 @@ def test_a_per_structure_variable_needs_a_per_structure_uncentered_prior():
         )
 
 
-def test_loss_on_positions_is_three_times_the_mean_squared_error():
+def test_the_loss_is_the_mean_squared_error_over_rows_and_components():
     v = positions()
     prediction, label = torch.randn(6, 3), torch.randn(6, 3)
     batch = {v.label_key: label, v.weight_key: torch.ones(6)}
-    loss = v.loss({"eps_R": prediction}, batch)
-    assert torch.allclose(loss, 3.0 * ((prediction - label) ** 2).mean())
+    loss = VariableOutput(v).calculate_loss({"eps_R": prediction}, batch)
+    assert torch.allclose(loss, ((prediction - label) ** 2).mean())
 
 
-def test_loss_weights_rows():
-    prediction, label = torch.randn(4, 2), torch.zeros(4, 2)
+def test_the_loss_weights_rows():
+    v = positions()
+    prediction, label = torch.randn(4, 3), torch.zeros(4, 3)
     weight = torch.tensor([1.0, 0.0, 2.0, 0.0])
+    batch = {v.label_key: label, v.weight_key: weight}
     per_row = (prediction**2).sum(1)
-    expected = (per_row[0] + 2.0 * per_row[2]) / 4.0
-    assert torch.allclose(weighted_squared_error(prediction, label, weight), expected)
+    expected = (per_row[0] + 2.0 * per_row[2]) / (4.0 * 3.0)
+    loss = VariableOutput(v).calculate_loss({"eps_R": prediction}, batch)
+    assert torch.allclose(loss, expected)
 
 
-def test_loss_uses_a_parametrizations_own_loss():
+def test_the_loss_uses_a_parametrizations_own_loss():
     class OwnLoss(EpsParametrization):
         def loss(self, prediction, label, weight):
             return torch.tensor(42.0)
 
     v = Variable("x", properties.R, "atom", positions().noising, OwnLoss(), "eps_R")
     batch = {v.label_key: torch.zeros(2, 3), v.weight_key: torch.ones(2)}
-    assert v.loss({"eps_R": torch.ones(2, 3)}, batch) == 42.0
+    assert VariableOutput(v).calculate_loss({"eps_R": torch.ones(2, 3)}, batch) == 42.0
 
 
 def test_a_batch_key_stands_for_its_key_view():

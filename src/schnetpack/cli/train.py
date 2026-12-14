@@ -7,6 +7,7 @@ import logging
 import os
 import random
 import socket
+import zlib
 
 import hydra
 import torch
@@ -19,10 +20,11 @@ from pytorch_lightning import (
 )
 from pytorch_lightning.loggers.logger import Logger
 
+from schnetpack.cli import _shared_run_id
 from schnetpack.lightning import AtomisticTask
 from schnetpack.lightning.utils import log_hyperparameters
 from schnetpack.utils import str2class
-from schnetpack.utils.script import print_config
+from schnetpack.utils.script import _global_rank, print_config
 
 log = logging.getLogger(__name__)
 
@@ -64,20 +66,24 @@ def main(config: DictConfig):
         if isinstance(path, str) and not os.path.isabs(path):
             OmegaConf.update(config, key, os.path.join(config.run.work_dir, path))
 
+    # rank 0 decides between a fresh and a continued run and writes the config
+    # files; the other ranks of a multi-process launch take the seed and checkpoint
+    # of the config.yaml rank 0 found or just wrote
+    leader = _global_rank() == 0
     resume = os.path.exists("config.yaml")
     if resume:
-        log.info(
-            f"Config already exists in given directory {os.path.abspath('.')}."
-            + " Attempting to continue training."
-        )
-
-        # save old config
         old_config = OmegaConf.load("config.yaml")
-        count = 1
-        while os.path.exists(f"config.old.{count}.yaml"):
-            count += 1
-        with open(f"config.old.{count}.yaml", "w") as f:
-            OmegaConf.save(old_config, f, resolve=False)
+        if leader:
+            log.info(
+                f"Config already exists in given directory {os.path.abspath('.')}."
+                + " Attempting to continue training."
+            )
+            # save old config
+            count = 1
+            while os.path.exists(f"config.old.{count}.yaml"):
+                count += 1
+            with open(f"config.old.{count}.yaml", "w") as f:
+                OmegaConf.save(old_config, f, resolve=False)
 
         # a resumed run keeps its seed, unless a new one is given
         if config.get("seed") is None:
@@ -93,16 +99,24 @@ def main(config: DictConfig):
                 f"Resuming from checkpoint {os.path.abspath(config.run.ckpt_path)}"
             )
 
-    # seed of torch, numpy and python's random; drawn before config.yaml is saved
+    # seed of torch, numpy and python's random; drawn before config.yaml is saved,
+    # the same for every process of one multi-process launch
     if config.get("seed") is None:
-        config.seed = random.randint(0, 2**32 - 1)
+        shared = _shared_run_id()
+        config.seed = (
+            zlib.crc32(shared.encode()) if shared else random.randint(0, 2**32 - 1)
+        )
         log.info(f"Seed randomly with <{config.seed}>")
     else:
         log.info(f"Seed with <{config.seed}>")
 
-    if not resume:
-        with open("config.yaml", "w") as f:
-            OmegaConf.save(config, f, resolve=False)
+    if leader:
+        # the config of this start; a continuation keeps the earlier one as
+        # config.old.<n>. Replaced whole: the other ranks may read it at any moment
+        OmegaConf.save(config, "config.yaml.tmp", resolve=False)
+        os.replace("config.yaml.tmp", "config.yaml")
+    # Lightning starts its other ranks with this environment, in this folder
+    os.environ["SPK_RUN_ID"] = str(config.run.id)
 
     # Set matmul precision if specified
     if "matmul_precision" in config and config.matmul_precision is not None:
@@ -114,8 +128,7 @@ def main(config: DictConfig):
     if config.get("print_config"):
         print_config(config, resolve=False)
 
-    if not os.path.exists(config.run.data_dir):
-        os.makedirs(config.run.data_dir)
+    os.makedirs(config.run.data_dir, exist_ok=True)
 
     datamodule = _datamodule(config)
     task = _task(config)

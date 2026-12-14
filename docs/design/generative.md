@@ -91,9 +91,7 @@ error by it; {class}`~schnetpack.generative.LogitsParametrization` does so with 
 cross-entropy.
 
 In a loop without Lightning, call `VariableOutput.calculate_loss(pred, batch)` on the
-noised batch. `Variable.loss(outputs, batch)` is
-{func}`~schnetpack.generative.weighted_squared_error`, which sums over the components
-of a row instead of averaging, so it is $C$ times larger.
+noised batch.
 
 ### One sampler step
 
@@ -387,8 +385,9 @@ The rules that turn these into probabilities, and their keys, are in
 Theory: [time §4](../generative/theory/time.md#4-training-times), which describes the
 baseline with one gain per bin; the code fits the two coefficients above.
 
-`Diffuse(context_key=...)` holds marked atoms at $x_0$ with loss weight 0, so the model
-learns to generate the rest around them
+`Diffuse(context_key=...)` holds marked atoms at $x_0$ with loss weight 0 and noises
+only the others, around their own centre, so the model learns to generate the rest
+around them
 ([Reference: Generation](../reference/generation.md#parametrizations-time-input-and-loss-weights),
 Diffuse).
 
@@ -407,7 +406,7 @@ It prints:
 on VELinear: VParametrization needs a^2 + sigma^2 = 1
 written: ['label_positions', 't', 't_positions', 't_structure', 'weight_positions']
 t per structure: [0.146, 0.382, 0.595]
-VariableOutput: 0.3386  Variable.loss: 1.0158
+VariableOutput: 0.3386
 ```
 
 ## Sampling side

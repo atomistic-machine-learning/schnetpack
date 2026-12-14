@@ -138,7 +138,9 @@ variable:
 one time per variable, a model reads the keys of the variables
 ([One time per variable](generation.md#one-time-per-variable)).
 `Diffuse(context_key=<key>)` reads one more key, which you name: a boolean per atom
-that marks the atoms it leaves without noise.
+that marks the atoms it leaves without noise. At sampling,
+`GaussianPrior(fixed_key=properties.fixed_atoms)` reads the mask of
+`FreezeScaffold` in the same way.
 
 {class}`~schnetpack.dynamics.HarmonicRestraint`, a guidance term, reads the pairs it
 restrains from the batch, so every structure can have its own. The default keys are

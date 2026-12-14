@@ -112,6 +112,8 @@ The new folder loads with `spk.load_model("best_model_folder")`, without unpickl
 - **LAMMPS packages.** The LAMMPS pair style of 3.0 runs only the packages that
   `spk deploy` writes, not the TorchScript files of 2.x's `spkdeploy`: deploy the model
   again, as [Use a trained model](../examples/trained_model.md) shows.
+- **TorchScript.** 3.0 models are not scriptable with `torch.jit.script`: use
+  `torch.compile` for speed and `spk deploy` (AOTInductor) for deployment.
 
 ## Next
 
