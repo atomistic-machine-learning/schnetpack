@@ -46,10 +46,10 @@ def fft_autocorrelation(data: np.array, n_lags: int):
         n_lags (int): Number of time lags used for extracting the autocorrelation.
 
     Returns:
-        numpy.array: Autocorrelation function of the input array
+        numpy.array: Autocorrelation function of the mean-free input array, not scaled, so
+            that series of different amplitude keep their relative weight.
     """
-    # Normalize data to get autocorrelation[0] = 1
-    data = (data - np.mean(data)) / np.std(data)
+    data = data - np.mean(data)
     n_points = data.shape[0]
     fft_forward = np.fft.fft(data, n=2 * n_points)
     fft_autocorr = fft_forward * np.conjugate(fft_forward)
@@ -108,6 +108,11 @@ class VibrationalSpectrum:
         autocorrelation = self._compute_autocorrelations(relevant_data)
         # Process the autocorrelation function (e.g. weighting, Raman, ...)
         autocorrelation = self._process_autocorrelation(autocorrelation)
+        # One normalization for all processed autocorrelations: the largest starts at 1,
+        # the ratios between them (e.g. Raman isotropic and anisotropic) are kept.
+        scale = max(autocorr[0] for autocorr in autocorrelation)
+        if scale > 0:
+            autocorrelation = [autocorr / scale for autocorr in autocorrelation]
 
         self.frequencies = []
         self.intensities = []

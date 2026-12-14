@@ -400,6 +400,11 @@ What else changes for an MD run:
   thermostat raises an error instead of dropping the thermostat; a misspelt
   config group such as `+dynamic/thermostat=langevin` is refused instead of
   ignored.
+- Vibrational spectra no longer scale every component's autocorrelation to unit
+  variance; one normalization is applied after the components are combined. A
+  fixed atom no longer turns the power spectrum into NaN, and IR and Raman peaks
+  keep the relative strengths of the dipole and polarizability components.
+  Spectra therefore differ from SchNetPack 2's.
 - The MD neighbor list runs on `BatchNeighborList`, which it shares with
   batch-wise relaxation. This fixes its skin handling and the collection of
   atom triples.

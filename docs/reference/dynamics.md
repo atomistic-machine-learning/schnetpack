@@ -619,7 +619,10 @@ spectra: with `averaged=True` the rotationally averaged parallel and orthogonal
 spectra, with `averaged=False` those of the xx and the xy component of the
 polarizability. `IRSpectrum` and `RamanSpectrum` read the property named by
 `dipole_moment_handle` and `polarizability_handle`. For a ring polymer all three use
-the centroid. A model with these outputs is trained on
+the centroid. The components' autocorrelations are combined unscaled and the result
+is scaled once so that it starts at 1 (for Raman the larger of the two), so weak
+components give weak peaks; spectra therefore differ from SchNetPack 2's, which scaled
+every component to unit variance. A model with these outputs is trained on
 [Response properties and distillation](../examples/response_distillation.md).
 
 ## spk deploy and the LAMMPS pair style
