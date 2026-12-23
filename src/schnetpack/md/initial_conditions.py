@@ -174,12 +174,10 @@ class MaxwellBoltzmannInit(Initializer):
         Args:
             system (schnetpack.md.System): System class containing all molecules and their replicas.
         """
-        if self.temperature.shape[0] == 1:
-            temp = self.temperature
-        else:
-            temp = system.expand_atoms(self.temperature)
-
-        temp = temp.to(system.device)
+        temp = self.temperature.to(system.device)
+        if temp.shape[0] != 1:
+            # one temperature per molecule: 1 x (n_molecules * n_atoms) x 1
+            temp = system.expand_atoms(temp[None, :, None])
 
         # Compute width of Maxwell-Boltzmann distributions for momenta
         stddev = torch.sqrt(system.masses * spk_units.kB * temp)
